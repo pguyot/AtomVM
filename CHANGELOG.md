@@ -238,6 +238,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   comparisons or `spawn/1` were used on a fun decoded while its module was not loaded
 - Fixed `binary_to_term/1,2` reading past the funs table of a loaded module when
   decoding a fun with an index that the module does not have
+- Fixed `put_map_exact` writing the new key into a keys tuple shared with other maps
 
 ## [0.7.0-beta.0] - 2026-09-28
 
