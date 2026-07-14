@@ -239,6 +239,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed `binary_to_term/1,2` reading past the funs table of a loaded module when
   decoding a fun with an index that the module does not have
 - Fixed `put_map_exact` writing the new key into a keys tuple shared with other maps
+- Fixed a process that exited before ever being scheduled staying in the scheduler's process list
 
 ## [0.7.0-beta.0] - 2026-09-28
 
