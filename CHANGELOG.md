@@ -206,6 +206,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed TLS connections with `verify_none` being limited to TLS 1.2 when built
   with MbedTLS 3.6.1 or later and TLS 1.3 support enabled
 - Fixed `put_map_exact` writing the new key into a keys tuple shared with other maps
+- Fixed a process that exited before ever being scheduled staying in the scheduler's process list
 
 ## [0.7.0-beta.0] - 2026-09-28
 
