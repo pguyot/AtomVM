@@ -387,6 +387,15 @@ Context *context_new(GlobalContext *glb);
 void context_destroy(Context *c);
 
 /**
+ * @brief Releases a context, leaving the context structure allocated
+ *
+ * @details Does everything context_destroy does but freeing the context
+ * structure itself, which the caller then frees with free().
+ * @param c the context that will be released.
+ */
+void context_release(Context *c);
+
+/**
  * @brief Starts executing a function
  *
  * @details Start executing bytecode for the specified function, this function will block until it terminates. The outcome is saved to x[0] register.

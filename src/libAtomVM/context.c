@@ -185,7 +185,7 @@ Context *context_new(GlobalContext *glb)
     return ctx;
 }
 
-void context_destroy(Context *ctx)
+void context_release(Context *ctx)
 {
     // A message taken out of the mailbox for forwarding but never handed on:
     // the block is still ours, and nothing else will free it.
@@ -367,7 +367,11 @@ void context_destroy(Context *ctx)
     free(ctx->platform_data);
 
     ets_delete_owned_tables(&ctx->global->ets, ctx->process_id, ctx->global);
+}
 
+void context_destroy(Context *ctx)
+{
+    context_release(ctx);
     free(ctx);
 }
 
