@@ -1830,7 +1830,8 @@ type_resolver_v4_record_is_tuple_test() ->
 %% guard), so a backend missing them crashes with undef when compiling any
 %% module carrying a Recs chunk -- which is exactly what happened to xtensa.
 %% Every backend must implement the pair, and the type recorded for a VM
-%% register must read back.
+%% register must read back, except on wasm32: it does not track writes to VM
+%% registers, so a recorded type could outlive the value and is not kept.
 backends_track_record_types_test_() ->
     [
         {atom_to_list(Backend), fun() ->
@@ -1838,7 +1839,12 @@ backends_track_record_types_test_() ->
             ?assertEqual(undefined, Backend:get_vm_record_type(State0, {x_reg, 0})),
             Info = #{index => 3, fields => [a, b], is_exported => false},
             State1 = Backend:set_vm_record_type(State0, {x_reg, 0}, Info),
-            ?assertEqual(Info, Backend:get_vm_record_type(State1, {x_reg, 0})),
+            Expected =
+                case Backend of
+                    jit_wasm32 -> undefined;
+                    _ -> Info
+                end,
+            ?assertEqual(Expected, Backend:get_vm_record_type(State1, {x_reg, 0})),
             ?assertEqual(undefined, Backend:get_vm_record_type(State1, {x_reg, 1}))
         end}
      || Backend <- [
