@@ -457,6 +457,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `tests/local_test_servers.py` (moved there from the esp32 test directory) and points the
   tests at it through `ATOMVM_TEST_TLS_HOST`, `ATOMVM_TEST_TLS_PORT` and
   `ATOMVM_TEST_HTTP_PORT`
+- Fixed a VM abort when raising again an exception whose stacktrace could not be allocated for
+  lack of memory
 
 ## [0.7.0-beta.0] - 2026-09-28
 

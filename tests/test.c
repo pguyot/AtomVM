@@ -689,6 +689,7 @@ struct Test tests[] = {
     TEST_CASE(maps_nifs),
 
     TEST_CASE(test_raw_raise),
+    TEST_CASE(test_oom_rethrow),
 
     TEST_CASE(test_ets),
     TEST_CASE(test_persistent_term),
