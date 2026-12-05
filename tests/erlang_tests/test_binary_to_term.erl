@@ -797,10 +797,23 @@ test_encode_reference() ->
     true = Ref9 > RefA,
     true = RefA > Ref7,
 
-    % Zero-length is tolerated
-    RefB = binary_to_term_idempotent(<<131, 90, 0, 0, 119, 4, "true", 1:32>>, "26"),
-    "#Ref<1>" = ref_to_list(RefB),
-    true = RefB < Ref1,
+    % Zero-length is tolerated by AtomVM. Recent OTP patch releases (such as
+    % 28.5.0.9) reject it with badarg, while older ones accept it.
+    ZeroLengthRefBin = <<131, 90, 0, 0, 119, 4, "true", 1:32>>,
+    case erlang:system_info(machine) of
+        "ATOM" ->
+            RefB = binary_to_term_idempotent(ZeroLengthRefBin, "26"),
+            "#Ref<1>" = ref_to_list(RefB),
+            true = RefB < Ref1;
+        "BEAM" ->
+            try binary_to_term(ZeroLengthRefBin) of
+                RefB ->
+                    "#Ref<1>" = ref_to_list(RefB),
+                    true = RefB < Ref1
+            catch
+                error:badarg -> ok
+            end
+    end,
 
     % Creation comes before first word in comparison
     % Ref1 = binary_to_term_idempotent(<<131, 90, 0, 1, 119, 4, "true", 1:32, 43:32>>, "26"),
