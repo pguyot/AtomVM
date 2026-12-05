@@ -20,6 +20,13 @@
 
 cmake_minimum_required (VERSION 3.13)
 project (libAtomVMPlatformEmscripten)
+
+# Only the mbedTLS libraries are linked. Its programs and tests are not built:
+# they take most of the fetch build time and newer emscripten releases reject
+# some of them (-Wunsequenced-volatile in metatest.c under MBEDTLS_FATAL_WARNINGS).
+set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+
 include(FetchMbedTLS)
 
 set(HEADER_FILES
