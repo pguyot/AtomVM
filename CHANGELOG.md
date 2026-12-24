@@ -605,6 +605,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed processes waiting forever on a socket (e.g. in `socket:connect/2` or `socket:recv/2`) when
   another socket, whose select was stopped (e.g. by a send that timed out) and started again, had
   been closed and had the same file descriptor
+- Fixed `atomvm:posix_select_stop/1` dropping the process of a select started right after it
 
 ## [0.7.0-alpha.1] - 2026-04-06
 

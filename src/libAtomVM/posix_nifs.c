@@ -259,18 +259,6 @@ static void posix_fd_dtor(ErlNifEnv *caller_env, void *obj)
     }
 }
 
-static void posix_fd_stop(ErlNifEnv *caller_env, void *obj, ErlNifEvent event, int is_direct_call)
-{
-    UNUSED(event);
-    UNUSED(is_direct_call);
-
-    struct PosixFd *fd_obj = (struct PosixFd *) obj;
-    if (fd_obj->selecting_process_id != INVALID_PROCESS_ID) {
-        enif_demonitor_process(caller_env, fd_obj, &fd_obj->selecting_process_monitor);
-        fd_obj->selecting_process_id = INVALID_PROCESS_ID;
-    }
-}
-
 static void posix_fd_down(ErlNifEnv *caller_env, void *obj, ErlNifPid *pid, ErlNifMonitor *mon)
 {
     UNUSED(pid);
@@ -285,7 +273,9 @@ static void posix_fd_down(ErlNifEnv *caller_env, void *obj, ErlNifPid *pid, ErlN
 const ErlNifResourceTypeInit posix_fd_resource_type_init = {
     .members = 3,
     .dtor = posix_fd_dtor,
-    .stop = posix_fd_stop,
+    // posix_select_stop drops the selecting process. A stop callback cannot: the
+    // poll loop can call it later, when the fd is already selected again.
+    .stop = NULL,
     .down = posix_fd_down,
 };
 
@@ -813,8 +803,13 @@ static term nif_atomvm_posix_select_stop(Context *ctx, int argc, term argv[])
         RAISE_ERROR(BADARG_ATOM);
     }
     struct PosixFd *fd_obj = (struct PosixFd *) fd_obj_ptr;
-    if (UNLIKELY(enif_select(erl_nif_env_from_context(ctx), fd_obj->fd, ERL_NIF_SELECT_STOP, fd_obj, NULL, term_nil()) < 0)) {
+    ErlNifEnv *env = erl_nif_env_from_context(ctx);
+    if (UNLIKELY(enif_select(env, fd_obj->fd, ERL_NIF_SELECT_STOP, fd_obj, NULL, term_nil()) < 0)) {
         RAISE_ERROR(BADARG_ATOM);
+    }
+    if (fd_obj->selecting_process_id != INVALID_PROCESS_ID) {
+        enif_demonitor_process(env, fd_obj, &fd_obj->selecting_process_monitor);
+        fd_obj->selecting_process_id = INVALID_PROCESS_ID;
     }
 
     return OK_ATOM;
