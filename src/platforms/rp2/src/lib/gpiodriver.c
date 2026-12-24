@@ -190,6 +190,9 @@ static term nif_gpio_digital_write(Context *ctx, int argc, term argv[])
         gpio_put(gpio_num, level);
 #ifdef LIB_PICO_CYW43_ARCH
     } else if (term_is_tuple(gpio_pin)) {
+        if (UNLIKELY(term_get_tuple_arity(gpio_pin) != 2)) {
+            RAISE_ERROR(BADARG_ATOM);
+        }
         term gpio_bank_atom = term_get_tuple_element(gpio_pin, 0);
         VALIDATE_VALUE(gpio_bank_atom, term_is_atom);
         if (UNLIKELY(gpio_bank_atom != WL_ATOM)) {
@@ -230,6 +233,9 @@ static term nif_gpio_digital_read(Context *ctx, int argc, term argv[])
         level = gpio_get(gpio_num);
 #ifdef LIB_PICO_CYW43_ARCH
     } else if (term_is_tuple(gpio_pin)) {
+        if (UNLIKELY(term_get_tuple_arity(gpio_pin) != 2)) {
+            RAISE_ERROR(BADARG_ATOM);
+        }
         term gpio_bank_atom = term_get_tuple_element(gpio_pin, 0);
         VALIDATE_VALUE(gpio_bank_atom, term_is_atom);
         if (UNLIKELY(gpio_bank_atom != WL_ATOM)) {
