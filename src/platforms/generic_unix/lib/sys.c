@@ -719,6 +719,13 @@ static void listener_event_remove_from_polling_set(listener_event_t listener_fd,
 void sys_unregister_listener_nolock(GlobalContext *global, struct EventListener *listener)
 {
     listener_event_remove_from_polling_set(listener->fd, global);
+#ifndef AVM_NO_SMP
+#ifndef HAVE_KQUEUE
+    // poll(2) holds a reference on the files it waits on: until it returns, a
+    // socket closed by another thread is not closed for its peer.
+    sys_signal(global);
+#endif
+#endif
     list_remove(&listener->listeners_list_head);
 }
 

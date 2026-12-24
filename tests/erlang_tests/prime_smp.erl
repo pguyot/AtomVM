@@ -28,28 +28,27 @@ start() ->
             1 ->
                 ok;
             N when is_integer(N) ->
-                benchmark_smp(N)
+                Limit = calibrate_limit(2000),
+                ok = benchmark_smp(N, fun() -> measure_time(Limit) end, 0),
+                ok = benchmark_smp(N, fun() -> measure_time_with_caller(Limit) end, 0)
         end,
     0.
 
-benchmark_smp(Cores) ->
-    benchmark_smp(Cores, calibrate_limit(2000), 0).
-
-benchmark_smp(_Cores, _Limit, Attempts) when
+benchmark_smp(_Cores, _Measure, Attempts) when
     Attempts > 10
 ->
     failed;
-benchmark_smp(Cores, Limit, Attempts) ->
+benchmark_smp(Cores, Measure, Attempts) ->
     erlang:system_flag(schedulers_online, Cores),
-    SMP = measure_time(Limit),
+    SMP = Measure(),
     erlang:system_flag(schedulers_online, 1),
-    SingleCore = measure_time(Limit),
+    SingleCore = Measure(),
     if
         SingleCore > SMP + (SMP div 2) ->
             ok;
         true ->
             erlang:display({SingleCore, SMP, Attempts}),
-            benchmark_smp(Cores, Limit, Attempts + 1)
+            benchmark_smp(Cores, Measure, Attempts + 1)
     end.
 
 % Grow the workload until one worker runs for at least 50ms: with JIT the
@@ -83,6 +82,19 @@ measure_time(Limit) ->
     end,
     receive
         {'DOWN', Ref3, process, Pid3, normal} -> ok
+    end,
+    End = erlang:system_time(microsecond),
+    End - Start.
+
+% The caller is one of the two workers and never waits before the other one is
+% done: the scheduler it runs on cannot be the one that runs the other worker.
+measure_time_with_caller(Limit) ->
+    Start = erlang:system_time(microsecond),
+    {Pid, Ref} = spawn_opt(?MODULE, calculate_primes, [], [monitor]),
+    Pid ! {self(), start, Limit},
+    _ = calculate_list(1, Limit),
+    receive
+        {'DOWN', Ref, process, Pid, normal} -> ok
     end,
     End = erlang:system_time(microsecond),
     End - Start.

@@ -221,9 +221,10 @@ struct GlobalContext
     SpinLock timer_spinlock;
 #endif
     // Monotonic date (native units) the polling scheduler will wake at by
-    // itself: the next timer expiry it saw, or UINT64_MAX when it has no
-    // timer, or 0 when it is actively scheduling. Written by the poller in
-    // update_timer_list and read by scheduler_set_timeout, both under
+    // itself: the next timer expiry it saw or the longest it sleeps while other
+    // schedulers are busy, UINT64_MAX when it has neither, or 0 when it is
+    // actively scheduling. Only written by the poller, in
+    // update_poller_deadline, and read by scheduler_set_timeout, both under
     // timer_spinlock: a new timer only needs to signal the poller when it
     // expires strictly before this date. This keeps receive-with-timeout
     // from waking the poller on every receive.
@@ -240,8 +241,11 @@ struct GlobalContext
 
 #ifndef AVM_NO_SMP
     int ATOMIC online_schedulers;
-    int running_schedulers; // GUARDED_BY(schedulers_mutex)
+    int ATOMIC running_schedulers; // Written with schedulers_mutex held
+    int parked_schedulers; // Waiting on schedulers_cv, GUARDED_BY(schedulers_mutex)
     bool ATOMIC waiting_scheduler;
+    int backlog_slices; // See BACKLOG_SLICES_BEFORE_WAKE, GUARDED_BY(processes_spinlock)
+    int unpolled_slices; // See MAX_UNPOLLED_SLICES, GUARDED_BY(processes_spinlock)
     Mutex *schedulers_mutex;
     CondVar *schedulers_cv;
     bool ATOMIC scheduler_stop_all;

@@ -466,6 +466,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed a JIT process spawned right after another one was killed sometimes never starting,
   as it was given the address of the killed process and ran its code instead, leaving the
   spawner waiting forever
+- Fixed a lock never released when a driver task sends a message to a process that is dead, which could
+  block the creation and the termination of processes
 
 ## [0.7.0-beta.0] - 2026-09-28
 

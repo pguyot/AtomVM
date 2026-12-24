@@ -283,7 +283,10 @@ GlobalContext *globalcontext_new(void)
         }
     }
     glb->running_schedulers = 0;
+    glb->parked_schedulers = 0;
     glb->waiting_scheduler = false;
+    glb->backlog_slices = 0;
+    glb->unpolled_slices = 0;
 
     smp_spinlock_init(&glb->env_spinlock);
 #endif
@@ -556,6 +559,9 @@ static bool globalcontext_get_process_trylock(GlobalContext *glb, int32_t proces
     Context *p = processes_index_get(shard, process_id);
     if (p != NULL) {
         *output = p;
+    } else {
+        // There is no process to call globalcontext_get_process_unlock with
+        processes_index_shard_rdunlock(shard);
     }
 
     return true;
