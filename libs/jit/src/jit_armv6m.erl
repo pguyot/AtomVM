@@ -3867,7 +3867,7 @@ increment_sp(
         end,
     Code = <<I1/binary, I2/binary, I3/binary>>,
     Stream1 = StreamModule:append(Stream0, Code),
-    Regs2 = jit_regs:invalidate_reg(Regs1, Reg),
+    Regs2 = jit_regs:invalidate_y_regs(jit_regs:invalidate_reg(Regs1, Reg)),
     State#state{stream = Stream1, regs = Regs2}.
 
 set_continuation_to_label(

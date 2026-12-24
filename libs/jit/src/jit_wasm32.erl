@@ -1109,7 +1109,8 @@ increment_sp(State0, Offset) ->
         %% Store back
         (jit_wasm32_asm:i32_store(2, ?CTX_E_OFFSET))/binary
     >>,
-    emit(State0, Code).
+    State1 = emit(State0, Code),
+    State1#state{regs = jit_regs:invalidate_y_regs(State1#state.regs)}.
 
 %%=============================================================================
 %% Continuation and module index

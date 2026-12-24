@@ -182,6 +182,7 @@ tail_cache_store(Key, Value, TC) -> TC#{Key => Value}.
 %% @doc     Create the beam chunk header for a single architecture/variant
 %% @end
 %%-----------------------------------------------------------------------------
+-spec beam_chunk_header(non_neg_integer(), non_neg_integer(), non_neg_integer()) -> binary().
 beam_chunk_header(LabelsCount, Arch, Variant) ->
     Info = <<LabelsCount:32, ?JIT_FORMAT_VERSION:16, 1:16, Arch:16, Variant:16, 0:32>>,
     <<(byte_size(Info)):32, Info/binary>>.
@@ -189,6 +190,17 @@ beam_chunk_header(LabelsCount, Arch, Variant) ->
 %% Current variant supposes any entry point (labels or continuation pointer)
 %% has the following signature
 %% Context *(*ModuleNativeEntryPoint)(Context *ctx, JITState *jit_state, const ModuleNativeInterface *p)
+-spec compile(
+    binary(),
+    fun((pos_integer()) -> atom()),
+    fun((non_neg_integer()) -> term()),
+    fun((non_neg_integer()) -> term()),
+    fun((non_neg_integer()) -> {atom(), atom(), non_neg_integer()}),
+    fun((term()) -> term()),
+    fun((atom()) -> map() | undefined),
+    module(),
+    term()
+) -> {non_neg_integer(), term()}.
 compile(
     CodeChunk,
     AtomResolver,
@@ -3572,72 +3584,29 @@ emit_pass(
 ) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
     {Fail, Rest1} = decode_label(Rest0),
-    {MSt1, Src, Rest2} = decode_compact_term(Rest1, MMod, MSt0, State0),
-    {ListLen, Rest3} = decode_extended_list_header(Rest2),
-    ?TRACE("OP_GET_RECORD_ELEMENTS ~p, ~p, ~p\n", [Fail, Src, ListLen]),
-    NumPairs = ListLen div 2,
-    case MMod:get_vm_record_type(MSt1, Src) of
-        #{fields := FieldAtoms} ->
-            get_record_elements_resolved(
-                Src, FieldAtoms, Fail, NumPairs, Rest3, MMod, MSt1, State0
-            );
-        undefined ->
-            get_record_elements_generic(
-                Src, Fail, NumPairs, Rest3, MMod, MSt1, State0
-            )
-    end;
-% 193
-emit_pass(<<?OP_UPDATE_RECORD_ID, Rest0/binary>>, MMod, MSt0, State0) ->
-    ?ASSERT_ALL_NATIVE_FREE(MSt0),
-    %% The hint tells the compiler's allocator whether the source may be
-    %% reused; OTP's emulator drops it (erts ops.tab) and so does this.
-    {_Hint, Rest1} = decode_atom(Rest0),
-    %% The id is only what the loader could resolve ahead of time and is []
-    %% for an anonymous update, so pass the record being updated in its place:
-    %% jit_resolve_record_id takes the layout from a record term, which is
-    %% what erl_update_native_record does too.
-    RestAtSrc = skip_compact_term(Rest1),
-    {MSt1, Src, _} = decode_compact_term(RestAtSrc, MMod, MSt0, State0),
-    ?TRACE("OP_UPDATE_RECORD_ID ~p\n", [Src]),
-    put_record_common(Src, RestAtSrc, RestAtSrc, MMod, MSt1, State0);
-% 192
-emit_pass(
-    <<?OP_GET_RECORD_ELEMENTS_ID, Rest0/binary>>,
-    MMod,
-    MSt0,
-    State0
-) ->
-    ?ASSERT_ALL_NATIVE_FREE(MSt0),
-    {Fail, Rest1} = decode_label(Rest0),
-    %% The id is what the loader could have resolved ahead of time: the record
-    %% name, a {Module, Name} pair, or [] when nothing is known. The captured
-    %% definition in src decides either way, so skip it -- the OTP emulator
-    %% rewrites this form to the same i_get_record_elements (erts ops.tab).
-    Rest2 = skip_compact_term(Rest1),
-    {MSt1, Src, Rest3} = decode_compact_term(Rest2, MMod, MSt0, State0),
-    {ListLen, Rest4} = decode_extended_list_header(Rest3),
-    ?TRACE("OP_GET_RECORD_ELEMENTS_ID ~p, ~p, ~p\n", [Fail, Src, ListLen]),
-    NumPairs = ListLen div 2,
-    case MMod:get_vm_record_type(MSt1, Src) of
-        #{fields := FieldAtoms} ->
-            get_record_elements_resolved(
-                Src, FieldAtoms, Fail, NumPairs, Rest4, MMod, MSt1, State0
-            );
-        undefined ->
-            get_record_elements_generic(
-                Src, Fail, NumPairs, Rest4, MMod, MSt1, State0
-            )
-    end;
+    get_record_elements(Fail, undefined, Rest1, MMod, MSt0, State0);
 % 189
 emit_pass(<<?OP_PUT_RECORD, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
-    {_Fail, Rest1} = decode_label(Rest0),
-    case peek_local_record_id(Rest1, State0) of
-        {ok, RecInfo, Rest2Local} ->
-            put_record_resolved(Rest2Local, RecInfo, MMod, MSt0, State0);
-        not_local ->
-            put_record_generic(Rest1, MMod, MSt0, State0)
-    end;
+    {Fail, Rest1} = decode_label(Rest0),
+    put_record(Fail, Rest1, MMod, MSt0, State0);
+% 192
+emit_pass(<<?OP_GET_RECORD_ELEMENTS_ID, Rest0/binary>>, MMod, MSt0, State0) ->
+    ?ASSERT_ALL_NATIVE_FREE(MSt0),
+    {Fail, Rest1} = decode_label(Rest0),
+    %% An atom id means a record created by this module: layout is known.
+    {RecInfo, Rest2} =
+        case peek_local_atom_record_id(Rest1, State0) of
+            {ok, Info, R} -> {Info, R};
+            not_local -> {undefined, skip_compact_term(Rest1)}
+        end,
+    get_record_elements(Fail, RecInfo, Rest2, MMod, MSt0, State0);
+% 193
+emit_pass(<<?OP_UPDATE_RECORD_ID, Rest0/binary>>, MMod, MSt0, State0) ->
+    ?ASSERT_ALL_NATIVE_FREE(MSt0),
+    {Fail, Rest1} = decode_label(Rest0),
+    {_Hint, Rest2} = decode_atom(Rest1),
+    put_record(Fail, Rest2, MMod, MSt0, State0);
 % 190
 emit_pass(
     <<?OP_IS_RECORD_ACCESSIBLE, Rest0/binary>>,
@@ -3695,12 +3664,16 @@ emit_pass(
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
     {FailLabel, Rest1} = decode_label(Rest0),
     {MSt1, Src, Rest2} = decode_compact_term(Rest1, MMod, MSt0, State0),
+    IdAtom = peek_record_id_atom(Rest2, AtomResolver),
     case MMod:get_vm_record_type(MSt1, Src) of
-        #{fields := FieldAtoms} ->
-            %% Flow-proven type — skip the runtime record check and the
-            %% per-field name lookup. Discard Id and FailLabel (the
-            %% record-type guard is statically satisfied; no field can be
-            %% missing because the JIT verified the layout at compile time).
+        #{fields := FieldAtoms, name := IdAtom} when IdAtom =/= undefined ->
+            %% Flow-proven type, and Id is the tracked record's name — skip the
+            %% runtime record check and the per-field name lookup. Discard Id
+            %% and FailLabel (the record-type guard is statically satisfied; no
+            %% field can be missing because the JIT verified the layout at
+            %% compile time). Any other Id (e.g. is_native_record(other)
+            %% followed by get_record_field on this record) must go through
+            %% the generic path, which raises badrecord.
             Rest3 = skip_compact_term(Rest2),
             {FieldAtomIndex, Rest4} = decode_atom(Rest3),
             {MSt2, Dest, Rest5} = decode_dest(Rest4, MMod, MSt1),
@@ -3721,9 +3694,20 @@ emit_pass(
                         FailLabel, Src, Rest2, MMod, MSt1, State0
                     )
             end;
-        undefined ->
+        _ ->
+            %% Untracked, or tracked with a different name than Id.
             get_record_field_generic(FailLabel, Src, Rest2, MMod, MSt1, State0)
     end.
+
+%% @doc Resolve the Id operand of OP_GET_RECORD_FIELD to an atom when it is
+%% an atom literal, `undefined' otherwise (nil, `{Module, Name}', register).
+peek_record_id_atom(<<0:4, ?COMPACT_ATOM:4, _/binary>>, _AtomResolver) ->
+    undefined;
+peek_record_id_atom(<<_:4, ?COMPACT_ATOM:4, _/binary>> = Bin, AtomResolver) ->
+    {AtomIndex, _} = decode_value64(Bin),
+    AtomResolver(AtomIndex);
+peek_record_id_atom(_Bin, _AtomResolver) ->
+    undefined.
 
 %% @doc Generic OP_GET_RECORD_FIELD path: src isn't tracked (or tracking was
 %% stale), so the runtime PRIM_GET_RECORD_FIELD primitive does its own type
@@ -3752,7 +3736,7 @@ get_record_field_generic(
                 {MSt3, FieldVal}
         end,
     {MSt5, ResultReg} = MMod:call_primitive(MSt4, ?PRIM_GET_RECORD_FIELD, [
-        ctx, FailLabel, {free, Src}, {free, Id}, {free, FieldAtom}
+        ctx, jit_state, FailLabel, {free, Src}, {free, Id}, {free, FieldAtom}
     ]),
     MSt6 = bif_faillabel_test(FailLabel, MMod, MSt5, {free, ResultReg}, {free, Dest}),
     ?ASSERT_ALL_NATIVE_FREE(MSt6),
@@ -6308,6 +6292,7 @@ op_allocate_call(MMod, MSt0, StackNeed, HeapNeed, Live) ->
     handle_error_if({'(bool)', {free, ResultReg}, '==', false}, MMod, MSt1).
 
 % Platform-specific bounds for small integers
+-spec small_integer_bounds(module()) -> {integer(), integer()}.
 small_integer_bounds(MMod) ->
     case MMod:word_size() of
         % 32-bit
@@ -6422,6 +6407,7 @@ op_gc_bif2_sub(MMod, MSt0, FailLabel, Live, Bif, Arg1, Arg2, Dest, Range1, Range
 
 % Check if both ranges are guaranteed to be small integers
 % Sufficient for bitwise ops where result magnitude cannot exceed input magnitudes
+-spec is_small_integer_range(term(), term(), module()) -> boolean().
 is_small_integer_range(Range1, Range2, MMod) ->
     {MinSafe, MaxSafe} = small_integer_bounds(MMod),
     case {Range1, Range2} of
@@ -9114,7 +9100,7 @@ peek_local_record_id(<<_:4, ?COMPACT_LARGE_ATOM:4, _/binary>> = Bin, #state{
         Info -> {ok, Info, Rest}
     end;
 peek_local_record_id(<<?COMPACT_EXTENDED_LITERAL, Rest0/binary>>, #state{
-    atom_resolver = AR, literal_resolver = LR, record_resolver = RR
+    literal_resolver = LR, record_resolver = RR
 }) ->
     {LitIndex, Rest} = decode_literal(Rest0),
     case LR(LitIndex) of
@@ -9123,27 +9109,61 @@ peek_local_record_id(<<?COMPACT_EXTENDED_LITERAL, Rest0/binary>>, #state{
                 undefined -> not_local;
                 Info -> {ok, Info, Rest}
             end;
-        {Mod, Name} when is_atom(Mod), is_atom(Name) ->
-            case AR(1) of
-                Mod ->
-                    case RR(Name) of
-                        undefined -> not_local;
-                        Info -> {ok, Info, Rest}
-                    end;
-                _ ->
-                    not_local
-            end;
+        % A {Module, Name} id is checked at run time (the record must be
+        % exported and the fields are not validated by the compiler).
         _ ->
             not_local
     end;
 peek_local_record_id(_Bin, _State) ->
     not_local.
 
+get_record_elements(Fail, RecInfo0, Rest1, MMod, MSt0, State0) ->
+    {MSt1, Src, Rest2} = decode_compact_term(Rest1, MMod, MSt0, State0),
+    {ListLen, Rest3} = decode_extended_list_header(Rest2),
+    ?TRACE("OP_GET_RECORD_ELEMENTS ~p, ~p, ~p\n", [Fail, Src, ListLen]),
+    NumPairs = ListLen div 2,
+    RecInfo =
+        case RecInfo0 of
+            undefined -> MMod:get_vm_record_type(MSt1, Src);
+            _ -> RecInfo0
+        end,
+    case RecInfo of
+        #{fields := FieldAtoms} ->
+            get_record_elements_resolved(
+                Src, FieldAtoms, Fail, NumPairs, Rest3, MMod, MSt1, State0
+            );
+        undefined ->
+            get_record_elements_generic(
+                Src, Fail, NumPairs, Rest3, MMod, MSt1, State0
+            )
+    end.
+
+put_record(Fail, Rest1, MMod, MSt0, State0) ->
+    case peek_local_record_id(Rest1, State0) of
+        {ok, RecInfo, Rest2Local} ->
+            put_record_resolved(Fail, Rest2Local, RecInfo, MMod, MSt0, State0);
+        not_local ->
+            put_record_generic(Fail, Rest1, MMod, MSt0, State0)
+    end.
+
+peek_local_atom_record_id(<<_:4, Tag:4, _/binary>> = Bin, State) when
+    Tag =:= ?COMPACT_ATOM; Tag =:= ?COMPACT_LARGE_ATOM
+->
+    peek_local_record_id(Bin, State);
+peek_local_atom_record_id(_Bin, _State) ->
+    not_local.
+
+%% Jump to Fail if set, else raise via handle_error.
+handle_error_or_jump_if(Cond, 0, MMod, MSt) ->
+    handle_error_if(Cond, MMod, MSt);
+handle_error_or_jump_if(Cond, Fail, MMod, MSt) ->
+    cond_jump_to_label(Cond, Fail, MMod, MSt).
+
 %% @doc Specialized OP_PUT_RECORD path for records defined in the current
 %% module. The record-def lookup and per-field name-scan are resolved at JIT
 %% compile time; the runtime only sees a primitive call that takes the record
 %% index and a (position, value) array.
-put_record_resolved(Rest2, #{index := RecIdx, fields := FieldAtoms}, MMod, MSt0, State0) ->
+put_record_resolved(Fail, Rest2, #{index := RecIdx, fields := FieldAtoms}, MMod, MSt0, State0) ->
     NumFields = length(FieldAtoms),
     HeapNeed = NumFields + 2,
     FieldPos = field_position_map(FieldAtoms),
@@ -9192,7 +9212,7 @@ put_record_resolved(Rest2, #{index := RecIdx, fields := FieldAtoms}, MMod, MSt0,
         lists:seq(0, NumPairs - 1)
     ),
     {MSt9, ResultReg} = MMod:call_primitive(MSt8, ?PRIM_PUT_RECORD_RESOLVED, [
-        ctx, jit_state, RecIdx, {free, NewSrc}, NumPairs, KVReg
+        ctx, jit_state, RecIdx, {free, NewSrc}, (NumPairs bsl 1) bor fail_flag(Fail), KVReg
     ]),
     MSt10 =
         if
@@ -9202,7 +9222,7 @@ put_record_resolved(Rest2, #{index := RecIdx, fields := FieldAtoms}, MMod, MSt0,
             true ->
                 MMod:free_native_registers(MSt9, [KVReg])
         end,
-    MSt11 = handle_error_if({ResultReg, '==', 0}, MMod, MSt10),
+    MSt11 = handle_error_or_jump_if({ResultReg, '==', 0}, Fail, MMod, MSt10),
     MSt12 = MMod:move_to_vm_register(MSt11, ResultReg, Dest),
     MSt13 = MMod:free_native_registers(MSt12, [ResultReg, Dest]),
     ?ASSERT_ALL_NATIVE_FREE(MSt13),
@@ -9512,7 +9532,7 @@ get_record_elements_generic(
             {ASt4, PosReg} = MMod:call_primitive(ASt3, ?PRIM_RECORD_FIELD_POS, [
                 SrcReg, {free, FieldName}
             ]),
-            ASt5 = cond_jump_to_label({{free, PosReg}, '==', 0}, Fail, MMod, ASt4),
+            ASt5 = record_elements_fail_if({{free, PosReg}, '==', 0}, Fail, SrcReg, MMod, ASt4),
             {ASt5, ARest2}
         end,
         {MSt3, Rest3},
@@ -9545,6 +9565,15 @@ get_record_elements_generic(
     ?ASSERT_ALL_NATIVE_FREE(MSt6),
     emit_pass(Rest4, MMod, MSt6, State0).
 
+record_elements_fail_if(Cond, 0, SrcReg, MMod, MSt) ->
+    MMod:if_block(MSt, Cond, fun(BSt) ->
+        MMod:call_primitive_last(BSt, ?PRIM_RAISE_ERROR_TUPLE, [
+            ctx, jit_state, offset, ?BADRECORD_ATOM, SrcReg
+        ])
+    end);
+record_elements_fail_if(Cond, Fail, _SrcReg, MMod, MSt) ->
+    cond_jump_to_label(Cond, Fail, MMod, MSt).
+
 %% Record the assertion that `Src' holds a value of the module-local record
 %% type identified by `(ModAtomIndex, NameAtomIndex)'. The backend's jit_regs
 %% state holds the assertion and invalidates it on writes to Src, on C calls
@@ -9564,7 +9593,7 @@ track_if_local(Src, ModAtomIndex, NameAtomIndex, AR, RR, MMod, MSt) ->
                 undefined ->
                     MSt;
                 Info ->
-                    MMod:set_vm_record_type(MSt, Src, Info)
+                    MMod:set_vm_record_type(MSt, Src, Info#{name => AR(NameAtomIndex)})
             end;
         _ ->
             MSt
@@ -9581,18 +9610,14 @@ field_position_map(FieldAtoms) ->
     ),
     Map.
 
+fail_flag(0) -> 0;
+fail_flag(_) -> 1.
+
 %% @doc Generic OP_PUT_RECORD path (cross-module records or records not
 %% resolvable at JIT compile time). Falls back to runtime def lookup via
 %% PRIM_RECORD_DEF_ARITY + PRIM_PUT_RECORD.
-put_record_generic(Rest1, MMod, MSt0, State0) ->
+put_record_generic(Fail, Rest1, MMod, MSt0, State0) ->
     {MSt1, Id, Rest2} = decode_compact_term(Rest1, MMod, MSt0, State0),
-    put_record_common(Id, Rest1, Rest2, MMod, MSt1, State0).
-
-%% @private
-%% Shared body of OP_PUT_RECORD and OP_UPDATE_RECORD_ID. `IdRest' is where the
-%% id operand is re-decoded from after the GC below (the record being updated,
-%% for OP_UPDATE_RECORD_ID) and `Rest2' is positioned at src.
-put_record_common(Id, IdRest, Rest2, MMod, MSt1, State0) ->
     {MSt2, Src, Rest3} = decode_compact_term(Rest2, MMod, MSt1, State0),
     {MSt3, Dest, Rest4} = decode_dest(Rest3, MMod, MSt2),
     {Live, Rest5} = decode_literal(Rest4),
@@ -9600,13 +9625,13 @@ put_record_common(Id, IdRest, Rest2, MMod, MSt1, State0) ->
     ?TRACE("OP_PUT_RECORD ~p, ~p, ~p, ~p\n", [Id, Src, Dest, Live]),
     NumPairs = ListLen div 2,
     {MSt4, ArityReg} = MMod:call_primitive(MSt3, ?PRIM_RECORD_DEF_ARITY, [
-        ctx, jit_state, {free, Id}
+        ctx, jit_state, {free, Id}, Src
     ]),
     MSt6 = MMod:add(MSt4, ArityReg, 2),
     {MSt7, TrimReg} = MMod:call_primitive(MSt6, ?PRIM_TRIM_LIVE_REGS, [ctx, Live]),
     MSt8 = MMod:free_native_registers(MSt7, [TrimReg]),
     {MSt8a, NewSrc} = memory_ensure_free_with_extra_root(Src, Live, {free, ArityReg}, MMod, MSt8),
-    {MSt9, NewId, _} = decode_compact_term(IdRest, MMod, MSt8a, State0),
+    {MSt9, NewId, _} = decode_compact_term(Rest1, MMod, MSt8a, State0),
     {MSt10, KVReg} =
         if
             NumPairs > 0 ->
@@ -9634,7 +9659,7 @@ put_record_common(Id, IdRest, Rest2, MMod, MSt1, State0) ->
         lists:seq(0, NumPairs - 1)
     ),
     {MSt13, ResultReg} = MMod:call_primitive(MSt12, ?PRIM_PUT_RECORD, [
-        ctx, jit_state, {free, NewId}, {free, NewSrc}, NumPairs, KVReg
+        ctx, jit_state, {free, NewId}, {free, NewSrc}, (NumPairs bsl 1) bor fail_flag(Fail), KVReg
     ]),
     MSt14 =
         if
@@ -9644,7 +9669,7 @@ put_record_common(Id, IdRest, Rest2, MMod, MSt1, State0) ->
             true ->
                 MMod:free_native_registers(MSt13, [KVReg])
         end,
-    MSt15 = handle_error_if({ResultReg, '==', 0}, MMod, MSt14),
+    MSt15 = handle_error_or_jump_if({ResultReg, '==', 0}, Fail, MMod, MSt14),
     MSt16 = MMod:move_to_vm_register(MSt15, ResultReg, Dest),
     MSt17 = MMod:free_native_registers(MSt16, [ResultReg, Dest]),
     ?ASSERT_ALL_NATIVE_FREE(MSt17),
@@ -9946,6 +9971,7 @@ decode_atom_or_label(Binary, _State0) ->
 decode_nil(<<0:4, ?COMPACT_ATOM:4, Rest/binary>>) ->
     Rest.
 
+-spec decode_value64(binary()) -> {non_neg_integer(), binary()}.
 decode_value64(<<Val:4, 0:1, _:3, Rest/binary>>) -> {Val, Rest};
 decode_value64(<<Val:3, 1:2, _:3, NextByte, Rest/binary>>) -> {(Val bsl 8) bor NextByte, Rest};
 decode_value64(<<Size0:3, 3:2, _:3, Value:(8 * (Size0 + 2)), Rest/binary>>) -> {Value, Rest}.
@@ -10263,6 +10289,9 @@ decode_allocator_list0(MMod, AccNeed, Remaining, Rest0) ->
                 end;
             ?COMPACT_EXTENDED_ALLOCATOR_LIST_TAG_FUNS ->
                 AllocatorSize * ?BOXED_FUN_SIZE;
+            ?COMPACT_EXTENDED_ALLOCATOR_LIST_TAG_RECORDS ->
+                %% Fields are counted as words: add header and def
+                AllocatorSize * 2;
             _ ->
                 AllocatorSize
         end,
@@ -10731,6 +10760,7 @@ variant() ->
 
 %% @doc Instantiate backend for this platform
 %% @return A tuple with the backend module and the backend state for this platform
+-spec backend(module(), stream()) -> {module(), term()}.
 backend(StreamModule, Stream) ->
     BackendModule = ?MODULE:backend_module(),
     Variant = ?MODULE:variant(),

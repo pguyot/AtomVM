@@ -66,6 +66,7 @@ term bif_erlang_is_reference_1(Context *ctx, uint32_t fail_label, term arg1);
 term bif_erlang_is_tuple_1(Context *ctx, uint32_t fail_label, term arg1);
 term bif_erlang_is_record_1(Context *ctx, uint32_t fail_label, term arg1);
 term bif_erlang_is_record_2(Context *ctx, uint32_t fail_label, term arg1, term record_tag);
+term bif_erlang_is_record_3(Context *ctx, uint32_t fail_label, term arg1, term arg2, term arg3);
 term bif_erlang_get_record_field_3(Context *ctx, uint32_t fail_label, term src, term id, term field);
 
 term bif_records_get_2(Context *ctx, uint32_t fail_label, term key, term record);
@@ -86,6 +87,29 @@ term bif_records_get_definition_2(Context *ctx, uint32_t fail_label, int live, t
  * branch through @c HANDLE_ERROR() to propagate the exception.
  */
 term raise_badrecord(Context *ctx, term src);
+
+/**
+ * @brief Raise @c {badfield,{{Module,Name},Field}}. Returns @c term_invalid_term().
+ */
+term raise_badfield(Context *ctx, const struct RecordDef *def, atom_index_t field);
+
+/**
+ * @brief Raise @c {novalue,{{Module,Name},Field}}. Returns @c term_invalid_term().
+ */
+term raise_novalue(Context *ctx, const struct RecordDef *def, atom_index_t field);
+
+/**
+ * @brief Get a field of a native record, like OP_GET_RECORD_FIELD.
+ *
+ * @param ctx the context
+ * @param fail_label non-zero if the caller handles failure itself, in which
+ * case term_invalid_term() is returned without raising
+ * @param src the record
+ * @param id record name, `'_'` or `{Module, Name}`
+ * @param field the field name
+ * @return the value or term_invalid_term()
+ */
+term record_get_field(Context *ctx, uint32_t fail_label, term src, term id, term field);
 
 term bif_erlang_is_map_1(Context *ctx, uint32_t fail_label, term arg1);
 term bif_erlang_is_map_key_2(Context *ctx, uint32_t fail_label, term arg1, term arg2);

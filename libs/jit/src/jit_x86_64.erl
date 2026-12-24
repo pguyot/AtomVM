@@ -3741,13 +3741,13 @@ move_to_cp(
     State#state{stream = Stream1, regs = Regs1}.
 
 increment_sp(
-    #state{stream_module = StreamModule, stream = Stream0} = State,
+    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State,
     Offset
 ) ->
     %% e is pinned: bump the register directly.
     I1 = jit_x86_64_asm:addq(Offset * 8, ?E_REG),
     Stream1 = StreamModule:append(Stream0, I1),
-    State#state{stream = Stream1}.
+    State#state{stream = Stream1, regs = jit_regs:invalidate_y_regs(Regs0)}.
 
 set_continuation_to_label(
     StateP,

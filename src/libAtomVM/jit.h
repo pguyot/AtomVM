@@ -369,12 +369,12 @@ struct ModuleNativeInterface
     size_t (*bitstring_slice_heap_size)(term *bs_bin_ptr, size_t offset, size_t len_bits);
     term (*bitstring_slice)(CTXP_ term bs_bin, size_t offset, size_t len_bits);
     bool (*bitstring_is_multiple_of)(size_t bits, size_t unit);
-    uint32_t (*record_def_arity)(CTXP_ JSP_ term id);
+    uint32_t (*record_def_arity)(CTXP_ JSP_ term id, term src);
     uint32_t (*record_field_pos)(term src, term field_name);
     term (*put_record)(CTXP_ JSP_ term id, term src, uint32_t num_pairs, term *kv);
     uint32_t (*is_record_of)(term src, term mod_atom, term name_atom);
     uint32_t (*is_record_accessible)(CTXP_ JSP_ term src, term scope);
-    term (*get_record_field)(CTXP_ uint32_t fail_label, term src, term id, term field);
+    term (*get_record_field)(CTXP_ JSP_ uint32_t fail_label, term src, term id, term field);
     term (*put_record_resolved)(CTXP_ JSP_ uint32_t record_index, term src, uint32_t num_pairs, term *kv);
     BifImpl0 (*get_imported_gcbif)(CTXP_ JSP_ uint32_t live, uint32_t bif);
     void (*set_tuple_element)(CTXP_ term tuple, uint32_t position, term value);
@@ -414,7 +414,7 @@ enum TrapAndLoadResult
 #define CALL_EXT_NO_DEALLOC -1
 #define CALL_EXT_NO_DEALLOC_MFA -2
 
-#define JIT_FORMAT_VERSION 11
+#define JIT_FORMAT_VERSION 12
 
 #define JIT_VARIANT_PIC 1
 #define JIT_VARIANT_FLOAT32 2

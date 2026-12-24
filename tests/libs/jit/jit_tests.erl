@@ -1853,6 +1853,41 @@ backends_track_record_types_test_() ->
         ]
     ].
 
+%% Trimming the stack renumbers the y registers: whatever a backend remembered
+%% about {y_reg, N} describes another slot afterwards, so reading {y_reg, N}
+%% again must reload it. Two registers are cached, as some backends use the first
+%% free one to compute the new stack pointer. wasm32 is left out: it does not
+%% cache VM registers nor track their types.
+backends_forget_y_regs_on_trim_test_() ->
+    [
+        {atom_to_list(Backend), fun() ->
+            State0 = Backend:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+            Info = #{index => 3, fields => [a, b], is_exported => false},
+            State1 = Backend:set_vm_record_type(State0, {y_reg, 1}, Info),
+            {State2, Reg1} = Backend:move_to_native_register(State1, {y_reg, 1}),
+            {State3, Reg2} = Backend:move_to_native_register(State2, {y_reg, 2}),
+            State4 = Backend:free_native_registers(State3, [Reg1, Reg2]),
+            State5 = Backend:increment_sp(State4, 1),
+            ?assertEqual(undefined, Backend:get_vm_record_type(State5, {y_reg, 1})),
+            lists:foreach(
+                fun(Y) ->
+                    {State6, _Reg} = Backend:move_to_native_register(State5, {y_reg, Y}),
+                    ?assert(Backend:offset(State6) > Backend:offset(State5))
+                end,
+                [1, 2]
+            )
+        end}
+     || Backend <- [
+            jit_x86_64,
+            jit_aarch64,
+            jit_arm32,
+            jit_armv6m,
+            jit_riscv32,
+            jit_riscv64,
+            jit_xtensa
+        ]
+    ].
+
 %% OTP 27 (and 26) only: those releases emit the legacy binary construction
 %% family (bs_add, bs_init_bits, bs_append, bs_put_*) in place of bs_create_bin
 %% when a module is compiled with `no_bs_create_bin'; OTP 28+ never emit it.

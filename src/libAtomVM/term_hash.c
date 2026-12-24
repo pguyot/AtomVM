@@ -282,6 +282,14 @@ static uint32_t NOINLINE hash_term_complex(term t, uint32_t h, GlobalContext *gl
             h = h * LARGE_PRIME_TUPLE + hash_term_incr(elt, h, global);
         }
         return h * LARGE_PRIME_TUPLE;
+    } else if (term_is_record(t)) {
+        const struct RecordDef *def = term_get_record_def(t);
+        h = h * LARGE_PRIME_TUPLE + hash_atom(def->module, h, global);
+        h = h * LARGE_PRIME_TUPLE + hash_atom(def->name, h, global);
+        for (size_t i = 0; i < def->num_fields; ++i) {
+            h = h * LARGE_PRIME_TUPLE + hash_term_incr(term_get_record_value(t, i), h, global);
+        }
+        return h * LARGE_PRIME_TUPLE;
     } else if (term_is_list(t)) {
         while (term_is_nonempty_list(t)) {
             term elt = term_get_list_head(t);

@@ -59,7 +59,7 @@
 %%          record or if `Key' is not a field of `Record'.
 %% @end
 %%-----------------------------------------------------------------------------
--spec get(Key :: atom(), Record :: tuple()) -> term().
+-spec get(Key :: atom(), Record :: term()) -> term().
 get(_Key, _Record) ->
     erlang:nif_error(undefined).
 
@@ -72,7 +72,7 @@ get(_Key, _Record) ->
 %%          record.
 %% @end
 %%-----------------------------------------------------------------------------
--spec get_module(Record :: tuple()) -> module().
+-spec get_module(Record :: term()) -> module().
 get_module(_Record) ->
     erlang:nif_error(undefined).
 
@@ -85,7 +85,7 @@ get_module(_Record) ->
 %%          record.
 %% @end
 %%-----------------------------------------------------------------------------
--spec get_name(Record :: tuple()) -> atom().
+-spec get_name(Record :: term()) -> atom().
 get_name(_Record) ->
     erlang:nif_error(undefined).
 
@@ -98,7 +98,7 @@ get_name(_Record) ->
 %%          a native record.
 %% @end
 %%-----------------------------------------------------------------------------
--spec get_field_names(Record :: tuple()) -> [atom()].
+-spec get_field_names(Record :: term()) -> [atom()].
 get_field_names(_Record) ->
     erlang:nif_error(undefined).
 
@@ -112,7 +112,7 @@ get_field_names(_Record) ->
 %%          a native record.
 %% @end
 %%-----------------------------------------------------------------------------
--spec is_exported(Record :: tuple()) -> boolean().
+-spec is_exported(Record :: term()) -> boolean().
 is_exported(_Record) ->
     erlang:nif_error(undefined).
 

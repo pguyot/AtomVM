@@ -43,6 +43,7 @@
     is_map_key/2,
     is_record/1,
     is_record/2,
+    is_record/3,
     get_record_field/3,
     map_size/1,
     map_get/2,
@@ -730,13 +731,27 @@ is_record(_Term, _RecordTag) ->
     erlang:nif_error(undefined).
 
 %%-----------------------------------------------------------------------------
+%% @param   Term
+%% @param   Tag     record tag (tuple record) or module (native record)
+%% @param   Arg3    record size (tuple record) or record name (native record)
+%%
+%% @doc     Returns true if Term is a tuple record of tag Tag and size Arg3, or a
+%%          native record named Arg3 from module Tag, false otherwise.
+%% @end
+%%-----------------------------------------------------------------------------
+-spec is_record(Term :: term(), Tag :: atom(), SizeOrName :: pos_integer() | atom()) -> boolean().
+is_record(_Term, _Tag, _SizeOrName) ->
+    erlang:nif_error(undefined).
+
+%%-----------------------------------------------------------------------------
 %% @param   Record  native record (OTP 29)
-%% @param   Id      record name, or `{Module, Name}'
+%% @param   Id      record name, `'_'' or `{Module, Name}'
 %% @param   Field   field name
 %% @returns the value of Field in Record
 %% @doc     Get a field of a native record. Raises `{badrecord, Record}' if
-%%          Record is not a native record named Id, and `badarg' if the record
-%%          has no field named Field.
+%%          Record is not a native record named Id (or, with a `{Module, Name}'
+%%          Id, if the record is not exported), and `{badfield, {{Module, Name}, Field}}'
+%%          if the record has no field named Field.
 %% @end
 %%-----------------------------------------------------------------------------
 -spec get_record_field(Record :: term(), Id :: atom() | {module(), atom()}, Field :: atom()) ->

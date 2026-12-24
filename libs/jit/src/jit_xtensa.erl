@@ -3325,7 +3325,7 @@ increment_sp(
     I3 = jit_xtensa_asm:s32i(Reg, BaseReg2, Off2),
     Code = <<I1/binary, I2/binary, I3/binary>>,
     Stream1 = StreamModule:append(Stream0, Code),
-    Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
+    Regs1 = jit_regs:invalidate_y_regs(jit_regs:invalidate_reg(Regs0, Reg)),
     State#state{stream = Stream1, regs = Regs1}.
 
 set_continuation_to_label(

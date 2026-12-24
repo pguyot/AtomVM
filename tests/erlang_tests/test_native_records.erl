@@ -23,10 +23,16 @@
 
 -import_record(test_native_records_ext, [vector]).
 
+-export_record([nodef_local]).
 -record #pair{a, b}.
+-record #nodef_local{a, b}.
 -record(#point{x = 0, y = 0, z = 0}).
 -record(#empty{}).
 -record(#with_list_default{items = [a, b, c]}).
+-record(#with_bigint_default{
+    pos = 16#FFFFFFFFFFFFFFFFFF,
+    neg = -16#FFFFFFFFFFFFFFFFFF
+}).
 -record(#with_complex_defaults{
     tuple_val = {alpha, {beta, gamma}},
     list_val = [one, two, {three, four}],
@@ -44,6 +50,12 @@ start() ->
     ok = test_term_to_binary_roundtrip(),
     ok = test_is_record_1_runtime(),
     ok = test_is_record_2_runtime(),
+    ok = test_is_record_3(),
+    ok = test_bigint_default(),
+    ok = test_ets_bag_record_keys(),
+    ok = test_get_record_field_anonymous_id(),
+    ok = test_get_record_field_remote_checks(),
+    ok = test_put_record_tuple_id_checks(),
     ok = test_is_record_opcodes(),
     ok = test_is_tuple_disjoint_from_record(),
     ok = test_get_record_field_runtime(),
@@ -170,6 +182,112 @@ test_is_record_2_runtime() ->
 
     false = is_record(?MODULE:id(42), PairName),
     ok.
+
+test_is_record_3() ->
+    P = ?MODULE:id(#pair{a = 1, b = 2}),
+    T = ?MODULE:id({pair, 1, 2}),
+    Mod = ?MODULE:id(?MODULE),
+    PairName = ?MODULE:id(pair),
+    PointName = ?MODULE:id(point),
+    true = erlang:is_record(P, ?MODULE, pair),
+    false = erlang:is_record(P, ?MODULE, point),
+    false = erlang:is_record(P, other_module, pair),
+    false = erlang:is_record(T, ?MODULE, pair),
+    false = erlang:is_record(?MODULE:id(42), ?MODULE, pair),
+    true = erlang:is_record(P, Mod, PairName),
+    false = erlang:is_record(P, Mod, PointName),
+    true = erlang:is_record(T, PairName, ?MODULE:id(3)),
+    false = erlang:is_record(T, PairName, ?MODULE:id(2)),
+    false = erlang:is_record(P, PairName, ?MODULE:id(3)),
+    ok = expect_badarg(fun() -> erlang:is_record(P, ?MODULE:id(1), PairName) end),
+    ok.
+
+test_ets_bag_record_keys() ->
+    T = ets:new(test_native_records_bag, [bag]),
+    K1 = ?MODULE:id(#pair{a = 1, b = [x, y]}),
+    K2 = ?MODULE:id(#pair{a = 2, b = [x, y]}),
+    K3 = ?MODULE:id(#point{x = 1, y = 2, z = 3}),
+    true = ets:insert(T, [{K1, one}, {K1, uno}, {K2, two}, {K3, three}]),
+    case ets:lookup(T, K1) of
+        [{K1, one}, {K1, uno}] -> ok;
+        [{K1, uno}, {K1, one}] -> ok
+    end,
+    [{K2, two}] = ets:lookup(T, K2),
+    [{K3, three}] = ets:lookup(T, K3),
+    [] = ets:lookup(T, ?MODULE:id(#pair{a = 3, b = []})),
+    true = ets:delete(T),
+    ok.
+
+%% Defaults that don't fit in 64 bits use the extended integer encoding.
+test_bigint_default() ->
+    R = ?MODULE:id(#with_bigint_default{}),
+    Pos = ?MODULE:id(16#FFFFFFFFFFFFFFFFFF),
+    Pos = R#with_bigint_default.pos,
+    Neg = -Pos,
+    Neg = R#with_bigint_default.neg,
+    R2 = R#with_bigint_default{pos = 1},
+    1 = R2#with_bigint_default.pos,
+    Neg = R2#with_bigint_default.neg,
+    ok.
+
+%% X#_.a doesn't check the record name.
+test_get_record_field_anonymous_id() ->
+    P = ?MODULE:id(#pair{a = 1, b = 2}),
+    V = ?MODULE:id(test_native_records_ext:make_vector(4, 5, 6)),
+    1 = P#_.a,
+    2 = P#_.b,
+    5 = V#_.y,
+    {badfield, {{?MODULE, pair}, zz}} = catch_error(fun() -> P#_.zz end),
+    {badrecord, 42} = catch_error(fun() -> (?MODULE:id(42))#_.a end),
+    ok.
+
+%% R#mod:name.field on exported/unexported records and on unknown fields.
+test_get_record_field_remote_checks() ->
+    V = ?MODULE:id(test_native_records_ext:make_vector(4, 5, 6)),
+    U = ?MODULE:id(test_native_records_ext:make_unexported(1, 2)),
+    4 = V#test_native_records_ext:vector.x,
+    {badfield, {{test_native_records_ext, vector}, w}} = catch_error(fun() ->
+        V#test_native_records_ext:vector.w
+    end),
+    {badrecord, U} = catch_error(fun() -> U#test_native_records_ext:unexported.a end),
+    ok.
+
+%% Creating a record with a {Module, Name} id requires it to be exported (even
+%% from the defining module), and each field must be known and have a value.
+test_put_record_tuple_id_checks() ->
+    P = ?MODULE:id(#pair{a = 1, b = 2}),
+    {badrecord, P} = catch_error(fun() -> P#?MODULE:pair.a end),
+    {badrecord, {?MODULE, pair}} = catch_error(fun() -> #?MODULE:pair{a = 1, b = 2} end),
+    {badrecord, {test_native_records_ext, unexported}} = catch_error(fun() ->
+        #test_native_records_ext:unexported{a = 1, b = 2}
+    end),
+    {badfield, {{?MODULE, nodef_local}, zz}} = catch_error(fun() ->
+        #?MODULE:nodef_local{zz = 1}
+    end),
+    {novalue, {{?MODULE, nodef_local}, a}} = catch_error(fun() ->
+        #?MODULE:nodef_local{b = 3}
+    end),
+    {badfield, {{test_native_records_ext, nodef}, zz}} = catch_error(fun() ->
+        #test_native_records_ext:nodef{zz = 1}
+    end),
+    {novalue, {{test_native_records_ext, nodef}, a}} = catch_error(fun() ->
+        #test_native_records_ext:nodef{b = 3}
+    end),
+    {novalue, {{test_native_records_ext, nodef}, b}} = catch_error(fun() ->
+        #test_native_records_ext:nodef{a = 3}
+    end),
+    N = ?MODULE:id(#?MODULE:nodef_local{a = 1, b = 2}),
+    1 = N#?MODULE:nodef_local.a,
+    N2 = N#?MODULE:nodef_local{a = 5},
+    5 = N2#?MODULE:nodef_local.a,
+    ok.
+
+expect_badarg(F) ->
+    try F() of
+        _ -> unexpected_return
+    catch
+        error:badarg -> ok
+    end.
 
 %% Exercise the runtime type-test opcodes emitted by the OTP 29 compiler:
 %% OP_IS_NATIVE_RECORD (function-head patterns and is_record/2 guards with a

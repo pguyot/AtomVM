@@ -536,14 +536,17 @@ op_scan(<<?OP_PUT_TUPLE, Rest0/binary>>) ->
 op_scan(<<?OP_PUT, Rest0/binary>>) ->
     scan_ops(Rest0, [read]);
 op_scan(<<?OP_UPDATE_RECORD_ID, Rest0/binary>>) ->
-    %% Hint, id, Src, Dest, Live, [field atom, value...]: OP_PUT_RECORD with
-    %% the fail label replaced by a hint atom, and no fail label at all.
-    case scan_ops(Rest0, [read, read, read, write]) of
-        {plain, R, W, Rest1} ->
-            {Live, Rest2} = decode_value(Rest1),
-            case skip_ext_list(Rest2) of
-                {Ops, Rest3} ->
-                    {plain, [{lt, Live} | R] ++ reads_of(Ops), [{ge, Live} | W], Rest3};
+    %% Fail, hint, id, Src, Dest, Live, [field atom, value...]: OP_PUT_RECORD
+    %% with a hint atom after the fail label.
+    {FailLabel, Rest1} = decode_value(Rest0),
+    case scan_ops(Rest1, [read, read, read, write]) of
+        {plain, R, W, Rest2} ->
+            {Live, Rest3} = decode_value(Rest2),
+            case skip_ext_list(Rest3) of
+                {Ops, Rest4} ->
+                    branch_or_plain(
+                        FailLabel, [{lt, Live} | R] ++ reads_of(Ops), [{ge, Live} | W], Rest4
+                    );
                 unknown ->
                     unknown
             end;
@@ -561,7 +564,9 @@ op_scan(<<?OP_GET_RECORD_ELEMENTS_ID, Rest0/binary>>) ->
                     case skip_ext_list(Rest3) of
                         {Ops, Rest4} ->
                             {Reads, Writes} = kv_reads_writes(Ops, [], []),
-                            {branch, reads_of([Src]) ++ Reads, Writes, [FailLabel], Rest4};
+                            branch_or_plain(
+                                FailLabel, reads_of([Src]) ++ Reads, Writes, Rest4
+                            );
                         unknown ->
                             unknown
                     end;
@@ -581,7 +586,7 @@ op_scan(<<Op, Rest0/binary>>) when
                 {Ops, Rest3} ->
                     %% Alternating key (read), dest (write) operands.
                     {Reads, Writes} = kv_reads_writes(Ops, [], []),
-                    {branch, reads_of([Src]) ++ Reads, Writes, [FailLabel], Rest3};
+                    branch_or_plain(FailLabel, reads_of([Src]) ++ Reads, Writes, Rest3);
                 unknown ->
                     unknown
             end;

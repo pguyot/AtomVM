@@ -7924,12 +7924,12 @@ static term nif_code_server_record_resolver(Context *ctx, int argc, term argv[])
 
     term index_key = globalcontext_make_atom(ctx->global, ATOM_STR("\x5", "index"));
     term fields_key = globalcontext_make_atom(ctx->global, ATOM_STR("\x6", "fields"));
-    term is_exported_key = globalcontext_make_atom(ctx->global, ATOM_STR("\xB", "is_exported"));
 
+    // Keys must be in term order: fields < index < is_exported.
     term map = term_alloc_map(3, &ctx->heap);
-    term_set_map_assoc(map, 0, index_key, term_make_maybe_boxed_int64((avm_int64_t) idx, &ctx->heap));
-    term_set_map_assoc(map, 1, fields_key, fields_list);
-    term_set_map_assoc(map, 2, is_exported_key, def->is_exported ? TRUE_ATOM : FALSE_ATOM);
+    term_set_map_assoc(map, 0, fields_key, fields_list);
+    term_set_map_assoc(map, 1, index_key, term_make_maybe_boxed_int64((avm_int64_t) idx, &ctx->heap));
+    term_set_map_assoc(map, 2, IS_EXPORTED_ATOM, def->is_exported ? TRUE_ATOM : FALSE_ATOM);
     return map;
 }
 

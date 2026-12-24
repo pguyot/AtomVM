@@ -638,6 +638,9 @@ static void destroy_extended_registers(Context *ctx, unsigned int live)
                 allocator_size *= FLOAT_SIZE;                                           \
             } else if (allocator_tag == COMPACT_EXTENDED_ALLOCATOR_LIST_TAG_FUNS) {     \
                 allocator_size *= BOXED_FUN_SIZE;                                       \
+            } else if (allocator_tag == COMPACT_EXTENDED_ALLOCATOR_LIST_TAG_RECORDS) {  \
+                /* fields are counted as words: add header and def */                  \
+                allocator_size *= 2;                                                    \
             }                                                                           \
             need += allocator_size;                                                     \
         }                                                                               \
@@ -2302,6 +2305,9 @@ schedule_in:
                             case 2:
                                 return_value = bif->bif2_ptr(ctx, 0, x_regs[0], x_regs[1]);
                                 break;
+                            case 3:
+                                return_value = bif->bif3_ptr(ctx, 0, x_regs[0], x_regs[1], x_regs[2]);
+                                break;
                             default:
                                 fprintf(stderr, "Invalid arity %" PRIu32 " for bif\n", arity);
                                 AVM_ABORT();
@@ -2445,6 +2451,9 @@ schedule_in:
                                 break;
                             case 2:
                                 return_value = bif->bif2_ptr(ctx, 0, x_regs[0], x_regs[1]);
+                                break;
+                            case 3:
+                                return_value = bif->bif3_ptr(ctx, 0, x_regs[0], x_regs[1], x_regs[2]);
                                 break;
                             default:
                                 fprintf(stderr, "Invalid arity %" PRIu32 " for bif\n", arity);
@@ -3511,6 +3520,9 @@ schedule_in:
                                 break;
                             case 2:
                                 return_value = bif->bif2_ptr(ctx, 0, x_regs[0], x_regs[1]);
+                                break;
+                            case 3:
+                                return_value = bif->bif3_ptr(ctx, 0, x_regs[0], x_regs[1], x_regs[2]);
                                 break;
                             default:
                                 fprintf(stderr, "Invalid arity %" PRIu32 " for bif\n", arity);
@@ -6997,8 +7009,12 @@ schedule_in:
                     }
 
                     if (any_missing) {
-                        pc = mod->labels[fail_label];
-                        break;
+                        if (fail_label) {
+                            pc = mod->labels[fail_label];
+                            break;
+                        }
+                        (void) raise_badrecord(ctx, src);
+                        HANDLE_ERROR();
                     }
 
                     const uint8_t *end_pc = pc;
@@ -7026,6 +7042,10 @@ schedule_in:
                 {
 #if MAXIMUM_OTP_COMPILER_VERSION >= 30
                     uint8_t record_opcode = pc[-1];
+#endif
+                    uint32_t fail_label;
+                    DECODE_LABEL(fail_label, pc);
+#if MAXIMUM_OTP_COMPILER_VERSION >= 30
                     if (record_opcode == OP_UPDATE_RECORD_ID) {
                         // The hint tells the compiler's allocator whether the
                         // source may be reused; OTP's emulator drops it (erts
@@ -7034,18 +7054,12 @@ schedule_in:
                         term hint;
                         DECODE_ATOM(hint, pc);
                         UNUSED(hint);
-                    } else
-#endif
-                    {
-                        uint32_t fail_label;
-                        DECODE_LABEL(fail_label, pc);
-                        UNUSED(fail_label);
                     }
-                    // The compiler emits id as either an atom literal or a
-                    // 2-tuple literal {Module, Name}. Both live in the
-                    // module's literal table, not on the context heap, so
-                    // id is immune to GC moves and need not be re-decoded
-                    // after memory_ensure_free_with_roots below.
+#endif
+                    // The compiler emits id as either an atom or a 2-tuple
+                    // literal {Module, Name}. A tuple is loaded into a heap
+                    // fragment, so id must not be used after the
+                    // memory_ensure_free_with_roots call below.
                     term id;
                     DECODE_COMPACT_TERM(id, pc);
 
@@ -7069,31 +7083,31 @@ schedule_in:
 
                     TRACE("put_record/6 id=0x%" TERM_X_FMT ", live=%u, list_len=%u\n", id, live, list_len);
 
+                    // Like ERTS, an update ignores id.
                     const struct RecordDef *def = NULL;
-#if MAXIMUM_OTP_COMPILER_VERSION >= 30
-                    if (record_opcode == OP_UPDATE_RECORD_ID) {
-                        // An update takes its layout from the record being
-                        // updated: the id is only what the loader could
-                        // resolve ahead of time and is [] for an anonymous
-                        // update. erl_update_native_record does the same.
-                        if (UNLIKELY(!term_is_record(src))) {
-                            (void) raise_badrecord(ctx, src);
-                            HANDLE_ERROR();
-                        }
+                    if (term_is_record(src)) {
                         def = term_get_record_def(src);
-                    } else
-#endif
-                    if (term_is_atom(id)) {
-                        // Local record: name atom only, resolve against current module.
-                        def = module_find_record_def(mod, id);
-                    } else if (term_is_tuple(id) && term_get_tuple_arity(id) == 2) {
-                        // Cross-module record: literal {Module, Name}.
-                        def = module_find_record_def_global(ctx->global,
-                            term_get_tuple_element(id, 0),
-                            term_get_tuple_element(id, 1));
+                    } else if (term_is_nil(src)) {
+                        if (term_is_atom(id)) {
+                            // Local record: name atom only, resolve against current module.
+                            def = module_find_record_def(mod, id);
+                        } else if (term_is_tuple(id) && term_get_tuple_arity(id) == 2) {
+                            // Cross-module record: literal {Module, Name}, which
+                            // requires the record to be exported.
+                            def = module_find_record_def_global(ctx->global,
+                                term_get_tuple_element(id, 0),
+                                term_get_tuple_element(id, 1));
+                            if (def != NULL && !def->is_exported) {
+                                def = NULL;
+                            }
+                        }
                     }
                     if (UNLIKELY(def == NULL)) {
-                        (void) raise_badrecord(ctx, id);
+                        if (fail_label) {
+                            pc = mod->labels[fail_label];
+                            break;
+                        }
+                        (void) raise_badrecord(ctx, term_is_nil(src) ? id : src);
                         HANDLE_ERROR();
                     }
 
@@ -7114,18 +7128,6 @@ schedule_in:
                         DECODE_COMPACT_TERM(src, redec_pc);
                     }
 
-                    if (UNLIKELY(!term_is_nil(src) && !term_is_record(src))) {
-                        (void) raise_badrecord(ctx, src);
-                        HANDLE_ERROR();
-                    }
-                    // When updating an existing record, its definition must
-                    // match the target's: otherwise reading num_fields slots
-                    // from a smaller record would walk off the end.
-                    if (!term_is_nil(src) && term_get_record_def(src) != def) {
-                        (void) raise_badrecord(ctx, src);
-                        HANDLE_ERROR();
-                    }
-
                     term dst_record = term_alloc_record(def, num_fields, &ctx->heap);
 
                     if (term_is_nil(src)) {
@@ -7137,7 +7139,7 @@ schedule_in:
                         Module *owning_mod = globalcontext_get_module(
                             ctx->global, term_to_atom_index(def->module));
                         if (UNLIKELY(owning_mod == NULL)) {
-                            (void) raise_badrecord(ctx, id);
+                            (void) raise_badrecord(ctx, def->name);
                             HANDLE_ERROR();
                         }
                         for (size_t i = 0; i < num_fields; i++) {
@@ -7147,10 +7149,17 @@ schedule_in:
                             term default_val = module_decode_record_default(
                                 owning_mod, ctx, def->fields[i].default_encoded);
                             if (UNLIKELY(term_is_invalid_term(default_val))) {
-                                (void) raise_badrecord(ctx, id);
+                                (void) raise_badrecord(ctx, def->name);
                                 HANDLE_ERROR();
                             }
                             term_put_record_value(dst_record, i, default_val);
+                        }
+                        // Mark fields without a default as invalid until provided, so
+                        // that missing ones can be detected once the updates are applied.
+                        for (size_t i = 0; i < num_fields; i++) {
+                            if (def->fields[i].default_encoded == NULL) {
+                                term_put_record_value(dst_record, i, term_invalid_term());
+                            }
                         }
                     } else {
                         for (size_t i = 0; i < num_fields; i++) {
@@ -7158,18 +7167,52 @@ schedule_in:
                         }
                     }
 
+                    term bad_field = term_invalid_term();
                     for (uint32_t j = 0; j < list_len; j += 2) {
                         term field_name;
                         DECODE_ATOM(field_name, pc);
                         term value;
                         DECODE_COMPACT_TERM(value, pc);
 
-                        for (size_t k = 0; k < num_fields; k++) {
-                            if (def->fields[k].name == field_name) {
-                                term_put_record_value(dst_record, k, value);
-                                break;
+                        size_t k = 0;
+                        while (k < num_fields && def->fields[k].name != field_name) {
+                            k++;
+                        }
+                        if (k < num_fields) {
+                            term_put_record_value(dst_record, k, value);
+                        } else if (term_is_invalid_term(bad_field)) {
+                            bad_field = field_name;
+                        }
+                    }
+                    // A field without a default must be provided. Always reset the
+                    // markers so that an abandoned record is valid for the GC.
+                    term missing_field = term_invalid_term();
+                    if (term_is_nil(src)) {
+                        for (size_t i = 0; i < num_fields; i++) {
+                            if (term_is_invalid_term(term_get_record_value(dst_record, i))) {
+                                if (term_is_invalid_term(missing_field)) {
+                                    missing_field = def->fields[i].name;
+                                }
+                                term_put_record_value(dst_record, i, term_nil());
                             }
                         }
+                    }
+                    if (UNLIKELY(!term_is_invalid_term(bad_field))) {
+                        if (fail_label) {
+                            pc = mod->labels[fail_label];
+                            break;
+                        }
+                        (void) raise_badfield(ctx, def, term_to_atom_index(bad_field));
+                        HANDLE_ERROR();
+                    }
+
+                    if (UNLIKELY(!term_is_invalid_term(missing_field))) {
+                        if (fail_label) {
+                            pc = mod->labels[fail_label];
+                            break;
+                        }
+                        (void) raise_novalue(ctx, def, term_to_atom_index(missing_field));
+                        HANDLE_ERROR();
                     }
 
                     WRITE_REGISTER_GC_SAFE(dreg, dst_record);
@@ -7215,45 +7258,13 @@ schedule_in:
                     TRACE("get_record_field/5 fail=%u, field=0x%" TERM_X_FMT "\n",
                         (unsigned) fail_label, field);
 
-                    if (UNLIKELY(!term_is_record(src))) {
-                        if (fail_label) {
-                            pc = mod->labels[fail_label];
-                            break;
-                        }
-                        (void) raise_badrecord(ctx, src);
-                        HANDLE_ERROR();
-                    }
-
-                    const struct RecordDef *def = term_get_record_def(src);
-                    bool id_matches = false;
-                    if (term_is_atom(id)) {
-                        id_matches = (id == def->name);
-                    } else if (term_is_tuple(id) && term_get_tuple_arity(id) == 2) {
-                        id_matches = (def->module == term_get_tuple_element(id, 0))
-                            && (def->name == term_get_tuple_element(id, 1));
-                    }
-                    if (UNLIKELY(!id_matches)) {
-                        if (fail_label) {
-                            pc = mod->labels[fail_label];
-                            break;
-                        }
-                        (void) raise_badrecord(ctx, src);
-                        HANDLE_ERROR();
-                    }
-
-                    term value = term_invalid_term();
-                    for (size_t k = 0; k < def->num_fields; k++) {
-                        if (def->fields[k].name == field) {
-                            value = term_get_record_value(src, k);
-                            break;
-                        }
-                    }
+                    term value = record_get_field(ctx, fail_label, src, id, field);
                     if (UNLIKELY(term_is_invalid_term(value))) {
                         if (fail_label) {
                             pc = mod->labels[fail_label];
                             break;
                         }
-                        RAISE_ERROR(BADARG_ATOM);
+                        HANDLE_ERROR();
                     }
 
                     WRITE_REGISTER(dreg, value);

@@ -32,7 +32,18 @@
 
 -include("compact_term.hrl").
 
+-type atom_resolver() :: fun((pos_integer()) -> atom()).
+-type type_resolver() :: fun((non_neg_integer()) -> term()).
+-type import_resolver() :: fun((non_neg_integer()) -> {atom(), atom(), non_neg_integer()}).
+-type record_def() :: #{
+    index := non_neg_integer(),
+    fields := [atom()],
+    is_exported := boolean()
+}.
+-type record_resolver() :: fun((atom()) -> record_def() | undefined).
+
 %% @doc Precompile BEAM files on command line
+-spec start() -> ok.
 start() ->
     [Target, Dir | Files0] = init:get_plain_arguments(),
     {Files, Dwarf} =
@@ -75,6 +86,7 @@ parse_target(Target) ->
 base_variant("x86_64") -> ?JIT_VARIANT_DIRECT_CALL;
 base_variant(_) -> 0.
 
+-spec compile(string(), file:filename(), boolean(), file:filename()) -> ok.
 compile(Target, Dir, Dwarf, Path) ->
     try
         {ok, InitialBinary} = file:read_file(Path),
@@ -285,6 +297,7 @@ compile(Target, Dir, Dwarf, Path) ->
             erlang:raise(Class, Reason, Stack)
     end.
 
+-spec atom_resolver(binary()) -> atom_resolver().
 atom_resolver(AtomChunk) ->
     Atoms = parse_atom_chunk(AtomChunk),
     fun(Index) -> lists:nth(Index, Atoms) end.
@@ -326,6 +339,7 @@ parse_literals_chunk0(N, <<TermSize:32, TermBin:TermSize/binary, Rest/binary>>, 
     Term = binary_to_term(TermBin),
     parse_literals_chunk0(N - 1, Rest, [Term | Acc]).
 
+-spec import_resolver(binary(), atom_resolver()) -> import_resolver().
 import_resolver(FunctionChunks, AtomResolver) ->
     ImportedFunctions = parse_imported_functions_chunk(FunctionChunks, AtomResolver),
     fun(Index) -> lists:nth(Index + 1, ImportedFunctions) end.
@@ -357,6 +371,7 @@ parse_imported_functions_chunk0(
 %%     is_exported := boolean()}
 %% or `undefined' if the record is not defined in this module.
 %% Mirrors the byte-walk in src/libAtomVM/module.c:module_load_records_table.
+-spec record_resolver(binary(), atom_resolver()) -> record_resolver().
 record_resolver(<<>>, _AtomResolver) ->
     fun(_Name) -> undefined end;
 record_resolver(<<_Version:32, NumRecords:32, _TotalFields:32, Rest/binary>>, AtomResolver) ->
@@ -464,8 +479,17 @@ recs_skip_large_imm(<<First, _/binary>> = Bin) ->
             <<_, _, Rest/binary>> = Bin,
             Rest;
         ?COMPACT_NBITS_VALUE ->
-            Total = 1 + ((First bsr 5) + 2),
-            <<_Skip:Total/binary, Rest/binary>> = Bin,
+            {Total, Src} =
+                case (First bsr 5) + 2 of
+                    Sz when Sz > 8 ->
+                        % Extended form: first byte, a compact literal N, then N + 9 bytes.
+                        <<_, Rest0/binary>> = Bin,
+                        {N, Rest1} = recs_decode_value(Rest0),
+                        {9 + N, Rest1};
+                    Sz ->
+                        {1 + Sz, Bin}
+                end,
+            <<_Skip:Total/binary, Rest/binary>> = Src,
             Rest
     end.
 
@@ -494,6 +518,7 @@ recs_value32_byte_len(Byte) ->
 %% v4 only: a record is a tuple with a known tagged first element.
 -define(BEAM_TYPE_RECORD, (1 bsl 12)).
 
+-spec type_resolver(binary()) -> type_resolver().
 type_resolver(<<Version:32, _Count:32, TypeData/binary>>) when
     Version =:= ?BEAM_TYPES_VERSION_V3; Version =:= ?BEAM_TYPES_VERSION_V4
 ->

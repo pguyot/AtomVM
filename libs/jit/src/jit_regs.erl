@@ -55,6 +55,7 @@
     invalidate_reg/2,
     invalidate_all/1,
     invalidate_except/3,
+    invalidate_y_regs/1,
     invalidate_vm_loc/2,
     find_reg_with_contents/2,
     merge/2,
@@ -191,6 +192,27 @@ invalidate_all(Regs) ->
 invalidate_except(#regs{contents = C} = Regs, KeepMask, RegBitFun) ->
     C1 = maps:filter(fun(R, _V) -> (RegBitFun(R) band KeepMask) =/= 0 end, C),
     Regs#regs{contents = C1, stack = [], unreachable = false, vm_types = #{}}.
+
+%% @doc Forget everything known about Y registers (cached contents and type
+%% info). Call this when the Y register window is shifted (e.g. `trim'), as
+%% `{y_reg, N}' then designates a different slot.
+-spec invalidate_y_regs(regs()) -> regs().
+invalidate_y_regs(#regs{contents = C, vm_types = T} = Regs) ->
+    C1 = maps:filter(
+        fun
+            (_Reg, {y_reg, _}) -> false;
+            (_, _) -> true
+        end,
+        C
+    ),
+    T1 = maps:filter(
+        fun
+            ({y_reg, _}, _) -> false;
+            (_, _) -> true
+        end,
+        T
+    ),
+    Regs#regs{contents = C1, vm_types = T1}.
 
 %% @doc Invalidate all CPU registers that reference a given VM location.
 %% Call this when a VM register is written to, so that any CPU register

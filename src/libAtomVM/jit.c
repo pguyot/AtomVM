@@ -555,29 +555,32 @@ static Context *jit_raise_undef_import(
     return jit_handle_error(ctx, jit_state, 0);
 }
 
-static const struct RecordDef *jit_resolve_record_id(Context *ctx, JITState *jit_state, term id)
+static const struct RecordDef *jit_resolve_record_id(Context *ctx, JITState *jit_state, term id, term src)
 {
-    if (term_is_record(id)) {
-        // OP_UPDATE_RECORD_ID has no usable id of its own -- it is [] for an
-        // anonymous update -- so the generated code passes the record being
-        // updated and the layout comes from there, as erl_update_native_record
-        // does.
-        return term_get_record_def(id);
+    // Like ERTS, an update ignores id.
+    if (term_is_record(src)) {
+        return term_get_record_def(src);
+    }
+    if (!term_is_nil(src)) {
+        return NULL;
     }
     if (term_is_atom(id)) {
         return module_find_record_def(jit_state->module, id);
     }
     if (term_is_tuple(id) && term_get_tuple_arity(id) == 2) {
-        return module_find_record_def_global(ctx->global,
+        // Like ERTS, creating a record with a {Module, Name} id requires it
+        // to be exported.
+        const struct RecordDef *def = module_find_record_def_global(ctx->global,
             term_get_tuple_element(id, 0),
             term_get_tuple_element(id, 1));
+        return (def != NULL && def->is_exported) ? def : NULL;
     }
     return NULL;
 }
 
-static uint32_t jit_record_def_arity(Context *ctx, JITState *jit_state, term id)
+static uint32_t jit_record_def_arity(Context *ctx, JITState *jit_state, term id, term src)
 {
-    const struct RecordDef *def = jit_resolve_record_id(ctx, jit_state, id);
+    const struct RecordDef *def = jit_resolve_record_id(ctx, jit_state, id, src);
     if (def == NULL) {
         return 0;
     }
@@ -623,41 +626,10 @@ static uint32_t jit_is_record_accessible(Context *ctx, JITState *jit_state, term
     return 0;
 }
 
-static term jit_get_record_field(Context *ctx, uint32_t fail_label, term src, term id, term field)
+static term jit_get_record_field(Context *ctx, JITState *jit_state, uint32_t fail_label, term src, term id, term field)
 {
-    if (UNLIKELY(!term_is_record(src))) {
-        if (fail_label == 0) {
-            return raise_badrecord(ctx, src);
-        }
-        return term_invalid_term();
-    }
-
-    const struct RecordDef *def = term_get_record_def(src);
-    bool id_matches = false;
-    if (term_is_atom(id)) {
-        id_matches = (id == def->name);
-    } else if (term_is_tuple(id) && term_get_tuple_arity(id) == 2) {
-        id_matches = (def->module == term_get_tuple_element(id, 0))
-            && (def->name == term_get_tuple_element(id, 1));
-    }
-    if (UNLIKELY(!id_matches)) {
-        if (fail_label == 0) {
-            return raise_badrecord(ctx, src);
-        }
-        return term_invalid_term();
-    }
-
-    for (size_t k = 0; k < def->num_fields; k++) {
-        if (def->fields[k].name == field) {
-            return term_get_record_value(src, k);
-        }
-    }
-
-    if (fail_label == 0) {
-        context_set_exception_class(ctx, ERROR_ATOM);
-        ctx->exception_reason = BADARG_ATOM;
-    }
-    return term_invalid_term();
+    UNUSED(jit_state);
+    return record_get_field(ctx, fail_label, src, id, field);
 }
 
 /**
@@ -672,16 +644,30 @@ static term jit_get_record_field(Context *ctx, uint32_t fail_label, term src, te
  * position as a raw integer (written directly by the JIT via
  * move_to_array_element, not a small-int term), kv[2j+1] is the term value.
  */
-static term jit_put_record_resolved(Context *ctx, JITState *jit_state, uint32_t record_index, term src, uint32_t num_pairs, term *kv)
+/*
+ * num_pairs_and_fail packs the number of key/value pairs in bits 1.. and, in
+ * bit 0, whether the instruction has a fail label. With a fail label, errors
+ * return term_invalid_term() without raising, as the generated code jumps to
+ * the fail label and x registers are not GC roots here.
+ */
+static term jit_put_record_resolved(Context *ctx, JITState *jit_state, uint32_t record_index, term src, uint32_t num_pairs_and_fail, term *kv)
 {
+    uint32_t num_pairs = num_pairs_and_fail >> 1;
+    bool has_fail_label = (num_pairs_and_fail & 1) != 0;
     Module *current_mod = jit_state->module;
     TERM_DEBUG_ASSERT(record_index < current_mod->records_count);
     const struct RecordDef *def = &current_mod->records_table[record_index];
 
     if (UNLIKELY(!term_is_nil(src) && !term_is_record(src))) {
+        if (has_fail_label) {
+            return term_invalid_term();
+        }
         return raise_badrecord(ctx, src);
     }
     if (!term_is_nil(src) && term_get_record_def(src) != def) {
+        if (has_fail_label) {
+            return term_invalid_term();
+        }
         return raise_badrecord(ctx, src);
     }
 
@@ -699,6 +685,9 @@ static term jit_put_record_resolved(Context *ctx, JITState *jit_state, uint32_t 
             term default_val = module_decode_record_default(
                 current_mod, ctx, def->fields[i].default_encoded);
             if (UNLIKELY(term_is_invalid_term(default_val))) {
+                if (has_fail_label) {
+                    return term_invalid_term();
+                }
                 return raise_badrecord(ctx, def->name);
             }
             term_put_record_value(dst, i, default_val);
@@ -719,23 +708,24 @@ static term jit_put_record_resolved(Context *ctx, JITState *jit_state, uint32_t 
     return dst;
 }
 
-static term jit_put_record(Context *ctx, JITState *jit_state, term id, term src, uint32_t num_pairs, term *kv)
+static term jit_put_record(Context *ctx, JITState *jit_state, term id, term src, uint32_t num_pairs_and_fail, term *kv)
 {
-    const struct RecordDef *def = jit_resolve_record_id(ctx, jit_state, id);
+    uint32_t num_pairs = num_pairs_and_fail >> 1;
+    bool has_fail_label = (num_pairs_and_fail & 1) != 0;
+    const struct RecordDef *def = jit_resolve_record_id(ctx, jit_state, id, src);
     if (UNLIKELY(def == NULL)) {
-        return raise_badrecord(ctx, id);
-    }
-
-    if (UNLIKELY(!term_is_nil(src) && !term_is_record(src))) {
-        return raise_badrecord(ctx, src);
-    }
-    if (!term_is_nil(src) && term_get_record_def(src) != def) {
-        return raise_badrecord(ctx, src);
+        if (has_fail_label) {
+            return term_invalid_term();
+        }
+        return raise_badrecord(ctx, term_is_nil(src) ? id : src);
     }
 
     Module *owning_mod = globalcontext_get_module(
         ctx->global, term_to_atom_index(def->module));
     if (UNLIKELY(owning_mod == NULL)) {
+        if (has_fail_label) {
+            return term_invalid_term();
+        }
         return raise_badrecord(ctx, id);
     }
 
@@ -753,6 +743,9 @@ static term jit_put_record(Context *ctx, JITState *jit_state, term id, term src,
             term default_val = module_decode_record_default(
                 owning_mod, ctx, def->fields[i].default_encoded);
             if (UNLIKELY(term_is_invalid_term(default_val))) {
+                if (has_fail_label) {
+                    return term_invalid_term();
+                }
                 return raise_badrecord(ctx, id);
             }
             term_put_record_value(dst, i, default_val);
@@ -766,10 +759,34 @@ static term jit_put_record(Context *ctx, JITState *jit_state, term id, term src,
     for (uint32_t j = 0; j < num_pairs; j++) {
         term field_name = kv[j * 2];
         term value = kv[j * 2 + 1];
-        for (size_t k = 0; k < num_fields; k++) {
-            if (def->fields[k].name == field_name) {
-                term_put_record_value(dst, k, value);
-                break;
+        size_t k = 0;
+        while (k < num_fields && def->fields[k].name != field_name) {
+            k++;
+        }
+        if (UNLIKELY(k == num_fields)) {
+            if (has_fail_label) {
+                return term_invalid_term();
+            }
+            return raise_badfield(ctx, def, term_to_atom_index(field_name));
+        }
+        term_put_record_value(dst, k, value);
+    }
+
+    if (term_is_nil(src)) {
+        // A field without a default must be provided.
+        for (size_t i = 0; i < num_fields; i++) {
+            if (def->fields[i].default_encoded != NULL) {
+                continue;
+            }
+            bool provided = false;
+            for (uint32_t j = 0; j < num_pairs && !provided; j++) {
+                provided = kv[j * 2] == def->fields[i].name;
+            }
+            if (!provided) {
+                if (has_fail_label) {
+                    return term_invalid_term();
+                }
+                return raise_novalue(ctx, def, term_to_atom_index(def->fields[i].name));
             }
         }
     }
@@ -1025,6 +1042,9 @@ static Context *jit_call_ext0(Context *ctx, JITState *jit_state, int offset, int
                     break;
                 case 2:
                     return_value = bif->bif2_ptr(ctx, 0, ctx->x[0], ctx->x[1]);
+                    break;
+                case 3:
+                    return_value = bif->bif3_ptr(ctx, 0, ctx->x[0], ctx->x[1], ctx->x[2]);
                     break;
                 default:
                     fprintf(stderr, "Invalid arity %" PRIu32 " for bif\n", (uint32_t) arity);
@@ -3551,11 +3571,11 @@ static Context *jit_raise_error_mfa_pin(int a1, int a2, int a3)
     return jit_raise_error_mfa(ctx, jit_state, a1, a2, a3);
 }
 
-static uint32_t jit_record_def_arity_pin(term a1)
+static uint32_t jit_record_def_arity_pin(term a1, term a2)
 {
     CTX_READ();
     JS_READ();
-    return jit_record_def_arity(ctx, jit_state, a1);
+    return jit_record_def_arity(ctx, jit_state, a1, a2);
 }
 
 static term jit_put_record_pin(term a1, term a2, uint32_t a3, term *a4)
@@ -3780,7 +3800,8 @@ static void jit_try_case_pin(void)
 static term jit_get_record_field_pin(uint32_t a1, term a2, term a3, term a4)
 {
     CTX_READ();
-    return jit_get_record_field(ctx, a1, a2, a3, a4);
+    JS_READ();
+    return jit_get_record_field(ctx, jit_state, a1, a2, a3, a4);
 }
 
 static void jit_set_tuple_element_pin(term a1, uint32_t a2, term a3)

@@ -395,7 +395,38 @@ term raise_badrecord(Context *ctx, term src)
     return term_invalid_term();
 }
 
-term bif_erlang_get_record_field_3(Context *ctx, uint32_t fail_label, term src, term id, term field)
+static term raise_record_field_error(Context *ctx, term tag, const struct RecordDef *def, atom_index_t field)
+{
+    if (UNLIKELY(memory_ensure_free(ctx, 3 * TUPLE_SIZE(2)) != MEMORY_GC_OK)) {
+        context_set_exception_class(ctx, ERROR_ATOM);
+        ctx->exception_reason = OUT_OF_MEMORY_ATOM;
+        return term_invalid_term();
+    }
+    term id = term_alloc_tuple(2, &ctx->heap);
+    term_put_tuple_element(id, 0, def->module);
+    term_put_tuple_element(id, 1, def->name);
+    term reason = term_alloc_tuple(2, &ctx->heap);
+    term_put_tuple_element(reason, 0, id);
+    term_put_tuple_element(reason, 1, term_from_atom_index(field));
+    term err = term_alloc_tuple(2, &ctx->heap);
+    term_put_tuple_element(err, 0, tag);
+    term_put_tuple_element(err, 1, reason);
+    context_set_exception_class(ctx, ERROR_ATOM);
+    ctx->exception_reason = err;
+    return term_invalid_term();
+}
+
+term raise_badfield(Context *ctx, const struct RecordDef *def, atom_index_t field)
+{
+    return raise_record_field_error(ctx, BADFIELD_ATOM, def, field);
+}
+
+term raise_novalue(Context *ctx, const struct RecordDef *def, atom_index_t field)
+{
+    return raise_record_field_error(ctx, NOVALUE_ATOM, def, field);
+}
+
+term record_get_field(Context *ctx, uint32_t fail_label, term src, term id, term field)
 {
     if (UNLIKELY(!term_is_record(src))) {
         if (fail_label == 0) {
@@ -407,10 +438,11 @@ term bif_erlang_get_record_field_3(Context *ctx, uint32_t fail_label, term src, 
     const struct RecordDef *def = term_get_record_def(src);
     bool id_matches = false;
     if (term_is_atom(id)) {
-        id_matches = (id == def->name);
+        id_matches = (id == UNDERSCORE_ATOM) || (id == def->name);
     } else if (term_is_tuple(id) && term_get_tuple_arity(id) == 2) {
         id_matches = (def->module == term_get_tuple_element(id, 0))
-            && (def->name == term_get_tuple_element(id, 1));
+            && (def->name == term_get_tuple_element(id, 1))
+            && def->is_exported;
     }
     if (UNLIKELY(!id_matches)) {
         if (fail_label == 0) {
@@ -425,8 +457,15 @@ term bif_erlang_get_record_field_3(Context *ctx, uint32_t fail_label, term src, 
         }
     }
 
-    // Field not found in the record's definition.
-    RAISE_ERROR_BIF(fail_label, BADARG_ATOM);
+    if (fail_label == 0 && term_is_atom(field)) {
+        return raise_badfield(ctx, def, term_to_atom_index(field));
+    }
+    return term_invalid_term();
+}
+
+term bif_erlang_get_record_field_3(Context *ctx, uint32_t fail_label, term src, term id, term field)
+{
+    return record_get_field(ctx, fail_label, src, id, field);
 }
 
 term bif_records_get_2(Context *ctx, uint32_t fail_label, term key, term record)
@@ -503,7 +542,6 @@ term bif_records_is_exported_1(Context *ctx, uint32_t fail_label, term record)
 
 term bif_records_get_definition_2(Context *ctx, uint32_t fail_label, int live, term module, term name)
 {
-    UNUSED(live);
     if (UNLIKELY(!term_is_atom(module) || !term_is_atom(name))) {
         RAISE_ERROR_BIF(fail_label, BADARG_ATOM);
     }
@@ -615,9 +653,7 @@ term bif_records_get_definition_2(Context *ctx, uint32_t fail_label, int live, t
     free(defaults);
 
     term opts = term_alloc_map(1, &ctx->heap);
-    term is_exported_atom = globalcontext_make_atom(
-        ctx->global, ATOM_STR("\xB", "is_exported"));
-    term_set_map_assoc(opts, 0, is_exported_atom,
+    term_set_map_assoc(opts, 0, IS_EXPORTED_ATOM,
         def->is_exported ? TRUE_ATOM : FALSE_ATOM);
 
     term result = term_alloc_tuple(2, &ctx->heap);
@@ -638,6 +674,31 @@ term bif_erlang_is_record_2(Context *ctx, uint32_t fail_label, term arg1, term a
     if (term_is_tuple(arg1) && term_get_tuple_arity(arg1) >= 1) {
         term tag = term_get_tuple_element(arg1, 0);
         return tag == arg2 ? TRUE_ATOM : FALSE_ATOM;
+    }
+    return FALSE_ATOM;
+}
+
+term bif_erlang_is_record_3(Context *ctx, uint32_t fail_label, term arg1, term arg2, term arg3)
+{
+    UNUSED(ctx);
+    VALIDATE_VALUE_BIF(fail_label, arg2, term_is_atom);
+
+    if (term_is_atom(arg3)) {
+        // is_record(Term, Module, Name) on a native record
+        if (term_is_record(arg1)) {
+            const struct RecordDef *def = term_get_record_def(arg1);
+            return (def->module == arg2 && def->name == arg3) ? TRUE_ATOM : FALSE_ATOM;
+        }
+        return FALSE_ATOM;
+    }
+    // is_record(Term, Tag, Size) on a tuple
+    VALIDATE_VALUE_BIF(fail_label, arg3, term_is_integer);
+    if (term_is_tuple(arg1)) {
+        size_t arity = term_get_tuple_arity(arg1);
+        if (arity >= 1 && term_to_int(arg3) == (avm_int_t) arity
+            && term_get_tuple_element(arg1, 0) == arg2) {
+            return TRUE_ATOM;
+        }
     }
     return FALSE_ATOM;
 }
