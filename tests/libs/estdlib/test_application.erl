@@ -158,11 +158,12 @@ init({app_sup, WorkerName}) ->
 
 start_reg_worker(WorkerName) ->
     Pid = spawn_link(fun() ->
-        true = register(WorkerName, self()),
         receive
             stop -> ok
         end
     end),
+    %% Register it here so it is registered once the application is started
+    true = register(WorkerName, Pid),
     {ok, Pid}.
 
 %%-----------------------------------------------------------------------------
