@@ -32,6 +32,14 @@ start() ->
     %% Load MODULE_COUNT (> 256) distinct copies of the same module under
     %% different names and call each one.
     ok = load_and_call_all(Base, 1),
+    case erlang:system_info(wordsize) of
+        4 ->
+            %% A 32-bit catch term only has room for a module index up to 255.
+            ok;
+        8 ->
+            ok = catch_all(1),
+            ok = trace_all(1)
+    end,
     0.
 
 %% 18-char name matching the length of "export_test_module":
@@ -52,3 +60,39 @@ load_and_call_all(Base, I) ->
     {module, Name} = code:load_binary(Name, atom_to_list(Name) ++ ".beam", Bin),
     24 = Name:exported_func(4),
     load_and_call_all(Base, I + 1).
+
+catch_all(I) when I > ?MODULE_COUNT ->
+    ok;
+catch_all(I) ->
+    Catcher = mod_name(I),
+    Raiser = mod_name(?MODULE_COUNT + 1 - I),
+    {Catcher, Raiser, 8} = Catcher:catching_func(Raiser, 2),
+    catch_all(I + 1).
+
+trace_all(I) when I > ?MODULE_COUNT ->
+    ok;
+trace_all(I) ->
+    Catcher = mod_name(I),
+    Raiser = mod_name(?MODULE_COUNT + 1 - I),
+    case Catcher:tracing_func(Raiser) of
+        {Catcher, Raiser, undefined} ->
+            %% Built without AVM_CREATE_STACKTRACES, so stacktrace_build/3
+            %% yields 'undefined'. The cross-module raise is still exercised.
+            ok;
+        {Catcher, Raiser, Stacktrace} ->
+            Modules = [M || {M, _F, _A, _L} <- Stacktrace],
+            true = has_module(Modules, Catcher),
+            true = has_module(Modules, Raiser),
+            [] = [M || M <- Modules, is_loaded_copy(M), M =/= Catcher, M =/= Raiser]
+    end,
+    trace_all(I + 1).
+
+has_module([], _Module) -> false;
+has_module([Module | _T], Module) -> true;
+has_module([_H | T], Module) -> has_module(T, Module).
+
+is_loaded_copy(Module) ->
+    is_loaded_copy0(atom_to_list(Module)).
+
+is_loaded_copy0("export_test_md_" ++ _Rest) -> true;
+is_loaded_copy0(_Other) -> false.

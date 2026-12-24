@@ -1955,7 +1955,8 @@ static inline uint64_t term_to_uint64(term t)
 
 static inline term term_from_catch_label(unsigned int module_index, unsigned int label)
 {
-    return (term) ((module_index << 24) | (label << 6) | TERM_IMMED2_CATCH);
+    // Shift as a term: an unsigned int would lose the module index above 255
+    return (((term) module_index) << 24) | (((term) label) << 6) | TERM_IMMED2_CATCH;
 }
 
 /**
