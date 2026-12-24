@@ -43,6 +43,7 @@ test() ->
     ok = test_scan_frame_32bit_mode(),
     ok = test_scan_frame_multiple_frames(),
     ok = test_scan_frame_max_handshake_boundary(),
+    ok = test_accept_registers_link_manager(),
     case erlang:system_info(machine) of
         "BEAM" ->
             %% Controller tests use mock_uart_hal which requires AtomVM
@@ -242,6 +243,23 @@ test_scan_frame_max_handshake_boundary() ->
     %% 8193 > 8192 so this sync is treated as false; scanner looks for
     %% another sync marker and finds none.
     {need_more, _} = serial_dist_controller:scan_frame(Buffer, 16),
+    ok.
+
+%%--------------------------------------------------------------------
+%% Link manager tests
+%%--------------------------------------------------------------------
+
+%% A connection can be set up as soon as accept/1 returns.
+test_accept_registers_link_manager() ->
+    Coordinator = serial_dist:accept([]),
+    Registered = whereis(serial_dist_link_manager),
+    Ref = monitor(process, Coordinator),
+    unlink(Coordinator),
+    exit(Coordinator, kill),
+    receive
+        {'DOWN', Ref, process, Coordinator, _Reason} -> ok
+    end,
+    Coordinator = Registered,
     ok.
 
 %%--------------------------------------------------------------------

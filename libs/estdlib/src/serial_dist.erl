@@ -196,8 +196,7 @@ address() ->
 -spec accept(listen_handle() | {uart_handle(), module()}) -> pid().
 accept(Ports) when is_list(Ports) ->
     Kernel = self(),
-    spawn_link(fun() ->
-        register(serial_dist_link_manager, self()),
+    CoordinatorPid = spawn_link(fun() ->
         %% Trap exits so a single link manager crash doesn't
         %% tear down the coordinator and all other managers.
         process_flag(trap_exit, true),
@@ -210,7 +209,11 @@ accept(Ports) when is_list(Ports) ->
         ],
         InitialStates = maps:from_list([{M, idle} || M <- Managers]),
         coordinator_loop(Kernel, InitialStates, [], #{})
-    end);
+    end),
+    %% Register the coordinator from here: as soon as this function returns,
+    %% net_kernel can set up a connection, which looks this name up.
+    register(serial_dist_link_manager, CoordinatorPid),
+    CoordinatorPid;
 accept({UartPort, UartMod}) ->
     accept([{UartPort, UartMod}]).
 
