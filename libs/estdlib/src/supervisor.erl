@@ -163,19 +163,21 @@ start_link(SupName, Module, Args) ->
 start_child(Supervisor, ChildSpec) ->
     gen_server:call(Supervisor, {start_child, ChildSpec}, infinity).
 
--spec terminate_child(Supervisor :: sup_ref(), ChildId :: any()) -> ok | {error, not_found}.
+%% ChildId is a pid() for simple_one_for_one, a child id otherwise.
+-spec terminate_child(Supervisor :: sup_ref(), ChildId :: any()) ->
+    ok | {error, not_found | simple_one_for_one}.
 terminate_child(Supervisor, ChildId) ->
     gen_server:call(Supervisor, {terminate_child, ChildId}, infinity).
 
 -spec restart_child(Supervisor :: sup_ref(), ChildId :: any()) ->
     {ok, Child :: child()}
     | {ok, Child :: child(), Info :: term()}
-    | {error, Reason :: running | restarting | not_found | term()}.
+    | {error, Reason :: running | restarting | not_found | simple_one_for_one | term()}.
 restart_child(Supervisor, ChildId) ->
     gen_server:call(Supervisor, {restart_child, ChildId}, infinity).
 
 -spec delete_child(Supervisor :: sup_ref(), ChildId :: any()) ->
-    ok | {error, Reason :: running | restarting | not_found}.
+    ok | {error, Reason :: running | restarting | not_found | simple_one_for_one}.
 delete_child(Supervisor, ChildId) ->
     gen_server:call(Supervisor, {delete_child, ChildId}, infinity).
 
@@ -322,12 +324,11 @@ handle_call(
     NewChild = Template#child{id = make_ref(), start = {M, F, A ++ ExtraArgs}},
     case try_start(NewChild) of
         {ok, undefined, Result} ->
-            %% The child returned ignore: it is dropped, as in OTP.
             {reply, Result, State};
         {ok, Pid, Result} ->
             {reply, Result, State#state{children = [NewChild#child{pid = Pid} | Children]}};
-        {error, _Reason} = ErrorT ->
-            {reply, ErrorT, State}
+        {error, {Reason, _Child}} ->
+            {reply, {error, Reason}, State}
     end;
 handle_call(
     {terminate_child, Pid}, From, #state{restart_strategy = simple_one_for_one} = State
@@ -337,14 +338,25 @@ handle_call(
     case lists:keyfind(Pid, #child.pid, State#state.children) of
         #child{} = Child ->
             do_terminate(Child),
-            %% Reply only once the child has actually terminated, like OTP.
-            %% Mark it as 'terminating, temporary' so handle_child_exit removes
-            %% the dynamic child from the list on its 'EXIT'.
+            %% Mark as terminating so handle_child_exit replies on the 'EXIT'.
             NewChild = Child#child{restart = {terminating, temporary, From}},
             NewChildren = lists:keyreplace(Pid, #child.pid, State#state.children, NewChild),
             {noreply, State#state{children = NewChildren}};
         false ->
-            {reply, {error, not_found}, State}
+            %% A failed restart is parked as {restarting, Pid}; cancel the retry.
+            case lists:keyfind({restarting, Pid}, #child.pid, State#state.children) of
+                #child{} ->
+                    NewChildren = lists:keydelete(
+                        {restarting, Pid}, #child.pid, State#state.children
+                    ),
+                    {reply, ok, State#state{children = NewChildren}};
+                false ->
+                    %% Like OTP: a pid that is gone is not an error.
+                    case is_process_alive(Pid) of
+                        true -> {reply, {error, not_found}, State};
+                        false -> {reply, ok, State}
+                    end
+            end
     end;
 handle_call({terminate_child, _Id}, _From, #state{restart_strategy = simple_one_for_one} = State) ->
     {reply, {error, simple_one_for_one}, State};
@@ -357,7 +369,6 @@ handle_call(
     _From,
     #state{restart_strategy = simple_one_for_one, children = Children} = State
 ) ->
-    %% Dynamic children have no id.
     ChildrenInfo = [setelement(1, child_to_info(C), undefined) || C <- Children],
     {reply, ChildrenInfo, State};
 handle_call({start_child, ChildSpec}, _From, #state{children = Children} = State) ->
@@ -487,6 +498,13 @@ handle_info('$atomvm_try_again_restart', #state{retry_queue = [Id | Ids]} = Stat
             case add_restart(State) of
                 {ok, State1} ->
                     case try_start(Child) of
+                        {ok, undefined, _Result} when
+                            State1#state.restart_strategy =:= simple_one_for_one
+                        ->
+                            UpdatedChildren = lists:keydelete(
+                                Id, #child.id, State1#state.children
+                            ),
+                            {noreply, State1#state{children = UpdatedChildren}};
                         {ok, NewPid, _Result} ->
                             UpdatedChildren = lists:keyreplace(
                                 Id, #child.id, State1#state.children, Child#child{pid = NewPid}
@@ -555,7 +573,7 @@ handle_child_exit(Pid, Reason, State) ->
 handle_restart_strategy(#child{} = Child, #state{restart_strategy = one_for_one} = State) ->
     restart_one(Child, State);
 handle_restart_strategy(#child{} = Child, #state{restart_strategy = simple_one_for_one} = State) ->
-    restart_one(Child, State);
+    restart_simple_one(Child, State);
 handle_restart_strategy(
     #child{pid = Pid} = Child, #state{restart_strategy = one_for_all} = State
 ) ->
@@ -615,13 +633,31 @@ restart_one(#child{id = Id} = Child, State) ->
             Children = lists:keyreplace(Id, #child.id, State#state.children, NewChild),
             {noreply, State#state{children = Children}};
         {error, _} ->
-            NewChild = Child#child{pid = {restarting, Child#child.pid}},
-            Children = lists:keyreplace(Id, #child.id, State#state.children, NewChild),
-            self() ! '$atomvm_try_again_restart',
-            {noreply, State#state{
-                children = Children, retry_queue = State#state.retry_queue ++ [Id]
-            }}
+            retry_restart(Child, State)
     end.
+
+%% Unlike a static child, a dynamic one that returns ignore is dropped rather
+%% than kept with pid = undefined.
+restart_simple_one(#child{id = Id} = Child, State) ->
+    case try_start(Child) of
+        {ok, undefined, _Result} ->
+            Children = lists:keydelete(Id, #child.id, State#state.children),
+            {noreply, State#state{children = Children}};
+        {ok, NewPid, _Result} ->
+            NewChild = Child#child{pid = NewPid},
+            Children = lists:keyreplace(Id, #child.id, State#state.children, NewChild),
+            {noreply, State#state{children = Children}};
+        {error, _} ->
+            retry_restart(Child, State)
+    end.
+
+%% Park the child as restarting and queue a retry through a payload-free
+%% message, so that an incoming call or 'EXIT' cannot cancel it.
+retry_restart(#child{id = Id} = Child, State) ->
+    NewChild = Child#child{pid = {restarting, Child#child.pid}},
+    Children = lists:keyreplace(Id, #child.id, State#state.children, NewChild),
+    self() ! '$atomvm_try_again_restart',
+    {noreply, State#state{children = Children, retry_queue = State#state.retry_queue ++ [Id]}}.
 
 should_restart(_Reason, permanent) ->
     true;
@@ -643,21 +679,18 @@ loop_terminate([#child{pid = Pid} = Child | Tail], AccRemaining) when is_pid(Pid
 loop_terminate([], AccRemaining) ->
     AccRemaining.
 
-loop_wait_termination([]) ->
+loop_wait_termination(Pids) ->
+    loop_wait_termination(Pids, maps:from_list([{Pid, true} || Pid <- Pids])).
+
+loop_wait_termination([], _Stopping) ->
     ok;
-loop_wait_termination(RemainingChildren0) ->
+loop_wait_termination([Pid | Rest] = Pids, Stopping) ->
     receive
         {'EXIT', Pid, _Reason} ->
-            RemainingChildren1 = lists:delete(Pid, RemainingChildren0),
-            loop_wait_termination(RemainingChildren1);
-        {'$atomvm_ensure_killed', Pid} ->
-            case lists:member(Pid, RemainingChildren0) of
-                true ->
-                    exit(Pid, kill),
-                    loop_wait_termination(RemainingChildren0);
-                false ->
-                    loop_wait_termination(RemainingChildren0)
-            end
+            loop_wait_termination(Rest, Stopping);
+        {'$atomvm_ensure_killed', KillPid} when is_map_key(KillPid, Stopping) ->
+            exit(KillPid, kill),
+            loop_wait_termination(Pids, Stopping)
     end.
 
 try_start(#child{start = {M, F, Args}} = Record) ->
