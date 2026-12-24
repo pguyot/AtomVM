@@ -1503,7 +1503,24 @@ test_function_of_missing_module() ->
             _ ->
                 expect_badarg(fun() -> spawn_opt(Fun, []) end)
         end,
+    ok = test_unresolved_function_as_key(Fun, Other),
     ok.
+
+%% Hashing the fun must not need its module either: use it as a key of an ets
+%% table and of a map large enough to be hashed.
+test_unresolved_function_as_key(Fun, Other) ->
+    Tid = ets:new(?MODULE, [set]),
+    true = ets:insert(Tid, {Fun, found}),
+    [{Other, found}] = ets:lookup(Tid, Other),
+    true = ets:delete(Tid),
+    Map = large_map(64, #{Fun => found}),
+    #{Other := found} = ?MODULE:id(Map),
+    65 = map_size(Map),
+    64 = map_size(maps:remove(Other, Map)),
+    ok.
+
+large_map(0, Map) -> Map;
+large_map(N, Map) -> large_map(N - 1, Map#{N => N}).
 
 %% A fun with an index that the loaded module does not have is decoded as a
 %% fun that cannot be resolved, instead of reading past the module funs table
