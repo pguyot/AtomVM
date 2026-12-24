@@ -136,6 +136,7 @@ GlobalContext *globalcontext_new(void)
     glb->modules_by_index_capacity = 0;
     list_init(&glb->modules_by_index_retired);
     glb->loaded_modules_count = 0;
+    glb->catch_labels_count = 0;
     glb->modules_table = valueshashtable_new();
     if (IS_NULL_PTR(glb->modules_table)) {
         atom_table_destroy(glb->atom_table);
@@ -890,6 +891,13 @@ int globalcontext_insert_module(GlobalContext *global, Module *module)
 {
     term module_name = module_get_name(module);
     SMP_RWLOCK_WRLOCK(global->modules_lock);
+
+    if (UNLIKELY(module->labels_count > TERM_MAX_CATCH_ID - global->catch_labels_count)) {
+        fprintf(stderr, "Too many labels in loaded modules to install exception handlers.\n");
+        SMP_RWLOCK_UNLOCK(global->modules_lock);
+        return -1;
+    }
+
     if (!valueshashtable_insert(global->modules_table, term_to_atom_index(module_name), TO_VALUESHASHTABLE_VALUE(module))) {
         SMP_RWLOCK_UNLOCK(global->modules_lock);
         return -1;
@@ -926,6 +934,8 @@ int globalcontext_insert_module(GlobalContext *global, Module *module)
     }
 
     module->module_index = module_index;
+    module->catch_labels_base = global->catch_labels_count;
+    global->catch_labels_count += module->labels_count;
 
     global->modules_by_index[module_index] = module;
     global->loaded_modules_count++;
@@ -1003,6 +1013,29 @@ Module *globalcontext_get_module_by_index(GlobalContext *global, int index)
     // the array pointer and its entries are atomic.
     Module *ATOMIC *modules = global->modules_by_index;
     return modules[index];
+}
+
+Module *globalcontext_get_module_by_catch_id(GlobalContext *global, unsigned int catch_id, int *label)
+{
+    // Lockless read: see the modules_by_index comment in globalcontext.h.
+    // The count is read before the array: it is incremented last, so every
+    // entry below it is present in the array read here or in a newer one.
+    int high = global->loaded_modules_count - 1;
+    Module *ATOMIC *modules = global->modules_by_index;
+    int low = 0;
+    while (low < high) {
+        int middle = low + (high - low + 1) / 2;
+        Module *candidate = modules[middle];
+        if (candidate->catch_labels_base <= catch_id) {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    Module *result = modules[low];
+
+    *label = (int) (catch_id - result->catch_labels_base);
+    return result;
 }
 
 run_result_t globalcontext_run(GlobalContext *glb, Module *startup_module, FILE *out_f, int argc, char **argv)

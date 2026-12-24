@@ -95,6 +95,7 @@
     set_continuation_to_offset/1,
     continuation_entry_point/1,
     get_cp_base/1,
+    get_module_catch_labels_base/1,
     get_module_atom_index/2,
     move_imported_bif_to_native_register/2,
     move_imported_gcbif_to_native_register/3,
@@ -384,7 +385,7 @@
 %% primitive call instead of saving/restoring it around each call.
 -define(JITSTATE_DISPATCHER_RET, {?JITSTATE_REG, 16#30}).
 -define(PRIMITIVE(N), {?NATIVE_INTERFACE_REG, N * ?WORD_SIZE}).
--define(MODULE_INDEX(ModuleReg), {ModuleReg, 0}).
+-define(MODULE_CATCH_LABELS_BASE(ModuleReg), {ModuleReg, 4}).
 % module->native_code (see _Static_assert in jit.c); used by the inline
 % cross-module return fast path.
 -define(MODULE_NATIVE_CODE, 16#78).
@@ -4169,6 +4170,18 @@ get_cp_base(
     Stream1 = StreamModule:append(Stream0, I1),
     Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
     {State#state{stream = Stream1, regs = jit_regs:alloc_reg(Regs1, Bit)}, Reg}.
+
+%% @doc Load the catch id of the current module's label 0 into a native register.
+-spec get_module_catch_labels_base(state()) -> {state(), aarch64_register()}.
+get_module_catch_labels_base(
+    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State
+) ->
+    Reg = first_avail(jit_regs:available_regs(Regs0)),
+    I1 = jit_aarch64_asm:ldr(Reg, ?JITSTATE_MODULE),
+    I2 = jit_aarch64_asm:ldr_w(Reg, ?MODULE_CATCH_LABELS_BASE(Reg)),
+    Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary>>),
+    Regs1 = jit_regs:set_contents(Regs0, Reg, catch_labels_base),
+    {State#state{stream = Stream1, regs = jit_regs:alloc_reg(Regs1, reg_bit(Reg))}, Reg}.
 
 %% @doc Load the 32-bit global atom index for a module-local atom id, i.e.
 %% jit_state->module->local_atoms_to_global_table[AtomIndex], into a fresh

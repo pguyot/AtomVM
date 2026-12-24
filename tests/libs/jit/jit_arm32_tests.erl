@@ -476,7 +476,7 @@ return_to_cp_address_test() ->
     Dump =
         <<
             "   0:	e1c707d0 	ldrd	r0, [r7, #112]	@ 0x70\n"
-            "   4:	e591603c 	ldr	r6, [r1, #60]	@ 0x3c\n"
+            "   4:	e5916040 	ldr	r6, [r1, #64]	@ 0x40\n"
             "   8:	e3560000 	cmp	r6, #0\n"
             "   c:	0a000001 	beq	0x18\n"
             "  10:	e58a1000 	str	r1, [sl]\n"

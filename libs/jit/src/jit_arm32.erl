@@ -74,6 +74,7 @@
     set_continuation_to_offset/1,
     continuation_entry_point/1,
     get_module_index/1,
+    get_module_catch_labels_base/1,
     get_module/1,
     get_cp_module/1,
     get_cp_offset/1,
@@ -278,11 +279,12 @@
 -define(REDUCTIONS_REG, r11).
 -define(PRIMITIVE(N), {?NATIVE_INTERFACE_REG, N * 4}).
 -define(MODULE_INDEX(ModuleReg), {ModuleReg, 0}).
+-define(MODULE_CATCH_LABELS_BASE(ModuleReg), {ModuleReg, 4}).
 %% NULL for a module pinned to emulated execution: its cp low word is a
 %% bytecode offset << 2 and the return must go through the C fallback.
--define(MODULE_NATIVE_CODE(ModuleReg), {ModuleReg, 16#3C}).
--define(MODULE_LOCAL_ATOMS_TABLE(ModuleReg), {ModuleReg, 16#6C}).
--define(MODULE_IMPORTED_FUNCS(ModuleReg), {ModuleReg, 16#48}).
+-define(MODULE_NATIVE_CODE(ModuleReg), {ModuleReg, 16#40}).
+-define(MODULE_LOCAL_ATOMS_TABLE(ModuleReg), {ModuleReg, 16#70}).
+-define(MODULE_IMPORTED_FUNCS(ModuleReg), {ModuleReg, 16#4C}).
 %% struct ModuleFunction: base.type, then the resolved target and its native
 %% entry point. ModuleNativeFunction is enum FunctionType's value 7.
 -define(MODULE_FUNCTION_TYPE(FuncReg), {FuncReg, 0}).
@@ -3467,6 +3469,32 @@ get_module_index(
     Stream1 = StreamModule:append(Stream0, Code),
     Regs1 = Regs0,
     Regs2 = jit_regs:set_contents(Regs1, Reg, module_index),
+    Regs3 = jit_regs:alloc_reg(Regs2, RegBit),
+    {
+        State#state{
+            stream = Stream1,
+            regs = Regs3
+        },
+        Reg
+    }.
+
+%% @doc Load the catch id of the current module's label 0 into a native register.
+get_module_catch_labels_base(
+    #state{
+        stream_module = StreamModule,
+        stream = Stream0,
+        regs = Regs0
+    } = State
+) ->
+    Avail = jit_regs:available_regs(Regs0),
+    Reg = first_avail(Avail),
+    RegBit = reg_bit(Reg),
+    I1b = jit_arm32_asm:ldr(al, Reg, ?JITSTATE_MODULE(?JITSTATE_REG)),
+    I2 = jit_arm32_asm:ldr(al, Reg, ?MODULE_CATCH_LABELS_BASE(Reg)),
+    Code = <<I1b/binary, I2/binary>>,
+    Stream1 = StreamModule:append(Stream0, Code),
+    Regs1 = Regs0,
+    Regs2 = jit_regs:set_contents(Regs1, Reg, catch_labels_base),
     Regs3 = jit_regs:alloc_reg(Regs2, RegBit),
     {
         State#state{

@@ -69,6 +69,7 @@
     set_continuation_to_offset/1,
     continuation_entry_point/1,
     get_module_index/1,
+    get_module_catch_labels_base/1,
     get_module/1,
     get_cp_module/1,
     get_cp_offset/1,
@@ -241,11 +242,12 @@
 -define(BS_OFFSET, {?CTX_REG, 16#7C}).
 -define(JITSTATE_REG, a3).
 -define(JITSTATE_MODULE_OFFSET, 0).
+-define(MODULE_CATCH_LABELS_BASE_OFFSET, 4).
 -define(JITSTATE_CONTINUATION_OFFSET, 16#4).
 -define(JITSTATE_REDUCTIONCOUNT_OFFSET, 16#8).
 -define(JITSTATE_CODE_BASE_OFFSET, 16#10).
 % module->local_atoms_to_global_table byte offset (see _Static_assert in jit.c).
--define(MODULE_LOCAL_ATOMS_TABLE_OFFSET, 16#6C).
+-define(MODULE_LOCAL_ATOMS_TABLE_OFFSET, 16#70).
 
 %% Each jump table entry: literal(4) + ENTRY(3) + L32R(3) + L32I(3) + ADD(3) + JX(3) + pad(1) = 20 bytes
 -define(JUMP_TABLE_ENTRY_SIZE, 20).
@@ -3412,6 +3414,31 @@ get_module_index(
     Code = <<I1/binary, I2/binary>>,
     Stream1 = StreamModule:append(Stream0, Code),
     Regs1 = jit_regs:set_contents(Regs0, Reg, module_index),
+    {
+        State#state{
+            stream = Stream1,
+            regs = jit_regs:alloc_reg(Regs1, RegBit)
+        },
+        Reg
+    }.
+
+%% @doc Load the catch id of the current module's label 0 into a native register.
+get_module_catch_labels_base(
+    #state{
+        stream_module = StreamModule,
+        stream = Stream0,
+        regs = Regs0
+    } = State
+) ->
+    Avail = jit_regs:available_regs(Regs0),
+    Reg = first_avail(Avail),
+    RegBit = reg_bit(Reg),
+    % Load module from jit_state (which is in a3)
+    I1 = jit_xtensa_asm:l32i(Reg, ?JITSTATE_REG, ?JITSTATE_MODULE_OFFSET),
+    I2 = jit_xtensa_asm:l32i(Reg, Reg, ?MODULE_CATCH_LABELS_BASE_OFFSET),
+    Code = <<I1/binary, I2/binary>>,
+    Stream1 = StreamModule:append(Stream0, Code),
+    Regs1 = jit_regs:set_contents(Regs0, Reg, catch_labels_base),
     {
         State#state{
             stream = Stream1,

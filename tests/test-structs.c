@@ -19,6 +19,7 @@
  */
 
 #include <assert.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -740,6 +741,30 @@ static void test_cp_encoding(void)
     assert(!cp_is_terminate(make_cp(&m, 0)));
 }
 
+static void test_catch_encoding(void)
+{
+    _Static_assert(offsetof(Module, module_index) == 0, "module_index must be at offset 0");
+    _Static_assert(offsetof(Module, catch_labels_base) == 4, "catch_labels_base must be at offset 4");
+
+    Module m;
+    memset(&m, 0, sizeof(m));
+    m.catch_labels_base = 300u * 512u;
+
+    unsigned int labels[] = { 0, 1, 42, 511 };
+    for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); i++) {
+        term catch_term = module_term_from_catch_label(&m, labels[i]);
+
+        assert(term_is_catch_label(catch_term));
+        assert(term_to_catch_id(catch_term) == m.catch_labels_base + labels[i]);
+
+        assert(!term_is_cp(catch_term));
+    }
+
+    term max_catch = term_from_catch_id(TERM_MAX_CATCH_ID);
+    assert(term_is_catch_label(max_catch));
+    assert(term_to_catch_id(max_catch) == TERM_MAX_CATCH_ID);
+}
+
 int main(int argc, char **argv)
 {
     UNUSED(argc);
@@ -754,6 +779,7 @@ int main(int argc, char **argv)
     test_atom_table_concurrent_reads();
 #endif
     test_cp_encoding();
+    test_catch_encoding();
 
     return EXIT_SUCCESS;
 }

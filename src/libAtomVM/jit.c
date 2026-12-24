@@ -165,6 +165,9 @@ static inline void jit_state_set_module(JITState *jit_state, Module *mod)
     jit_state->cp_base = ((uintptr_t) (unsigned int) mod->module_index) << 24;
 }
 
+_Static_assert(offsetof(Module, module_index) == 0, "module->module_index is 0x0 in jit backends");
+_Static_assert(offsetof(Module, catch_labels_base) == 4, "module->catch_labels_base is 0x4 in jit backends");
+
 // Verify matching atom index in default_atoms.hrl
 _Static_assert(OK_ATOM_INDEX == 2, "OK_ATOM_INDEX is 2 in libs/jit/src/default_atoms.hrl ");
 _Static_assert(ERROR_ATOM_INDEX == 3, "ERROR_ATOM_INDEX is 3 in libs/jit/src/default_atoms.hrl ");
@@ -275,15 +278,15 @@ _Static_assert(offsetof(JITState, cp_base) == 0x14,
     "cp_base is at jit_state+0x14 in 32-bit jit backends");
 #endif
 // Offset for inlining atom-term resolution (module-local atom id -> term).
-_Static_assert(offsetof(Module, local_atoms_to_global_table) == 0x6C, "module->local_atoms_to_global_table is 0x6C in jit/src/jit_{riscv32,arm32,armv6m,xtensa,wasm32}.erl");
+_Static_assert(offsetof(Module, local_atoms_to_global_table) == 0x70, "module->local_atoms_to_global_table is 0x70 in jit/src/jit_{riscv32,arm32,armv6m,xtensa,wasm32}.erl");
 // Offsets for the inline resolved call_ext fast path.
-_Static_assert(offsetof(Module, imported_funcs) == 0x48, "module->imported_funcs is 0x48 in jit/src/jit_{arm32,riscv32}.erl");
+_Static_assert(offsetof(Module, imported_funcs) == 0x4C, "module->imported_funcs is 0x4C in jit/src/jit_{arm32,riscv32}.erl");
 _Static_assert(offsetof(struct ModuleFunction, target) == 0x4, "module_function->target is 0x4 in jit/src/jit_{arm32,riscv32}.erl");
 _Static_assert(offsetof(struct ModuleFunction, entry_point) == 0x8, "module_function->entry_point is 0x8 in jit/src/jit_{arm32,riscv32}.erl");
 #ifdef AVM_CP_LOW_IS_NATIVE_PC
 // The return path reads module->native_code to tell a native resume address in
 // the cp's low word from an emulated module's bytecode offset.
-_Static_assert(offsetof(Module, native_code) == 0x3C, "module->native_code is 0x3C in jit/src/jit_arm32.erl");
+_Static_assert(offsetof(Module, native_code) == 0x40, "module->native_code is 0x40 in jit/src/jit_arm32.erl");
 #endif
 #if JIT_ARCH_TARGET == JIT_ARCH_XTENSA
 _Static_assert(offsetof(JITState, code_base) == 0x10, "jit_state->code_base is 0x10 in jit/src/jit_xtensa.erl");

@@ -181,10 +181,8 @@ term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset,
                 prev_mod_offset = mod_offset;
             }
         } else if (term_is_catch_label(*ct)) {
-            int module_index;
-            int label = term_to_catch_label_and_module(*ct, &module_index);
-
-            Module *cl_mod = globalcontext_get_module_by_index(ctx->global, module_index);
+            int label;
+            Module *cl_mod = globalcontext_get_module_by_catch_id(ctx->global, term_to_catch_id(*ct), &label);
             size_t mod_offset = module_label_code_offset(cl_mod, label);
 
             if (!(prev_mod == cl_mod && mod_offset == prev_mod_offset)) {
@@ -294,9 +292,8 @@ term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset,
             }
         } else if (term_is_catch_label(*ct)) {
 
-            int module_index;
-            int label = term_to_catch_label_and_module(*ct, &module_index);
-            Module *cl_mod = globalcontext_get_module_by_index(ctx->global, module_index);
+            int label;
+            Module *cl_mod = globalcontext_get_module_by_catch_id(ctx->global, term_to_catch_id(*ct), &label);
             size_t mod_offset = module_label_code_offset(cl_mod, label);
 
             if (!(prev_mod == cl_mod && mod_offset == prev_mod_offset)) {
@@ -305,7 +302,7 @@ term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset,
                 prev_mod_offset = mod_offset;
 
                 term frame_info = term_alloc_tuple(2, &ctx->heap);
-                term_put_tuple_element(frame_info, 0, term_from_int(module_index));
+                term_put_tuple_element(frame_info, 0, term_from_int(cl_mod->module_index));
                 term_put_tuple_element(frame_info, 1, term_from_int(mod_offset));
 
                 raw_stacktrace = term_list_prepend(frame_info, raw_stacktrace, &ctx->heap);

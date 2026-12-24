@@ -89,6 +89,8 @@
     | cp
     %% Register holds the module index
     | module_index
+    %% Register holds the catch id of the module's label 0
+    | catch_labels_base
     %% Register holds the base of the y_regs (ctx->e)
     | y_regs_base
     %% Unknown / clobbered

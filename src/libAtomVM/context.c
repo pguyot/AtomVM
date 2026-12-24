@@ -1838,10 +1838,10 @@ int context_get_catch_label(Context *ctx, Module **mod)
 
     while (ct != ctx->heap.heap_end) {
         if (term_is_catch_label(*ct)) {
-            int target_module;
-            int target_label = term_to_catch_label_and_module(*ct, &target_module);
-            TRACE("- found catch: label: %i, module: %i\n", target_label, target_module);
-            *mod = globalcontext_get_module_by_index(ctx->global, target_module);
+            int target_label;
+            Module *target_module = globalcontext_get_module_by_catch_id(ctx->global, term_to_catch_id(*ct), &target_label);
+            TRACE("- found catch: label: %i, module: %i\n", target_label, target_module->module_index);
+            *mod = target_module;
 
             DEBUG_DUMP_STACK(ctx);
             ctx->e = last_frame;
@@ -1894,9 +1894,9 @@ COLD_FUNC void context_dump(Context *ctx)
 
     while (ct != ctx->heap.heap_end) {
         if (term_is_catch_label(*ct)) {
-            int target_module;
-            int target_label = term_to_catch_label_and_module(*ct, &target_module);
-            fprintf(stderr, "catch: %i:%i\n", target_label, target_module);
+            int target_label;
+            Module *target_module = globalcontext_get_module_by_catch_id(ctx->global, term_to_catch_id(*ct), &target_label);
+            fprintf(stderr, "catch: %i:%i\n", target_label, target_module->module_index);
 
         } else if (term_is_cp(*ct)) {
             Module *cp_mod;

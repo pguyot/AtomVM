@@ -131,7 +131,10 @@ struct ModuleFilename
 
 struct Module
 {
+    // module_index and catch_labels_base are read by native code at offsets 0
+    // and 4 on every architecture, see the static asserts in jit.c
     int module_index;
+    unsigned int catch_labels_base;
 
     CodeChunk *code;
     void *import_table;
@@ -185,6 +188,8 @@ struct Module
     void *module_platform_data;
 
     unsigned int end_instruction_ii;
+
+    uint32_t labels_count;
 
     unsigned int free_literals_data : 1;
 
@@ -593,6 +598,23 @@ static inline unsigned int cp_to_offset_in_module(cp_t cp, const Module *mod)
 static inline bool cp_is_terminate(cp_t cp)
 {
     return ((int64_t) cp) == -1;
+}
+
+/**
+ * @brief Builds the catch term installing an exception handler at a label.
+ *
+ * @details Exception handlers are identified on the stack by a catch id rather
+ * than by a (module index, label) pair, so that neither the number of modules
+ * nor the number of labels per module is capped by how the two would have to
+ * share the bits of a 32-bit term.
+ *
+ * @param mod the module the handler belongs to
+ * @param label the label of the handler
+ * @return the catch term to store in the stack slot of the try/catch
+ */
+static inline term module_term_from_catch_label(const Module *mod, unsigned int label)
+{
+    return term_from_catch_id(mod->catch_labels_base + label);
 }
 
 static inline uint32_t module_get_fun_freeze(const Module *this_module, int fun_index)

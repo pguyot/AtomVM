@@ -3578,7 +3578,7 @@ schedule_in:
 
                 TRACE("try/2, label=%i, reg=%c%i\n", label, T_DEST_REG(dreg));
 
-                term catch_term = term_from_catch_label(mod->module_index, label);
+                term catch_term = module_term_from_catch_label(mod, label);
                 WRITE_REGISTER(dreg, catch_term);
                 break;
             }
@@ -3648,7 +3648,7 @@ schedule_in:
 
                 TRACE("catch/2, label=%i, reg=%c%i\n", label, T_DEST_REG(dreg));
 
-                term catch_term = term_from_catch_label(mod->module_index, label);
+                term catch_term = module_term_from_catch_label(mod, label);
                 WRITE_REGISTER(dreg, catch_term);
                 break;
             }

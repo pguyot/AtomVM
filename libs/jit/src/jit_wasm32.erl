@@ -92,6 +92,7 @@
     set_continuation_to_offset/1,
     continuation_entry_point/1,
     get_module_index/1,
+    get_module_catch_labels_base/1,
     get_module/1,
     get_cp_module/1,
     get_cp_offset/1,
@@ -158,12 +159,13 @@
 
 %% JITState struct offsets
 -define(JITSTATE_MODULE_OFFSET, 16#0).
+-define(MODULE_CATCH_LABELS_BASE_OFFSET, 16#4).
 -define(JITSTATE_CONTINUATION_OFFSET, 16#4).
 -define(JITSTATE_REDUCTIONCOUNT_OFFSET, 16#8).
 
 %% Module struct offset: module->local_atoms_to_global_table (see _Static_assert
 %% in jit.c). 32-bit Module byte offset; the table is uint32_t[].
--define(MODULE_LOCAL_ATOMS_TABLE_OFFSET, 16#6C).
+-define(MODULE_LOCAL_ATOMS_TABLE_OFFSET, 16#70).
 
 %% Jump table entry size: sizeof(uint32_t) for a function pointer
 -define(JUMP_TABLE_ENTRY_SIZE, 4).
@@ -1139,6 +1141,20 @@ get_module_index(State0) ->
         (jit_wasm32_asm:local_get(?JITSTATE_LOCAL))/binary,
         (jit_wasm32_asm:i32_load(2, ?JITSTATE_MODULE_OFFSET))/binary,
         (jit_wasm32_asm:i32_load(2, 0))/binary,
+        (jit_wasm32_asm:local_set(Local))/binary
+    >>,
+    Regs1 = jit_regs:invalidate_reg(State1#state.regs, Local),
+    State2 = emit(State1, Code),
+    {State2#state{regs = Regs1}, Local}.
+
+%% @doc Load the catch id of the current module's label 0 into a native register.
+get_module_catch_labels_base(State0) ->
+    {State1, Local} = alloc_local(State0),
+    %% Load jit_state->module, then load module->catch_labels_base
+    Code = <<
+        (jit_wasm32_asm:local_get(?JITSTATE_LOCAL))/binary,
+        (jit_wasm32_asm:i32_load(2, ?JITSTATE_MODULE_OFFSET))/binary,
+        (jit_wasm32_asm:i32_load(2, ?MODULE_CATCH_LABELS_BASE_OFFSET))/binary,
         (jit_wasm32_asm:local_set(Local))/binary
     >>,
     Regs1 = jit_regs:invalidate_reg(State1#state.regs, Local),

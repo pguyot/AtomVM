@@ -8429,18 +8429,11 @@ boxed_ptr_to_native_register(MMod, MSt0, Value) ->
             MMod:and_(MSt1, {free, Reg}, ?TERM_PRIMARY_CLEAR_MASK)
     end.
 
-term_from_catch_label(Dest, Label, MMod, MSt1) ->
-    %% A catch term is (module_index << 24) | (label << imm2size) | CATCH:
-    %% backends with cp_base provide module_index << 24 in one load.
-    {MSt3, Reg} =
-        case erlang:function_exported(MMod, get_cp_base, 1) of
-            true ->
-                MMod:get_cp_base(MSt1);
-            false ->
-                {MSt2, Reg0} = MMod:get_module_index(MSt1),
-                {MMod:shift_left(MSt2, Reg0, 24), Reg0}
-        end,
-    MSt4 = MMod:or_(MSt3, Reg, (Label bsl ?TERM_IMMED2_TAG_SIZE) bor ?TERM_IMMED2_CATCH),
+term_from_catch_label(Dest, Label, MMod, MSt0) ->
+    {MSt1, Reg} = MMod:get_module_catch_labels_base(MSt0),
+    MSt2 = MMod:add(MSt1, Reg, Label),
+    MSt3 = MMod:shift_left(MSt2, Reg, ?TERM_IMMED2_TAG_SIZE),
+    MSt4 = MMod:or_(MSt3, Reg, ?TERM_IMMED2_CATCH),
     MSt5 = MMod:move_to_vm_register(MSt4, Reg, Dest),
     MMod:free_native_registers(MSt5, [Reg, Dest]).
 

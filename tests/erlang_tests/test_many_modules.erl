@@ -32,14 +32,8 @@ start() ->
     %% Load MODULE_COUNT (> 256) distinct copies of the same module under
     %% different names and call each one.
     ok = load_and_call_all(Base, 1),
-    case erlang:system_info(wordsize) of
-        4 ->
-            %% A 32-bit catch term only has room for a module index up to 255.
-            ok;
-        8 ->
-            ok = catch_all(1),
-            ok = trace_all(1)
-    end,
+    ok = catch_all(1),
+    ok = trace_all(1),
     0.
 
 %% 18-char name matching the length of "export_test_module":

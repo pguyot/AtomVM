@@ -75,6 +75,7 @@
     set_continuation_to_offset/1,
     continuation_entry_point/1,
     get_module_index/1,
+    get_module_catch_labels_base/1,
     get_module/1,
     get_cp_module/1,
     get_cp_offset/1,
@@ -302,9 +303,10 @@
 -define(JITSTATE_REDUCTIONCOUNT_OFFSET, 16#8).
 -define(PRIMITIVE(N), {?NATIVE_INTERFACE_REG, N * 4}).
 -define(MODULE_INDEX(ModuleReg), {ModuleReg, 0}).
--define(MODULE_LOCAL_ATOMS_TABLE_OFFSET, 16#6C).
+-define(MODULE_CATCH_LABELS_BASE_OFFSET, 4).
+-define(MODULE_LOCAL_ATOMS_TABLE_OFFSET, 16#70).
 %% Offsets for the inline resolved call_ext fast path (asserted in jit.c).
--define(MODULE_IMPORTED_FUNCS_OFFSET, 16#48).
+-define(MODULE_IMPORTED_FUNCS_OFFSET, 16#4C).
 -define(MODULE_FUNCTION_TYPE_OFFSET, 0).
 -define(MODULE_FUNCTION_TARGET_OFFSET, 16#4).
 -define(MODULE_FUNCTION_ENTRY_POINT_OFFSET, 16#8).

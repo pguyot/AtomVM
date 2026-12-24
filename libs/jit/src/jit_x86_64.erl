@@ -93,6 +93,7 @@
     move_imported_bif_to_native_register/2,
     get_cp_base/1,
     get_module_index/1,
+    get_module_catch_labels_base/1,
     get_module_atom_index/2,
     get_list_head_tail/4,
     and_/3,
@@ -296,6 +297,7 @@
 -define(JITSTATE_CPBASE, {16#28, ?JITSTATE_REG}).
 -define(PRIMITIVE(N), {N * ?WORD_SIZE, ?NATIVE_INTERFACE_REG}).
 -define(MODULE_INDEX(ModuleReg), {0, ModuleReg}).
+-define(MODULE_CATCH_LABELS_BASE(ModuleReg), {4, ModuleReg}).
 % module->native_code (see _Static_assert in jit.c); used by the inline
 % cross-module return fast path.
 -define(MODULE_NATIVE_CODE, 16#78).
@@ -3925,6 +3927,30 @@ get_module_index(
     Code = <<I1/binary, I2/binary>>,
     Stream1 = StreamModule:append(Stream0, Code),
     Regs1 = jit_regs:set_contents(Regs0, Reg, module_index),
+    {
+        State#state{
+            stream = Stream1,
+            regs = jit_regs:alloc_reg(Regs1, Bit)
+        },
+        Reg
+    }.
+
+%% @doc Load the catch id of the current module's label 0 into a native register.
+get_module_catch_labels_base(
+    #state{
+        stream_module = StreamModule,
+        stream = Stream0,
+        regs = Regs0
+    } = State
+) ->
+    Avail = jit_regs:available_regs(Regs0),
+    Reg = first_avail(Avail),
+    Bit = reg_bit(Reg),
+    I1 = jit_x86_64_asm:movq(?JITSTATE_MODULE, Reg),
+    I2 = jit_x86_64_asm:movl(?MODULE_CATCH_LABELS_BASE(Reg), Reg),
+    Code = <<I1/binary, I2/binary>>,
+    Stream1 = StreamModule:append(Stream0, Code),
+    Regs1 = jit_regs:set_contents(Regs0, Reg, catch_labels_base),
     {
         State#state{
             stream = Stream1,

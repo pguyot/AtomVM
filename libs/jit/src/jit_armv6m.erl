@@ -74,6 +74,7 @@
     set_continuation_to_offset/1,
     continuation_entry_point/1,
     get_module_index/1,
+    get_module_catch_labels_base/1,
     get_module/1,
     get_cp_module/1,
     get_cp_offset/1,
@@ -265,8 +266,9 @@
 -define(JITSTATE_REDUCTIONCOUNT(Reg), {Reg, 16#8}).
 -define(PRIMITIVE(N), {?NATIVE_INTERFACE_REG, N * 4}).
 -define(MODULE_INDEX(ModuleReg), {ModuleReg, 0}).
+-define(MODULE_CATCH_LABELS_BASE(ModuleReg), {ModuleReg, 4}).
 % module->local_atoms_to_global_table (see _Static_assert in jit.c).
--define(MODULE_LOCAL_ATOMS_TABLE(ModuleReg), {ModuleReg, 16#6C}).
+-define(MODULE_LOCAL_ATOMS_TABLE(ModuleReg), {ModuleReg, 16#70}).
 
 -define(JUMP_TABLE_ENTRY_SIZE, 12).
 -define(JUMP_TABLE_ENTRY_SIZE_THUMB2, 6).
@@ -3992,6 +3994,35 @@ get_module_index(
     Stream1 = StreamModule:append(Stream0, Code),
     Regs1 = jit_regs:invalidate_reg(Regs0, TempJitState),
     Regs2 = jit_regs:set_contents(Regs1, Reg, module_index),
+    {
+        State#state{
+            stream = Stream1,
+            regs = jit_regs:alloc_reg(Regs2, RegBit)
+        },
+        Reg
+    }.
+
+%% @doc Load the catch id of the current module's label 0 into a native register.
+get_module_catch_labels_base(
+    #state{
+        stream_module = StreamModule,
+        stream = Stream0,
+        regs = Regs0
+    } = State
+) ->
+    Avail = jit_regs:available_regs(Regs0),
+    Reg = first_avail(Avail),
+    RegBit = reg_bit(Reg),
+    Avail1 = Avail band (bnot RegBit),
+    TempJitState = first_avail(Avail1),
+    % Load jit_state pointer from stack, then load module
+    I1a = jit_armv6m_asm:ldr(TempJitState, {sp, ?STACK_OFFSET_JITSTATE}),
+    I1b = jit_armv6m_asm:ldr(Reg, ?JITSTATE_MODULE(TempJitState)),
+    I2 = jit_armv6m_asm:ldr(Reg, ?MODULE_CATCH_LABELS_BASE(Reg)),
+    Code = <<I1a/binary, I1b/binary, I2/binary>>,
+    Stream1 = StreamModule:append(Stream0, Code),
+    Regs1 = jit_regs:invalidate_reg(Regs0, TempJitState),
+    Regs2 = jit_regs:set_contents(Regs1, Reg, catch_labels_base),
     {
         State#state{
             stream = Stream1,

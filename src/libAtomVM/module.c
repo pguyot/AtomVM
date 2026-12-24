@@ -1636,6 +1636,7 @@ Module *module_new_from_iff_binary(GlobalContext *global, const void *iff_binary
 
     if (offsets[CODE]) {
         mod->code = (CodeChunk *) (beam_file + offsets[CODE]);
+        mod->labels_count = ENDIAN_SWAP_32(mod->code->labels);
     }
     mod->import_table = beam_file + offsets[IMPT];
     mod->export_table = beam_file + offsets[EXPT];
@@ -2904,6 +2905,7 @@ void module_set_native_code(Module *mod, uint32_t labels_count, ModuleNativeEntr
             (const void *) entry_point, (unsigned) labels_count);
     }
     mod->native_code = entry_point;
+    mod->labels_count = labels_count;
     // Extra function is OP_INT_CALL_END
     mod->end_instruction_ii = JIT_JUMPTABLE_OFFSET + JIT_JUMPTABLE_ENTRY_SIZE * labels_count;
 #ifndef AVM_NO_EMU
