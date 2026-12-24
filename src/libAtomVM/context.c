@@ -741,6 +741,7 @@ bool context_is_valid_process_info_key(term key)
         case MEMORY_ATOM:
         case TRAP_EXIT_ATOM:
         case FULLSWEEP_AFTER_ATOM:
+        case ERROR_HANDLER_ATOM:
         case LINKS_ATOM:
         case MONITORED_BY_ATOM:
         case CURRENT_STACKTRACE_ATOM:

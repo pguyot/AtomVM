@@ -36,6 +36,7 @@ start() ->
     ok = test_links(),
     ok = test_monitored_by(),
     ok = test_trap_exit(),
+    ok = test_error_handler(),
 
     ok = test_list_semantics(),
     ok = test_badargs(),
@@ -333,6 +334,14 @@ test_monitored_by() ->
             {'DOWN', Ref, process, Pid, Reason} -> Reason
         end,
 
+    ok.
+
+test_error_handler() ->
+    error_handler = get_item(self(), error_handler),
+    error_handler = process_flag(error_handler, error_handler),
+    with_other_pid(fun(Pid) ->
+        error_handler = get_item(Pid, error_handler)
+    end),
     ok.
 
 test_trap_exit() ->
