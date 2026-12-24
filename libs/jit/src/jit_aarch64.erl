@@ -4582,8 +4582,8 @@ and_(
     Stream1 = StreamModule:append(Stream0, I1),
     Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
     {State#state{stream = Stream1, regs = Regs1}, Reg};
-and_(#state{regs = Regs0} = State, {free, Reg}, Val) ->
-    NewState = op_imm(State, and_, Reg, Reg, Val),
+and_(#state{} = State, {free, Reg}, Val) ->
+    #state{regs = Regs0} = NewState = op_imm(State, and_, Reg, Reg, Val),
     Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
     {NewState#state{regs = Regs1}, Reg};
 and_(
@@ -4626,8 +4626,8 @@ or_(#state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State
     Stream1 = StreamModule:append(Stream0, I1),
     Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
     State#state{stream = Stream1, regs = Regs1};
-or_(#state{regs = Regs0} = State, Reg, Val) ->
-    NewState = op_imm(State, orr, Reg, Reg, Val),
+or_(#state{} = State, Reg, Val) ->
+    #state{regs = Regs0} = NewState = op_imm(State, orr, Reg, Reg, Val),
     Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
     NewState#state{regs = Regs1}.
 
@@ -4638,8 +4638,8 @@ xor_(#state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = Stat
     Stream1 = StreamModule:append(Stream0, I1),
     Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
     State#state{stream = Stream1, regs = Regs1};
-xor_(#state{regs = Regs0} = State, Reg, Val) ->
-    NewState = op_imm(State, eor, Reg, Reg, Val),
+xor_(#state{} = State, Reg, Val) ->
+    #state{regs = Regs0} = NewState = op_imm(State, eor, Reg, Reg, Val),
     Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
     NewState#state{regs = Regs1}.
 
@@ -4652,8 +4652,8 @@ xor_(#state{regs = Regs0} = State, Reg, Val) ->
 %% @return Updated backend state
 %%-----------------------------------------------------------------------------
 -spec add(state(), aarch64_register(), integer()) -> state().
-add(#state{regs = Regs0} = State, Reg, Val) ->
-    NewState = op_imm(State, add, Reg, Reg, Val),
+add(#state{} = State, Reg, Val) ->
+    #state{regs = Regs0} = NewState = op_imm(State, add, Reg, Reg, Val),
     Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
     NewState#state{regs = Regs1}.
 
@@ -4666,8 +4666,8 @@ add(#state{regs = Regs0} = State, Reg, Val) ->
 %% @return Updated backend state
 %%-----------------------------------------------------------------------------
 -spec sub(state(), aarch64_register(), integer() | aarch64_register()) -> state().
-sub(#state{regs = Regs0} = State, Reg, Val) when is_integer(Val) ->
-    NewState = op_imm(State, sub, Reg, Reg, Val),
+sub(#state{} = State, Reg, Val) when is_integer(Val) ->
+    #state{regs = Regs0} = NewState = op_imm(State, sub, Reg, Reg, Val),
     Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
     NewState#state{regs = Regs1};
 sub(#state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State, Reg, Val) when

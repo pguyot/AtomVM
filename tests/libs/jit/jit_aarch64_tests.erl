@@ -3225,6 +3225,32 @@ large_operand_test_() ->
                 >>
             )
         end},
+        {"scratch register of a literal is not reused as a cached immediate", fun() ->
+            Ops = [
+                fun(S, R) -> element(1, ?BACKEND:and_(S, {free, R}, 16#12345678)) end,
+                fun(S, R) -> ?BACKEND:or_(S, R, 16#12345678) end,
+                fun(S, R) -> ?BACKEND:xor_(S, R, 16#12345678) end,
+                fun(S, R) -> ?BACKEND:add(S, R, 16#12345678) end,
+                fun(S, R) -> ?BACKEND:sub(S, R, 16#12345678) end
+            ],
+            Size = fun(S) -> byte_size(?BACKEND:stream(S)) end,
+            lists:foreach(
+                fun(Op) ->
+                    State0 = large_operand_state(),
+                    {State1, Reg} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
+                    {State2, NilReg} = ?BACKEND:move_to_native_register(State1, ?TERM_NIL),
+                    State3 = ?BACKEND:free_native_registers(State2, [NilReg]),
+                    %% NilReg is free but still known to hold nil
+                    {State4, NilReg} = ?BACKEND:move_to_native_register(State3, ?TERM_NIL),
+                    ?assertEqual(Size(State3), Size(State4)),
+                    %% Op needs a scratch register for the literal and takes NilReg
+                    State5 = Op(State3, Reg),
+                    {State6, _} = ?BACKEND:move_to_native_register(State5, ?TERM_NIL),
+                    ?assertEqual(Size(State5) + 4, Size(State6))
+                end,
+                Ops
+            )
+        end},
         {"mul by a constant needing a literal", fun() ->
             State0 = large_operand_state(),
             {State1, Reg} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
