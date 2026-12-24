@@ -30,6 +30,7 @@ test() ->
     ok = test_timeout(),
     ok = test_nowait(),
     ok = test_setopt_getopt(),
+    ok = test_select_again_after_stop(),
     % Workaround for image limitation on CI
     % https://github.com/actions/runner-images/issues/10924
     Platform = erlang:system_info(machine),
@@ -51,6 +52,83 @@ test() ->
     ok.
 
 -define(PACKET_SIZE, 7).
+
+%% The poll loop finishes a stop later on. If the socket is selected again
+%% meanwhile, it must not lose its owner: closing it would then leave its select
+%% behind, and the next socket with the same fd would never be notified.
+test_select_again_after_stop() ->
+    case erlang:system_info(machine) of
+        "ATOM" ->
+            ok = start_all_schedulers(),
+            lists:foreach(
+                fun(_) ->
+                    lists:foreach(fun stop_and_select_again/1, lists:seq(0, 195, 5)),
+                    ok = receive_one_datagram()
+                end,
+                lists:seq(1, 40)
+            );
+        "BEAM" ->
+            ok
+    end.
+
+stop_and_select_again(DelayUs) ->
+    Socket = open_loopback_socket(),
+    ok = socket:nif_select_read(Socket, erlang:make_ref()),
+    ok = socket:nif_select_stop(Socket),
+    ok = busy_wait_until(erlang:monotonic_time(microsecond) + DelayUs),
+    ok = socket:nif_select_read(Socket, erlang:make_ref()),
+    ok = socket:close(Socket).
+
+receive_one_datagram() ->
+    Receiver = open_loopback_socket(),
+    {ok, #{port := Port}} = socket:sockname(Receiver),
+    Self = self(),
+    Pid = spawn_link(fun() ->
+        Self ! {self(), receiving},
+        Self ! {self(), socket:recvfrom(Receiver, 0, 5000)}
+    end),
+    ok =
+        receive
+            {Pid, receiving} -> ok
+        after 5000 -> timeout
+        end,
+    {ok, Sender} = socket:open(inet, dgram, udp),
+    ok = socket:sendto(Sender, <<"42">>, #{family => inet, addr => loopback, port => Port}),
+    ok =
+        receive
+            {Pid, {ok, {_Source, <<"42">>}}} -> ok;
+            {Pid, Other} -> Other
+        after 10000 -> timeout
+        end,
+    ok = socket:close(Sender),
+    ok = socket:close(Receiver).
+
+open_loopback_socket() ->
+    {ok, Socket} = socket:open(inet, dgram, udp),
+    ok = socket:bind(Socket, #{family => inet, addr => loopback, port => 0}),
+    Socket.
+
+%% Schedulers are only started when there is work for them.
+start_all_schedulers() ->
+    Until = erlang:monotonic_time(microsecond) + 50000,
+    Monitors = [
+        spawn_opt(fun() -> busy_wait_until(Until) end, [monitor])
+     || _ <- lists:seq(1, 4 * erlang:system_info(schedulers_online))
+    ],
+    lists:foreach(
+        fun({Pid, Monitor}) ->
+            receive
+                {'DOWN', Monitor, process, Pid, normal} -> ok
+            end
+        end,
+        Monitors
+    ).
+
+busy_wait_until(Until) ->
+    case erlang:monotonic_time(microsecond) >= Until of
+        true -> ok;
+        false -> busy_wait_until(Until)
+    end.
 
 %% An empty datagram is a valid datagram: sendto/3 must hand it to the socket.
 test_send_empty() ->

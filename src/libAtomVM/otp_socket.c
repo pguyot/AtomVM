@@ -429,21 +429,6 @@ static void socket_select_disown(ErlNifEnv *env, struct SocketResource *rsrc_obj
     select->process_id = INVALID_PROCESS_ID;
 }
 
-#if OTP_SOCKET_BSD
-static void socket_stop(ErlNifEnv *caller_env, void *obj, ErlNifEvent event, int is_direct_call)
-{
-    UNUSED(event);
-    UNUSED(is_direct_call);
-
-    struct SocketResource *rsrc_obj = (struct SocketResource *) obj;
-
-    socket_select_disown(caller_env, rsrc_obj, &rsrc_obj->read_select);
-    socket_select_disown(caller_env, rsrc_obj, &rsrc_obj->write_select);
-
-    TRACE("socket_stop called on fd=%i\n", rsrc_obj->fd);
-}
-#endif
-
 static void socket_down(ErlNifEnv *caller_env, void *obj, ErlNifPid *pid, ErlNifMonitor *mon)
 {
     UNUSED(pid);
@@ -504,11 +489,10 @@ static void socket_down(ErlNifEnv *caller_env, void *obj, ErlNifPid *pid, ErlNif
 static const ErlNifResourceTypeInit SocketResourceTypeInit = {
     .members = 3,
     .dtor = socket_dtor,
-#if OTP_SOCKET_BSD
-    .stop = socket_stop,
-#else
+    // Whoever stops a select drops its owners, with the socket lock held. A stop
+    // callback cannot: the poll loop can call it later, without the lock, when
+    // the socket is already selected again and has a new owner.
     .stop = NULL,
-#endif
     .down = socket_down,
 };
 
@@ -937,7 +921,7 @@ static term nif_socket_close(Context *ctx, int argc, term argv[])
 
         // So we handle closing a socket while another process is selecting
         if (rsrc_obj->read_select.process_id != INVALID_PROCESS_ID || rsrc_obj->write_select.process_id != INVALID_PROCESS_ID) {
-            // Save the owners as socket_stop may be called by enif_select.
+            // Save the owners, they are dropped before being notified.
             int32_t read_process_id = rsrc_obj->read_select.process_id;
             int32_t write_process_id = rsrc_obj->write_select.process_id;
             // Another process is selecting, therefore ref_count >= 2
@@ -965,6 +949,8 @@ static term nif_socket_close(Context *ctx, int argc, term argv[])
                 SMP_RWLOCK_UNLOCK(rsrc_obj->socket_lock);
                 RAISE_ERROR(BADARG_ATOM);
             }
+            socket_select_disown(env, rsrc_obj, &rsrc_obj->read_select);
+            socket_select_disown(env, rsrc_obj, &rsrc_obj->write_select);
             // If there are selecting processes who may be waiting on select,
             // send a closed notification to each of them, so that they can
             // break out of their receive statements.
