@@ -1520,9 +1520,8 @@ emit_pass(<<?OP_PUT_LIST, Rest0/binary>>, MMod, MSt0, State0) ->
                             MMod:move_to_array_element(MSt5a, Head, Ptr, ?LIST_HEAD_INDEX)
                     end,
                 MSt5c = MMod:free_native_registers(MSt5b, [Head, Tail]),
-                MSt5d = MMod:or_(MSt5c, Ptr, ?TERM_PRIMARY_LIST),
-                MSt6 = MMod:move_to_vm_register(MSt5d, Ptr, Dest),
-                MMod:free_native_registers(MSt6, [Ptr, Dest]);
+                MSt6 = tag_to_vm_register(MMod, MSt5c, Ptr, ?TERM_PRIMARY_LIST, Dest),
+                MMod:free_native_registers(MSt6, [Dest]);
             false ->
                 {MSt4, ResultReg} = MMod:call_primitive(MSt3, ?PRIM_PUT_LIST, [
                     ctx, {free, Head}, {free, Tail}
@@ -2841,8 +2840,20 @@ emit_pass(<<?OP_GET_MAP_ELEMENTS, Rest0/binary>>, MMod, MSt0, State0) ->
     {MSt1, Src, Rest2} = decode_compact_term(Rest1, MMod, MSt0, State0),
     {ListSize, Rest3} = decode_extended_list_header(Rest2),
     ?TRACE("OP_GET_MAP_ELEMENTS ~p,~p,[", [Label, Src]),
-    {MSt2, SrcReg} = MMod:move_to_native_register(MSt1, Src),
     StubExported = erlang:function_exported(MMod, map_get_stub_call, 3),
+    %% The map is read again after a value is stored, for the next key or by the
+    %% primitive that the stub falls back to: it is not copied if there is a
+    %% single key and the value goes to another register.
+    {MSt2, SrcReg, Own} =
+        case StubExported andalso ListSize =:= 2 andalso skip_compact_term(Rest3) of
+            <<DestIndex:4, ?COMPACT_XREG:4, _/binary>> when Src =/= {x_reg, DestIndex} ->
+                test_operand(MMod, MSt1, Src);
+            <<_DestIndex:4, ?COMPACT_YREG:4, _/binary>> ->
+                test_operand(MMod, MSt1, Src);
+            _ ->
+                {MSt1a, SrcReg0} = MMod:move_to_native_register(MSt1, Src),
+                {MSt1a, SrcReg0, owned}
+        end,
     {MSt3, Rest4} = lists:foldl(
         fun(_Index, {AccMSt0, AccRest0}) ->
             {AccMSt1, Key, AccRest1} = decode_compact_term(AccRest0, MMod, AccMSt0, State0),
@@ -2864,7 +2875,7 @@ emit_pass(<<?OP_GET_MAP_ELEMENTS, Rest0/binary>>, MMod, MSt0, State0) ->
         lists:seq(1, ListSize div 2)
     ),
     ?TRACE("]\n", []),
-    MSt4b = MMod:free_native_registers(MSt3, [SrcReg]),
+    MSt4b = release_test_operand(MMod, MSt3, SrcReg, Own),
     ?ASSERT_ALL_NATIVE_FREE(MSt4b),
     emit_pass(Rest4, MMod, MSt4b, State0);
 % 159
@@ -2888,20 +2899,7 @@ emit_pass(
             ?ASSERT_ALL_NATIVE_FREE(MStFused),
             emit_pass(RestFused, MMod, MStFused, State0);
         not_fused ->
-            {MSt2, Reg} = MMod:move_to_native_register(MSt1, Arg1),
-            MSt3 =
-                case KnownTuple of
-                    true ->
-                        MSt2;
-                    false ->
-                        cond_jump_to_label(
-                            {Reg, '&', ?TERM_PRIMARY_MASK, '!=', ?TERM_PRIMARY_BOXED},
-                            Label,
-                            MMod,
-                            MSt2
-                        )
-                end,
-            {MSt4, Reg} = MMod:and_(MSt3, {free, Reg}, ?TERM_PRIMARY_CLEAR_MASK),
+            {MSt4, Reg} = record_ptr_to_native_register(MMod, MSt1, Arg1, KnownTuple, Label),
             MSt9 = jump_unless_tuple_arity(MMod, MSt4, Reg, Arity, Label),
             MSt10 = MMod:move_array_element(MSt9, Reg, 1, Reg),
             {MSt11, AtomReg} =
@@ -2974,9 +2972,8 @@ emit_pass(<<?OP_PUT_TUPLE2, Rest0/binary>>, MMod, MSt0, State0) ->
         MMod, MSt3, Rest2, State0, ResultReg, FirstSlot, Pending, ListSize
     ),
     ?TRACE("]\n", []),
-    MSt5 = MMod:or_(MSt4, ResultReg, ?TERM_PRIMARY_BOXED),
-    MSt6 = MMod:move_to_vm_register(MSt5, ResultReg, Dest),
-    MSt7 = MMod:free_native_registers(MSt6, [Dest, ResultReg]),
+    MSt6 = tag_to_vm_register(MMod, MSt4, ResultReg, ?TERM_PRIMARY_BOXED, Dest),
+    MSt7 = MMod:free_native_registers(MSt6, [Dest]),
     ?ASSERT_ALL_NATIVE_FREE(MSt7),
     emit_pass(Rest3, MMod, MSt7, State0);
 % 165
@@ -3096,9 +3093,8 @@ emit_pass(<<?OP_MAKE_FUN3, Rest0/binary>>, MMod, MSt0, State0) ->
         lists:seq(3, NumFree + 2)
     ),
     ?TRACE("]\n", []),
-    MSt5 = MMod:or_(MSt4, ResultReg, ?TERM_PRIMARY_BOXED),
-    MSt6 = MMod:move_to_vm_register(MSt5, ResultReg, Dest),
-    MSt7 = MMod:free_native_registers(MSt6, [Dest, ResultReg]),
+    MSt6 = tag_to_vm_register(MMod, MSt4, ResultReg, ?TERM_PRIMARY_BOXED, Dest),
+    MSt7 = MMod:free_native_registers(MSt6, [Dest]),
     ?ASSERT_ALL_NATIVE_FREE(MSt7),
     emit_pass(Rest4, MMod, MSt7, State0);
 % 172
@@ -4281,9 +4277,7 @@ copy_record(MMod, MSt0, SrcReg, Size) ->
     {copy_array_elements(MMod, MSt1, SrcReg, DestReg, 1, Size), DestReg}.
 
 store_record(MMod, MSt0, DestReg, Dest) ->
-    MSt1 = MMod:or_(MSt0, DestReg, ?TERM_PRIMARY_BOXED),
-    MSt2 = MMod:move_to_vm_register(MSt1, DestReg, Dest),
-    MMod:free_native_registers(MSt2, [DestReg]).
+    tag_to_vm_register(MMod, MSt0, DestReg, ?TERM_PRIMARY_BOXED, Dest).
 
 emit_pass_bs_match(_Fail, MatchState, _BSBinaryReg, BSOffsetReg, 0, Rest, _MMod, MSt, _State) ->
     {MSt, Rest, MatchState, BSOffsetReg};
@@ -4917,9 +4911,8 @@ op_gc_bif1_byte_size_binary(MMod, MSt0, Arg, Dest) ->
     MSt3 = MMod:move_array_element(MSt2, Reg, 1, Reg),
     % Encode as tagged integer: (size << 4) | 0xF
     MSt4 = MMod:shift_left(MSt3, Reg, 4),
-    MSt5 = MMod:or_(MSt4, Reg, ?TERM_INTEGER_TAG),
-    MSt6 = MMod:move_to_vm_register(MSt5, Reg, Dest),
-    MMod:free_native_registers(MSt6, [Reg, Dest]).
+    MSt5 = tag_to_vm_register(MMod, MSt4, Reg, ?TERM_INTEGER_TAG, Dest),
+    MMod:free_native_registers(MSt5, [Dest]).
 
 is_known_binary(_MMod, _MSt, {typed, _Arg, {t_bs_matchable, Unit}}) when Unit rem 8 =:= 0 ->
     true;
@@ -5923,9 +5916,8 @@ divrem_lit_pow2_body(MMod, MSt0, BackendOp, R1, Shift, Dest) ->
 
 divrem_lit_retag(MMod, MSt0, Reg, Dest) ->
     MSt1 = MMod:shift_left(MSt0, Reg, 4),
-    MSt2 = MMod:or_(MSt1, Reg, ?TERM_INTEGER_TAG),
-    MSt3 = MMod:move_to_vm_register(MSt2, Reg, Dest),
-    MMod:free_native_registers(MSt3, [Reg, Dest]).
+    MSt2 = tag_to_vm_register(MMod, MSt1, Reg, ?TERM_INTEGER_TAG, Dest),
+    MMod:free_native_registers(MSt2, [Dest]).
 
 divrem_lit_divide_body(MMod, MSt0, BackendOp, R1, DivisorValue, Dest) ->
     {MSt1, R1} = MMod:shift_right_arith(MSt0, {free, R1}, 4),
@@ -7155,12 +7147,12 @@ op_is_ge(
             %% Both known small integers: tagged-value comparison works because
             %% both have the same tag bits (15) in the low 4 positions, so the
             %% relative order matches the integer order.
-            {MSt1, Arg1Reg} = MMod:move_to_native_register(MSt0, Arg1),
-            {MSt2, Arg2Reg} = MMod:move_to_native_register(MSt1, Arg2),
+            {MSt1, Op1, Own1} = test_operand(MMod, MSt0, Arg1),
+            {MSt2, Op2, Own2} = test_operand(MMod, MSt1, Arg2),
             MSt3 = cond_jump_to_label(
-                {{free, Arg1Reg}, '<', Arg2Reg}, Label, MMod, MSt2
+                {test_operand_arg(Op1, Own1), '<', Op2}, Label, MMod, MSt2
             ),
-            MMod:free_native_registers(MSt3, [Arg2Reg]);
+            release_test_operand(MMod, MSt3, Op2, Own2);
         false ->
             op_is_ge_default(MMod, MSt0, Label, Arg1, Arg2)
     end;
@@ -7228,15 +7220,15 @@ op_is_lt(
 ) ->
     case is_small_integer_range(Range1, Range2, MMod) of
         true ->
-            {MSt1, Arg1Reg} = MMod:move_to_native_register(MSt0, Arg1),
-            {MSt2, Arg2Reg} = MMod:move_to_native_register(MSt1, Arg2),
+            {MSt1, Op1, Own1} = test_operand(MMod, MSt0, Arg1),
+            {MSt2, Op2, Own2} = test_operand(MMod, MSt1, Arg2),
             MSt3 = MMod:if_else_block(
                 MSt2,
-                {{free, Arg1Reg}, '<', Arg2Reg},
+                {test_operand_arg(Op1, Own1), '<', Op2},
                 fun(BSt0) -> BSt0 end,
                 fun(BSt0) -> MMod:jump_to_label(BSt0, Label) end
             ),
-            MMod:free_native_registers(MSt3, [Arg2Reg]);
+            release_test_operand(MMod, MSt3, Op2, Own2);
         false ->
             op_is_lt_default(MMod, MSt0, Label, Arg1, Arg2)
     end;
@@ -7293,12 +7285,12 @@ op_is_eq_exact(
 ) ->
     case is_small_integer_range(Range1, Range2, MMod) of
         true ->
-            {MSt1, Arg1Reg} = MMod:move_to_native_register(MSt0, Arg1),
-            {MSt2, Arg2Reg} = MMod:move_to_native_register(MSt1, Arg2),
+            {MSt1, Op1, Own1} = test_operand(MMod, MSt0, Arg1),
+            {MSt2, Op2, Own2} = test_operand(MMod, MSt1, Arg2),
             MSt3 = cond_jump_to_label(
-                {{free, Arg1Reg}, '!=', Arg2Reg}, Label, MMod, MSt2
+                {test_operand_arg(Op1, Own1), '!=', Op2}, Label, MMod, MSt2
             ),
-            MMod:free_native_registers(MSt3, [Arg2Reg]);
+            release_test_operand(MMod, MSt3, Op2, Own2);
         false ->
             op_is_eq_exact_default(MMod, MSt0, Label, Arg1, Arg2)
     end;
@@ -7368,8 +7360,8 @@ op_is_eq_exact_default(MMod, MSt0, Label, Arg1, Arg2) ->
 %% JumpOn selects whether Label is taken on equal (is_ne_exact) or not_equal
 %% (is_eq_exact).
 emit_exact_equality_fastpath(MMod, MSt0, Label, Arg1, Arg2, JumpOn) ->
-    {MSt1, Arg1Reg} = MMod:move_to_native_register(MSt0, unwrap_typed(Arg1)),
-    {MSt2, Arg2Reg} = MMod:move_to_native_register(MSt1, unwrap_typed(Arg2)),
+    {MSt1, Arg1Reg, Own1} = test_operand(MMod, MSt0, unwrap_typed(Arg1)),
+    {MSt2, Arg2Reg, Own2} = test_operand(MMod, MSt1, unwrap_typed(Arg2)),
     JumpMask =
         case JumpOn of
             not_equal -> ?TERM_LESS_THAN + ?TERM_GREATER_THAN;
@@ -7379,8 +7371,8 @@ emit_exact_equality_fastpath(MMod, MSt0, Label, Arg1, Arg2, JumpOn) ->
         {BSt1, ResultReg} = MMod:call_primitive(BSt0, ?PRIM_TERM_COMPARE, [
             ctx,
             jit_state,
-            {free, Arg1Reg},
-            {free, Arg2Reg},
+            test_operand_arg(Arg1Reg, Own1),
+            test_operand_arg(Arg2Reg, Own2),
             ?TERM_COMPARE_EXACT bor ?TERM_COMPARE_EQUAL_ONLY
         ]),
         BSt2 = handle_error_if(
@@ -7462,10 +7454,10 @@ emit_tuple2_exact_eq(MMod, MSt0, Arg1Reg, Arg2Reg, Label, JumpOn, Fallback) ->
     M2 = cond_jump_to_label(
         {Arg2Reg, '&', ?TERM_PRIMARY_MASK, '!=', ?TERM_PRIMARY_BOXED}, UneqRef, MMod, M1
     ),
-    {M3, P1} = MMod:and_(M2, Arg1Reg, ?TERM_PRIMARY_CLEAR_MASK),
+    {M3, P1} = untagged_copy(MMod, M2, Arg1Reg),
     {M4, H1} = MMod:get_array_element(M3, P1, 0),
     M5 = cond_jump_to_label({{free, H1}, '!=', Tuple2Header}, FallRef, MMod, M4),
-    {M6, P2} = MMod:and_(M5, Arg2Reg, ?TERM_PRIMARY_CLEAR_MASK),
+    {M6, P2} = untagged_copy(MMod, M5, Arg2Reg),
     {M7, H2} = MMod:get_array_element(M6, P2, 0),
     M8 = cond_jump_to_label({{free, H2}, '!=', Tuple2Header}, UneqRef, MMod, M7),
     %% element 0
@@ -7529,16 +7521,20 @@ emit_tuple2_exact_eq(MMod, MSt0, Arg1Reg, Arg2Reg, Label, JumpOn, Fallback) ->
 %% with TERM_INTEGER_TAG == TERM_IMMED_TAG_MASK, so a signed comparison of the
 %% tagged values has the same ordering as the integers, and they are equal iff
 %% the tagged values are equal. For any other type combination we must use the
-%% full comparator. FastFn is called with (State, Arg1Reg, Arg2Reg) and both
-%% registers are free to consume.
+%% full comparator. FastFn is called with (State, Arg1, Arg2), which are operands
+%% of a condition, and frees Arg1.
 emit_smallint_compare_fastpath(MMod, MSt0, Label, Arg1, Arg2, CompareOpts, FastFn, JumpMask) ->
-    {MSt1, Arg1Reg} = MMod:move_to_native_register(MSt0, unwrap_typed(Arg1)),
-    {MSt2, Arg2Reg} = MMod:move_to_native_register(MSt1, unwrap_typed(Arg2)),
+    {MSt1, Arg1Reg, Own1} = test_operand(MMod, MSt0, unwrap_typed(Arg1)),
+    {MSt2, Arg2Reg, Own2} = test_operand(MMod, MSt1, unwrap_typed(Arg2)),
     %% Outer test on Arg1's tag; inner test on Arg2's tag. Only when both are
     %% small integers do we reach FastFn; every other path uses term_compare.
     Fallback = fun(BSt0) ->
         {BSt1, ResultReg} = MMod:call_primitive(BSt0, ?PRIM_TERM_COMPARE, [
-            ctx, jit_state, {free, Arg1Reg}, {free, Arg2Reg}, CompareOpts
+            ctx,
+            jit_state,
+            test_operand_arg(Arg1Reg, Own1),
+            test_operand_arg(Arg2Reg, Own2),
+            CompareOpts
         ]),
         BSt2 = handle_error_if(
             {'(int)', ResultReg, '==', ?TERM_COMPARE_MEMORY_ALLOC_FAIL}, MMod, BSt1
@@ -7594,7 +7590,7 @@ emit_smallint_compare_fastpath(MMod, MSt0, Label, Arg1, Arg2, CompareOpts, FastF
                         {'(wide)', {Arg1Reg, '!=', Arg2Reg}},
                         NotSmallInt,
                         fun(BSt1) ->
-                            BSt2 = FastFn(BSt1, {free, Arg1Reg}, Arg2Reg),
+                            BSt2 = FastFn(BSt1, test_operand_arg(Arg1Reg, Own1), Arg2Reg),
                             MMod:free_native_registers(BSt2, [Arg2Reg])
                         end
                     )
@@ -7617,7 +7613,7 @@ emit_smallint_compare_fastpath(MMod, MSt0, Label, Arg1, Arg2, CompareOpts, FastF
                 Fallback,
                 %% Both small integers: native tagged comparison.
                 fun(BSt1) ->
-                    BSt2 = FastFn(BSt1, {free, Arg1Reg}, Arg2Reg),
+                    BSt2 = FastFn(BSt1, test_operand_arg(Arg1Reg, Own1), Arg2Reg),
                     MMod:free_native_registers(BSt2, [Arg2Reg])
                 end
             )
@@ -7630,12 +7626,12 @@ op_is_not_eq_exact(
 ) ->
     case is_small_integer_range(Range1, Range2, MMod) of
         true ->
-            {MSt1, Arg1Reg} = MMod:move_to_native_register(MSt0, Arg1),
-            {MSt2, Arg2Reg} = MMod:move_to_native_register(MSt1, Arg2),
+            {MSt1, Op1, Own1} = test_operand(MMod, MSt0, Arg1),
+            {MSt2, Op2, Own2} = test_operand(MMod, MSt1, Arg2),
             MSt3 = cond_jump_to_label(
-                {{free, Arg1Reg}, '==', Arg2Reg}, Label, MMod, MSt2
+                {test_operand_arg(Op1, Own1), '==', Op2}, Label, MMod, MSt2
             ),
-            MMod:free_native_registers(MSt3, [Arg2Reg]);
+            release_test_operand(MMod, MSt3, Op2, Own2);
         false ->
             op_is_not_eq_exact_default(MMod, MSt0, Label, Arg1, Arg2)
     end;
@@ -7694,9 +7690,9 @@ op_select_val_inline_loop(MMod, MSt0, SrcValue, Rest0, N, State) ->
     %% x-registers: they decode to {ptr, Reg} and move_to_native_register on
     %% a {ptr, _} is a destructive in-place dereference, so a second
     %% materialization would dereference the already-loaded value.
-    {MSt1, SrcReg} = MMod:move_to_native_register(MSt0, unwrap_typed(SrcValue)),
-    {MSt2, Rest} = op_select_val_inline_loop0(MMod, MSt1, SrcReg, Rest0, N, State),
-    {MMod:free_native_registers(MSt2, [SrcReg]), Rest}.
+    {MSt1, SrcOp, Own} = test_operand(MMod, MSt0, unwrap_typed(SrcValue)),
+    {MSt2, Rest} = op_select_val_inline_loop0(MMod, MSt1, SrcOp, Rest0, N, State),
+    {release_test_operand(MMod, MSt2, SrcOp, Own), Rest}.
 
 op_select_val_inline_loop0(_MMod, MSt0, _SrcReg, Rest, 0, _State) ->
     {MSt0, Rest};
@@ -7851,7 +7847,7 @@ select_val_check_small_integer(MMod, MSt, _Src, Reg, Default) ->
 %% Consecutive values sharing a target need one range check, not one table
 %% entry each. Subtraction and an unsigned bound also cover negative words.
 op_select_val_int_ranges(MMod, MSt0, SrcValue, Runs, Default) ->
-    {MSt1, Reg} = MMod:move_to_native_register(MSt0, unwrap_typed(SrcValue)),
+    {MSt1, Reg, Own} = test_operand(MMod, MSt0, unwrap_typed(SrcValue)),
     MSt2 = select_val_check_small_integer(MMod, MSt1, SrcValue, Reg, Default),
     MSt3 = lists:foldl(
         fun
@@ -7875,7 +7871,7 @@ op_select_val_int_ranges(MMod, MSt0, SrcValue, Runs, Default) ->
         MSt2,
         Runs
     ),
-    MMod:free_native_registers(MSt3, [Reg]).
+    release_test_operand(MMod, MSt3, Reg, Own).
 
 %% A bounded nonnegative input may already imply a run's lower bound.
 %% Its tagged word then needs only the signed upper-bound comparison.
@@ -7923,9 +7919,9 @@ op_select_val_int_dispatch0(MMod, MSt0, SrcValue, Sorted, DefaultLabel) ->
 %% label) entries: each node is one equality exit plus an unsigned
 %% above/below split; small partitions degrade to a short linear chain.
 op_select_val_int_tree(MMod, MSt0, SrcValue, Sorted) ->
-    {MSt1, SrcReg} = MMod:move_to_native_register(MSt0, unwrap_typed(SrcValue)),
-    MSt2 = emit_select_val_tree(MMod, MSt1, SrcReg, Sorted),
-    MMod:free_native_registers(MSt2, [SrcReg]).
+    {MSt1, SrcOp, Own} = test_operand(MMod, MSt0, unwrap_typed(SrcValue)),
+    MSt2 = emit_select_val_tree(MMod, MSt1, SrcOp, Sorted),
+    release_test_operand(MMod, MSt2, SrcOp, Own).
 
 emit_select_val_tree(MMod, MSt0, SrcReg, Entries) when length(Entries) =< 4 ->
     lists:foldl(
@@ -8332,12 +8328,39 @@ test_operand(MMod, MSt0, Value0) ->
             {MSt1, Reg, owned}
     end.
 
+%% Same as test_operand/3, but a native register is copied: the caller still uses
+%% it.
+kept_test_operand(MMod, MSt0, Value) ->
+    case
+        erlang:function_exported(MMod, can_test_in_place, 1) andalso
+            MMod:can_test_in_place(Value)
+    of
+        true ->
+            {MSt0, Value, borrowed};
+        false ->
+            {MSt1, Reg} = MMod:copy_to_native_register(MSt0, Value),
+            {MSt1, Reg, owned}
+    end.
+
 %% The pointer of a boxed term or of a list that test_operand/3 returned, in
 %% another register: the operand is still used after that.
 untagged_copy(MMod, MSt, Op) when is_atom(Op) ->
     MMod:and_(MSt, Op, ?TERM_PRIMARY_CLEAR_MASK);
 untagged_copy(MMod, MSt, Op) ->
     boxed_ptr_to_native_register(MMod, MSt, Op).
+
+%% Set the tag of the pointer, or of the value, in Reg and store it to Dest. Reg is
+%% freed. A backend that keeps some x registers in native registers computes the
+%% result there.
+tag_to_vm_register(MMod, MSt0, Reg, Tag, Dest) ->
+    case erlang:function_exported(MMod, or_to_vm_register, 4) of
+        true ->
+            MMod:or_to_vm_register(MSt0, {free, Reg}, Tag, Dest);
+        false ->
+            MSt1 = MMod:or_(MSt0, Reg, Tag),
+            MSt2 = MMod:move_to_vm_register(MSt1, Reg, Dest),
+            MMod:free_native_registers(MSt2, [Reg])
+    end.
 
 %% Same as test_operand/3 for the second operand of a condition, which can be an
 %% immediate.
@@ -8441,9 +8464,9 @@ verify_is_function(Func, MMod, MSt0) ->
     {MSt6, Reg}.
 
 verify_is_binary_or_match_state(Label, Src, MMod, MSt0) ->
-    {MSt1, Reg} = MMod:copy_to_native_register(MSt0, Src),
-    MSt2 = verify_is_boxed(MMod, MSt1, Reg, Label),
-    {MSt3, Reg} = MMod:and_(MSt2, {free, Reg}, ?TERM_PRIMARY_CLEAR_MASK),
+    {MSt1, Op, Own} = kept_test_operand(MMod, MSt0, Src),
+    MSt2 = verify_is_boxed(MMod, MSt1, Op, Label),
+    {MSt3, Reg} = untag_after_test(MMod, MSt2, Op, Own, Src),
     MSt4 = MMod:move_array_element(MSt3, Reg, 0, Reg),
     {MSt5, Reg} = MMod:and_(MSt4, {free, Reg}, ?TERM_BOXED_TAG_MASK),
     MSt6 = cond_raise_badarg_or_jump_to_fail_label(
@@ -8465,9 +8488,9 @@ verify_is_boxed_with_tag(Label, FreeArg, BoxedTag, MMod, MSt0) ->
 %% The argument is always consumed: it may be a native register, when it is a
 %% literal.
 verify_is_boxed_with_tag(Label, {free, Arg}, BoxedMask, BoxedTag, MMod, MSt0) ->
-    {MSt1, Reg} = MMod:move_to_native_register(MSt0, Arg),
-    MSt2 = verify_is_boxed(MMod, MSt1, Reg, Label),
-    {MSt3, Reg} = MMod:and_(MSt2, {free, Reg}, ?TERM_PRIMARY_CLEAR_MASK),
+    {MSt1, Op, Own} = test_operand(MMod, MSt0, Arg),
+    MSt2 = verify_is_boxed(MMod, MSt1, Op, Label),
+    {MSt3, Reg} = untag_after_test(MMod, MSt2, Op, Own, Arg),
     MSt4 = MMod:move_array_element(MSt3, Reg, 0, Reg),
     cond_raise_badarg_or_jump_to_fail_label(
         {{free, Reg}, '&', BoxedMask, '!=', BoxedTag}, Label, MMod, MSt4
@@ -8612,20 +8635,9 @@ emit_fused_tagged_tuple_ops(
                 {MSt0, Val}
         end,
     KnownTuple = is_known_tuple(Arg1),
-    {MSt2, Reg} = MMod:move_to_native_register(MSt1, unwrap_typed(Arg1)),
-    %% When the Type chunk proves the source is a tuple, the boxed
-    %% primary-tag check is provably true (see the non-fused
-    %% OP_IS_TAGGED_TUPLE path).
-    MSt3 =
-        case KnownTuple of
-            true ->
-                MSt2;
-            false ->
-                cond_jump_to_label(
-                    {Reg, '&', ?TERM_PRIMARY_MASK, '!=', ?TERM_PRIMARY_BOXED}, Label, MMod, MSt2
-                )
-        end,
-    {MSt4, Reg} = MMod:and_(MSt3, {free, Reg}, ?TERM_PRIMARY_CLEAR_MASK),
+    {MSt4, Reg} = record_ptr_to_native_register(
+        MMod, MSt1, unwrap_typed(Arg1), KnownTuple, Label
+    ),
     MSt9 = jump_unless_tuple_arity(MMod, MSt4, Reg, Arity, Label),
     %% Read the record tag atom (tuple element 0, at word 1) into a SEPARATE
     %% register so Reg keeps holding the stripped tuple pointer for the fields.
@@ -8677,14 +8689,14 @@ verify_is_immediate(Arg1, ImmediateMask, ImmediateTag, _FailLabel, _MMod, MSt0) 
 ->
     MSt0;
 verify_is_immediate(Arg1, ImmediateMask, ImmediateTag, 0, MMod, MSt0) ->
-    {MSt1, Reg} = MMod:copy_to_native_register(MSt0, Arg1),
+    {MSt1, Op, Own} = kept_test_operand(MMod, MSt0, Arg1),
     cond_raise_badarg(
-        {{free, Reg}, '&', ImmediateMask, '!=', ImmediateTag}, MMod, MSt1
+        {test_operand_arg(Op, Own), '&', ImmediateMask, '!=', ImmediateTag}, MMod, MSt1
     );
 verify_is_immediate(Arg1, ImmediateMask, ImmediateTag, FailLabel, MMod, MSt0) ->
-    {MSt1, Reg} = MMod:copy_to_native_register(MSt0, Arg1),
+    {MSt1, Op, Own} = kept_test_operand(MMod, MSt0, Arg1),
     cond_jump_to_label(
-        {{free, Reg}, '&', ImmediateMask, '!=', ImmediateTag}, FailLabel, MMod, MSt1
+        {test_operand_arg(Op, Own), '&', ImmediateMask, '!=', ImmediateTag}, FailLabel, MMod, MSt1
     ).
 
 verify_is_integer(Arg1, Fail, MMod, MSt0) ->
@@ -8713,15 +8725,15 @@ verify_is_immediate_or_boxed(
 verify_is_immediate_or_boxed(
     ArgOrTuple, ImmediateTag, BoxedMask, BoxedTag, Label, MMod, MSt0
 ) ->
-    {MSt1, Reg} =
+    {MSt1, Op, Own} =
         case ArgOrTuple of
-            {free, Arg} -> MMod:move_to_native_register(MSt0, Arg);
-            _ -> MMod:copy_to_native_register(MSt0, ArgOrTuple)
+            {free, Arg} -> test_operand(MMod, MSt0, Arg);
+            _ -> kept_test_operand(MMod, MSt0, ArgOrTuple)
         end,
-    MSt2 = MMod:if_block(MSt1, {Reg, '&', ?TERM_IMMED_TAG_MASK, '!=', ImmediateTag}, fun(BSt0) ->
-        verify_is_boxed_with_tag(Label, {free, Reg}, BoxedMask, BoxedTag, MMod, BSt0)
+    MSt2 = MMod:if_block(MSt1, {Op, '&', ?TERM_IMMED_TAG_MASK, '!=', ImmediateTag}, fun(BSt0) ->
+        verify_is_boxed_with_tag(Label, {free, Op}, BoxedMask, BoxedTag, MMod, BSt0)
     end),
-    MMod:free_native_registers(MSt2, [Reg]).
+    release_test_operand(MMod, MSt2, Op, Own).
 
 verify_is_any_integer(Arg1, Fail, MMod, MSt0) ->
     verify_is_immediate_or_boxed(
@@ -8751,9 +8763,9 @@ verify_is_number(Arg1, Fail, MMod, MSt0) ->
 %% @return new backend state
 %%-----------------------------------------------------------------------------
 verify_is_bitstring(Arg1, FailLabel, MMod, MSt0) ->
-    {MSt1, Reg} = MMod:copy_to_native_register(MSt0, Arg1),
-    MSt2 = verify_is_boxed(MMod, MSt1, Reg, FailLabel),
-    {MSt3, Reg} = MMod:and_(MSt2, {free, Reg}, ?TERM_PRIMARY_CLEAR_MASK),
+    {MSt1, Op, Own} = kept_test_operand(MMod, MSt0, Arg1),
+    MSt2 = verify_is_boxed(MMod, MSt1, Op, FailLabel),
+    {MSt3, Reg} = untag_after_test(MMod, MSt2, Op, Own, Arg1),
     MSt4 = MMod:move_array_element(MSt3, Reg, 0, Reg),
     {MSt5, Reg} = MMod:and_(MSt4, {free, Reg}, ?TERM_BOXED_TAG_MASK),
     MSt6 = cond_raise_badarg_or_jump_to_fail_label(
@@ -10362,6 +10374,17 @@ term_from_int(Reg, MMod, MSt0) when is_atom(Reg) ->
     MSt1 = MMod:shift_left(MSt0, Reg, 4),
     MSt2 = MMod:or_(MSt1, Reg, ?TERM_INTEGER_TAG),
     {MSt2, Reg}.
+
+%% The pointer to what may be a record. When the Type chunk proves that Arg is a
+%% tuple, there is nothing to test first.
+record_ptr_to_native_register(MMod, MSt0, Arg, true, _Label) ->
+    boxed_ptr_to_native_register(MMod, MSt0, Arg);
+record_ptr_to_native_register(MMod, MSt0, Arg, false, Label) ->
+    {MSt1, Op, Own} = test_operand(MMod, MSt0, Arg),
+    MSt2 = cond_jump_to_label(
+        {Op, '&', ?TERM_PRIMARY_MASK, '!=', ?TERM_PRIMARY_BOXED}, Label, MMod, MSt1
+    ),
+    untag_after_test(MMod, MSt2, Op, Own, Arg).
 
 %% Jump to Label unless the boxed term that Reg points to is a tuple of this arity,
 %% which is one comparison: see ?TUPLE_HEADER.

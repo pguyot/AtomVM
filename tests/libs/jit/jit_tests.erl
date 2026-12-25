@@ -2393,8 +2393,8 @@ update_record_dump_test_() ->
             ?assertStream(Arch, Dump, function_code(Backend, Body, AtomChunk, <<>>, Range))
         end}
      || {Backend, Arch, Hint, Atom, Range, Dump} <- [
-            {jit_aarch64, aarch64, reuse, 1, {16#3c, 16#8c}, update_record_reuse_aarch64()},
-            {jit_aarch64, aarch64, copy, 2, {16#3c, 16#70}, update_record_copy_aarch64()},
+            {jit_aarch64, aarch64, reuse, 1, {16#3c, 16#88}, update_record_reuse_aarch64()},
+            {jit_aarch64, aarch64, copy, 2, {16#3c, 16#6c}, update_record_copy_aarch64()},
             {jit_arm32, arm32, reuse, 1, {16#38, 16#94}, update_record_reuse_arm32()},
             {jit_arm32, arm32, copy, 2, {16#38, 16#74}, update_record_copy_arm32()},
             {jit_x86_64, x86_64, reuse, 1, {16#39, 16#8d}, update_record_reuse_x86_64()},
@@ -2411,7 +2411,7 @@ update_record_reuse_aarch64() ->
         "  10:	b27f00e7 	orr	x7, x7, #0x2\n"
         "  14:	aa0703fa 	mov	x26, x7\n"
         "  18:	f90032a7 	str	x7, [x21, #96]\n"
-        "  1c:	1400000d 	b	0x50\n"
+        "  1c:	1400000c 	b	0x4c\n"
         "  20:	aa1603e8 	mov	x8, x22\n"
         "  24:	910082d6 	add	x22, x22, #0x20\n"
         "  28:	d2801809 	mov	x9, #0xc0\n"
@@ -2421,9 +2421,8 @@ update_record_reuse_aarch64() ->
         "  38:	f9400ce9 	ldr	x9, [x7, #24]\n"
         "  3c:	f9000d09 	str	x9, [x8, #24]\n"
         "  40:	f900091b 	str	x27, [x8, #16]\n"
-        "  44:	b27f0108 	orr	x8, x8, #0x2\n"
-        "  48:	aa0803fa 	mov	x26, x8\n"
-        "  4c:	f90032a8 	str	x8, [x21, #96]"
+        "  44:	b27f011a 	orr	x26, x8, #0x2\n"
+        "  48:	f90032ba 	str	x26, [x21, #96]"
     >>.
 
 update_record_copy_aarch64() ->
@@ -2438,9 +2437,8 @@ update_record_copy_aarch64() ->
         "  1c:	f9400ce9 	ldr	x9, [x7, #24]\n"
         "  20:	f9000d09 	str	x9, [x8, #24]\n"
         "  24:	f900091b 	str	x27, [x8, #16]\n"
-        "  28:	b27f0108 	orr	x8, x8, #0x2\n"
-        "  2c:	aa0803fa 	mov	x26, x8\n"
-        "  30:	d503201f 	nop"
+        "  28:	b27f011a 	orr	x26, x8, #0x2\n"
+        "  2c:	d503201f 	nop"
     >>.
 
 update_record_reuse_arm32() ->
@@ -2633,7 +2631,7 @@ tuple_header_dump_test_() ->
             )
         end}
      || {Backend, Arch, Range, Dump} <- [
-            {jit_aarch64, aarch64, {16#3c, 16#90}, tuple_header_aarch64()},
+            {jit_aarch64, aarch64, {16#3c, 16#8c}, tuple_header_aarch64()},
             {jit_arm32, arm32, {16#38, 16#9c}, tuple_header_arm32()},
             {jit_x86_64, x86_64, {16#39, 16#ab}, tuple_header_x86_64()}
         ]
@@ -2641,27 +2639,26 @@ tuple_header_dump_test_() ->
 
 tuple_header_aarch64() ->
     <<
-        "   0:	aa1903e7 	mov	x7, x25\n"
-        "   4:	3707fe87 	tbnz	w7, #0, 0xffffffffffffffd4\n"
-        "   8:	927ef4e7 	and	x7, x7, #0xfffffffffffffffc\n"
-        "   c:	f94000e8 	ldr	x8, [x7]\n"
-        "  10:	f103011f 	cmp	x8, #0xc0\n"
-        "  14:	54fffe01 	b.ne	0xffffffffffffffd4\n"
-        "  18:	f94004e7 	ldr	x7, [x7, #8]\n"
-        "  1c:	f9400268 	ldr	x8, [x19]\n"
-        "  20:	f9406d08 	ldr	x8, [x8, #216]\n"
-        "  24:	b9400508 	ldr	w8, [x8, #4]\n"
-        "  28:	d37ae508 	lsl	x8, x8, #6\n"
-        "  2c:	91002d08 	add	x8, x8, #0xb\n"
-        "  30:	eb0800ff 	cmp	x7, x8\n"
-        "  34:	54fffd01 	b.ne	0xffffffffffffffd4\n"
-        "  38:	927ef747 	and	x7, x26, #0xfffffffffffffffc\n"
-        "  3c:	f94000e7 	ldr	x7, [x7]\n"
-        "  40:	f10200ff 	cmp	x7, #0x80\n"
-        "  44:	54fffc80 	b.eq	0xffffffffffffffd4\n"
-        "  48:	f10300ff 	cmp	x7, #0xc0\n"
-        "  4c:	54fffc40 	b.eq	0xffffffffffffffd4\n"
-        "  50:	17ffffe1 	b	0xffffffffffffffd4"
+        "   0:	3707feb9 	tbnz	w25, #0, 0xffffffffffffffd4\n"
+        "   4:	927ef727 	and	x7, x25, #0xfffffffffffffffc\n"
+        "   8:	f94000e8 	ldr	x8, [x7]\n"
+        "   c:	f103011f 	cmp	x8, #0xc0\n"
+        "  10:	54fffe21 	b.ne	0xffffffffffffffd4\n"
+        "  14:	f94004e7 	ldr	x7, [x7, #8]\n"
+        "  18:	f9400268 	ldr	x8, [x19]\n"
+        "  1c:	f9406d08 	ldr	x8, [x8, #216]\n"
+        "  20:	b9400508 	ldr	w8, [x8, #4]\n"
+        "  24:	d37ae508 	lsl	x8, x8, #6\n"
+        "  28:	91002d08 	add	x8, x8, #0xb\n"
+        "  2c:	eb0800ff 	cmp	x7, x8\n"
+        "  30:	54fffd21 	b.ne	0xffffffffffffffd4\n"
+        "  34:	927ef747 	and	x7, x26, #0xfffffffffffffffc\n"
+        "  38:	f94000e7 	ldr	x7, [x7]\n"
+        "  3c:	f10200ff 	cmp	x7, #0x80\n"
+        "  40:	54fffca0 	b.eq	0xffffffffffffffd4\n"
+        "  44:	f10300ff 	cmp	x7, #0xc0\n"
+        "  48:	54fffc60 	b.eq	0xffffffffffffffd4\n"
+        "  4c:	17ffffe2 	b	0xffffffffffffffd4"
     >>.
 
 tuple_header_arm32() ->
@@ -2834,4 +2831,63 @@ integer_and_literal_x86_64() ->
         "  6b:	48 83 f8 3f          	cmp    $0x3f,%rax\n"
         "  6f:	7e 05                	jle    0x76\n"
         "  71:	e9 65 ff ff ff       	jmp    0xffffffffffffffdb"
+    >>.
+
+%% is_ge {f,1} {x,0} {x,1}: the operands are tested and compared where they are.
+operands_in_registers_dump_test_() ->
+    Body = <<?OP_IS_GE, 21, 3, 16#13, 19>>,
+    [
+        {atom_to_list(Backend), fun() ->
+            ?assertStream(Arch, Dump, function_code(Backend, Body, ?ATOMS_FUNCTION, <<>>, Range))
+        end}
+     || {Backend, Arch, Range, Dump} <- [
+            {jit_aarch64, aarch64, {16#3c, 16#50}, operands_in_registers_aarch64()}
+        ]
+    ].
+
+operands_in_registers_aarch64() ->
+    <<
+        "   0:	92400f27 	and	x7, x25, #0xf\n"
+        "   4:	f1003cff 	cmp	x7, #0xf\n"
+        "   8:	54000320 	b.eq	0x6c\n"
+        "   c:	eb1a033f 	cmp	x25, x26\n"
+        "  10:	54000280 	b.eq	0x60"
+    >>.
+
+%% is_map {f,1} {x,0}, put_list {x,0} {x,1} {x,2} and put_tuple2 {x,1} {list,[{x,0},{x,2}]}:
+%% on aarch64, the operand is tested where it is and the tagged pointers are written to
+%% the registers of the results.
+results_in_registers_dump_test_() ->
+    Body =
+        <<?OP_IS_MAP, 21, 3, ?OP_PUT_LIST, 3, 16#13, 16#23, ?OP_PUT_TUPLE2, 16#13, 16#17, 16#20, 3,
+            16#23, 19>>,
+    [
+        {atom_to_list(Backend), fun() ->
+            ?assertStream(Arch, Dump, function_code(Backend, Body, ?ATOMS_FUNCTION, <<>>, Range))
+        end}
+     || {Backend, Arch, Range, Dump} <- [
+            {jit_aarch64, aarch64, {16#3c, 16#84}, results_in_registers_aarch64()}
+        ]
+    ].
+
+results_in_registers_aarch64() ->
+    <<
+        "   0:	3707feb9 	tbnz	w25, #0, 0xffffffffffffffd4\n"
+        "   4:	927ef727 	and	x7, x25, #0xfffffffffffffffc\n"
+        "   8:	f94000e7 	ldr	x7, [x7]\n"
+        "   c:	924014f0 	and	x16, x7, #0x3f\n"
+        "  10:	f100b21f 	cmp	x16, #0x2c\n"
+        "  14:	54fffe01 	b.ne	0xffffffffffffffd4\n"
+        "  18:	aa1603e7 	mov	x7, x22\n"
+        "  1c:	910042d6 	add	x22, x22, #0x10\n"
+        "  20:	a90064fa 	stp	x26, x25, [x7]\n"
+        "  24:	b24000fb 	orr	x27, x7, #0x1\n"
+        "  28:	d503201f 	nop\n"
+        "  2c:	aa1603e7 	mov	x7, x22\n"
+        "  30:	910062d6 	add	x22, x22, #0x18\n"
+        "  34:	d2801008 	mov	x8, #0x80\n"
+        "  38:	a90064e8 	stp	x8, x25, [x7]\n"
+        "  3c:	f90008fb 	str	x27, [x7, #16]\n"
+        "  40:	b27f00fa 	orr	x26, x7, #0x2\n"
+        "  44:	d503201f 	nop"
     >>.

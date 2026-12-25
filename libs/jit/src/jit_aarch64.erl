@@ -56,6 +56,7 @@
     supports_select_val_ranges/0,
     and_to_native_register/3,
     can_test_in_place/1,
+    or_to_vm_register/4,
     move_array_elements_pair/5,
     move_to_vm_registers_pair/4,
     move_to_array_elements_pair/5,
@@ -991,12 +992,12 @@ bl_to_label(
 %% and the caller takes the C path.
 %% @end
 %%-----------------------------------------------------------------------------
--spec map_get_stub_call(state(), aarch64_register(), aarch64_register() | integer()) ->
+-spec map_get_stub_call(state(), value(), aarch64_register() | integer()) ->
     {state(), aarch64_register(), aarch64_register()}.
 map_get_stub_call(#state{} = State0, SrcReg, Key) ->
     {State1, Ref} = stub_ref(State0, map_get_flat_imm, fun emit_map_get_stub_body/1),
     #state{stream_module = StreamModule, stream = Stream1} = State1,
-    MovSrc = jit_aarch64_asm:mov(?IP0_REG, SrcReg),
+    MovSrc = jit_aarch64_asm:mov(?IP0_REG, resolve_test_operand(SrcReg)),
     MovKey =
         case Key of
             _ when is_atom(Key) -> jit_aarch64_asm:mov(r17, Key);
@@ -1154,14 +1155,14 @@ emit_map_get_stub_body(#state{stream_module = StreamModule, stream = Stream0} = 
 %% serves is_lt/is_ge and the equality forms alike.
 %% @end
 %%-----------------------------------------------------------------------------
--spec compare_stub_call(state(), aarch64_register(), aarch64_register()) ->
+-spec compare_stub_call(state(), value(), value()) ->
     {state(), aarch64_register()}.
 compare_stub_call(#state{} = State0, LeftReg, RightReg) ->
     {State1, Ref} = stub_ref(State0, term_compare_order, fun emit_compare_stub_body/1),
     #state{stream_module = StreamModule, stream = Stream1} = State1,
     Pre = <<
-        (jit_aarch64_asm:mov(?IP0_REG, LeftReg))/binary,
-        (jit_aarch64_asm:mov(r17, RightReg))/binary
+        (jit_aarch64_asm:mov(?IP0_REG, resolve_test_operand(LeftReg)))/binary,
+        (jit_aarch64_asm:mov(r17, resolve_test_operand(RightReg)))/binary
     >>,
     Stream2 = StreamModule:append(Stream1, Pre),
     State2 = bl_to_label(State1#state{stream = Stream2}, Ref),
@@ -3221,6 +3222,11 @@ move_to_vm_register_emit(#state{regs = Regs0} = State0, {y_reg, Y}, Dest) ->
         I1 = jit_aarch64_asm:ldr(Temp, {?E_REG, Y * ?WORD_SIZE}),
         {I1, jit_regs:set_contents(Regs0, Temp, {y_reg, Y})}
     end);
+% see or_to_vm_register/4
+move_to_vm_register_emit(#state{regs = Regs0} = State0, {'or', Reg, Val}, Dest) ->
+    with_temp(State0, Dest, fun(Temp) ->
+        {jit_aarch64_asm:orr(Temp, Reg, Val), jit_regs:invalidate_reg(Regs0, Temp)}
+    end);
 % term_to_float
 move_to_vm_register_emit(
     #state{stream_module = StreamModule, regs = Regs0, stream = Stream0} = State0,
@@ -4744,6 +4750,28 @@ or_(#state{} = State, Reg, Val) ->
     #state{regs = Regs0} = NewState = op_imm(State, orr, Reg, Reg, Val),
     Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
     NewState#state{regs = Regs1}.
+
+%%-----------------------------------------------------------------------------
+%% @doc Set bits of a native register, which is freed, and store the result to a
+%% vm register. The result is computed in the home register of x0-x3 rather than
+%% in the native register and copied.
+%% @end
+%% @param State current backend state
+%% @param Reg native register, freed
+%% @param Val bits to set, that an instruction can encode
+%% @param Dest vm register to store to
+%% @return Updated backend state
+%%-----------------------------------------------------------------------------
+-spec or_to_vm_register(state(), {free, aarch64_register()}, integer(), vm_register()) -> state().
+or_to_vm_register(State0, {free, Reg}, Val, {x_reg, X} = Dest) when
+    is_integer(X), X < ?X_HOME_COUNT
+->
+    State1 = move_to_vm_register(State0, {'or', Reg, Val}, Dest),
+    free_native_register(State1, Reg);
+or_to_vm_register(State0, {free, Reg}, Val, Dest) ->
+    State1 = or_(State0, Reg, Val),
+    State2 = move_to_vm_register(State1, Reg, Dest),
+    free_native_register(State2, Reg).
 
 xor_(#state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State, Reg, SrcReg) when
     is_atom(SrcReg)
