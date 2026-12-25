@@ -2191,8 +2191,12 @@ bs_put_binary_test_() ->
         Body/binary, 3>>
 ).
 
+%% The atoms that func_info names, the module and the function: a compiler built
+%% with JIT_DWARF resolves the second one.
+-define(ATOMS_FUNCTION, <<-2:32/signed, 16#40, "test", 16#10, "f">>).
+
 compile_function(Body) ->
-    compile_stream_for_backend(jit_x86_64, ?CODE_FUNCTION(Body), <<0, 0, 0, 0>>, <<>>).
+    compile_stream_for_backend(jit_x86_64, ?CODE_FUNCTION(Body), ?ATOMS_FUNCTION, <<>>).
 
 stack_frame_state_test() ->
     Allocate = <<12, 0, 0>>,
@@ -2214,9 +2218,22 @@ stack_frame_state_test() ->
     ).
 
 function_code(Backend, Body, {Start, End}) ->
-    Stream = compile_stream_for_backend(Backend, ?CODE_FUNCTION(Body), <<0, 0, 0, 0>>, <<>>),
+    Stream = function_stream(Backend, Body),
     <<_Header:20/binary, _:Start/binary, Code:(End - Start)/binary, _/binary>> = Stream,
     Code.
+
+%% The stream is not one that records DWARF, even if the compiler can: on such a
+%% stream the backends do not fuse forward branches, and the code is not the same.
+function_stream(Backend, Body) ->
+    jit_tests_common:compile_chunk(
+        Backend,
+        ?CODE_FUNCTION(Body),
+        jit_precompile:atom_resolver(?ATOMS_FUNCTION),
+        fun(_) -> test_literal end,
+        fun(_) -> any end,
+        fun(_) -> {test, test, 2} end,
+        fun(_) -> false end
+    ).
 
 %% allocate 1 0, deallocate 1, return: the hot path is contiguous, up to the
 %% code of return. The branches are to the calls of the primitives, for a garbage
@@ -2296,9 +2313,7 @@ type_test_of_literal_test_() ->
     [
         {Name, fun() ->
             Body = type_test_of_literal_body(Op),
-            Stream = compile_stream_for_backend(
-                jit_aarch64, ?CODE_FUNCTION(Body), <<0, 0, 0, 0>>, <<>>
-            ),
+            Stream = function_stream(jit_aarch64, Body),
             Save = jit_aarch64_asm:str(r7, {sp, -16}, '!'),
             ?assertEqual(nomatch, binary:match(Stream, Save))
         end}

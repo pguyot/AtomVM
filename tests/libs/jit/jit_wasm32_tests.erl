@@ -2489,6 +2489,9 @@ if_block_pool_growth_merge_test() ->
     ?assert(lists:member(local11, Available)),
     ?assertEqual(ok, ?BACKEND:assert_all_native_free(State4)).
 
+%% wasm32 has no DWARF support: a compiler built with JIT_DWARF calls functions
+%% that the backend does not have.
+-ifndef(JIT_DWARF).
 %% A single-key map update is one call: the primitive trims the extended
 %% registers, makes room, collecting if needed, and updates.
 put_map_one_test_() ->
@@ -2706,3 +2709,4 @@ put_map_one_test_() ->
             ?assertStream(wasm32, Dump, Stream)
         end}
     ].
+-endif.
