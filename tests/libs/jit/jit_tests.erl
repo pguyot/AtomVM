@@ -2615,3 +2615,114 @@ exact_compare_atom_x86_64() ->
         "  44:	75 02                	jne    0x48\n"
         "  46:	eb 93                	jmp    0xffffffffffffffdb"
     >>.
+
+%% is_tagged_tuple {f,1} {x,0} 3 {atom,1} and select_tuple_arity {x,1} {f,1} with the
+%% arities 2 and 3: the header is compared as a whole.
+tuple_header_dump_test_() ->
+    Body =
+        <<?OP_IS_TAGGED_TUPLE, 21, 3, 16#30, 16#12, ?OP_SELECT_TUPLE_ARITY, 16#13, 21, 16#17, 16#40,
+            16#20, 21, 16#30, 21, 19>>,
+    [
+        {atom_to_list(Backend), fun() ->
+            ?assertStream(
+                Arch,
+                Dump,
+                function_code(
+                    Backend, Body, <<-2:32/signed, 16#30, "foo", 16#10, "f">>, <<>>, Range
+                )
+            )
+        end}
+     || {Backend, Arch, Range, Dump} <- [
+            {jit_aarch64, aarch64, {16#3c, 16#90}, tuple_header_aarch64()},
+            {jit_arm32, arm32, {16#38, 16#9c}, tuple_header_arm32()},
+            {jit_x86_64, x86_64, {16#39, 16#ab}, tuple_header_x86_64()}
+        ]
+    ].
+
+tuple_header_aarch64() ->
+    <<
+        "   0:	aa1903e7 	mov	x7, x25\n"
+        "   4:	3707fe87 	tbnz	w7, #0, 0xffffffffffffffd4\n"
+        "   8:	927ef4e7 	and	x7, x7, #0xfffffffffffffffc\n"
+        "   c:	f94000e8 	ldr	x8, [x7]\n"
+        "  10:	f103011f 	cmp	x8, #0xc0\n"
+        "  14:	54fffe01 	b.ne	0xffffffffffffffd4\n"
+        "  18:	f94004e7 	ldr	x7, [x7, #8]\n"
+        "  1c:	f9400268 	ldr	x8, [x19]\n"
+        "  20:	f9406d08 	ldr	x8, [x8, #216]\n"
+        "  24:	b9400508 	ldr	w8, [x8, #4]\n"
+        "  28:	d37ae508 	lsl	x8, x8, #6\n"
+        "  2c:	91002d08 	add	x8, x8, #0xb\n"
+        "  30:	eb0800ff 	cmp	x7, x8\n"
+        "  34:	54fffd01 	b.ne	0xffffffffffffffd4\n"
+        "  38:	927ef747 	and	x7, x26, #0xfffffffffffffffc\n"
+        "  3c:	f94000e7 	ldr	x7, [x7]\n"
+        "  40:	f10200ff 	cmp	x7, #0x80\n"
+        "  44:	54fffc80 	b.eq	0xffffffffffffffd4\n"
+        "  48:	f10300ff 	cmp	x7, #0xc0\n"
+        "  4c:	54fffc40 	b.eq	0xffffffffffffffd4\n"
+        "  50:	17ffffe1 	b	0xffffffffffffffd4"
+    >>.
+
+tuple_header_arm32() ->
+    <<
+        "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+        "   4:	e1a05006 	mov	r5, r6\n"
+        "   8:	e2055003 	and	r5, r5, #3\n"
+        "   c:	e3550002 	cmp	r5, #2\n"
+        "  10:	1afffff0 	bne	0xffffffd8\n"
+        "  14:	e3c66003 	bic	r6, r6, #3\n"
+        "  18:	e5965000 	ldr	r5, [r6]\n"
+        "  1c:	e35500c0 	cmp	r5, #192	@ 0xc0\n"
+        "  20:	1affffec 	bne	0xffffffd8\n"
+        "  24:	e5966004 	ldr	r6, [r6, #4]\n"
+        "  28:	e59a5000 	ldr	r5, [sl]\n"
+        "  2c:	e5955070 	ldr	r5, [r5, #112]	@ 0x70\n"
+        "  30:	e5955004 	ldr	r5, [r5, #4]\n"
+        "  34:	e1a05305 	lsl	r5, r5, #6\n"
+        "  38:	e285500b 	add	r5, r5, #11\n"
+        "  3c:	e1560005 	cmp	r6, r5\n"
+        "  40:	1affffe4 	bne	0xffffffd8\n"
+        "  44:	e5976030 	ldr	r6, [r7, #48]	@ 0x30\n"
+        "  48:	e3c66003 	bic	r6, r6, #3\n"
+        "  4c:	e5966000 	ldr	r6, [r6]\n"
+        "  50:	e3560080 	cmp	r6, #128	@ 0x80\n"
+        "  54:	0affffdf 	beq	0xffffffd8\n"
+        "  58:	e35600c0 	cmp	r6, #192	@ 0xc0\n"
+        "  5c:	0affffdd 	beq	0xffffffd8\n"
+        "  60:	eaffffdc 	b	0xffffffd8"
+    >>.
+
+tuple_header_x86_64() ->
+    <<
+        "   0:	49 8b 46 58          	mov    0x58(%r14),%rax\n"
+        "   4:	49 89 c3             	mov    %rax,%r11\n"
+        "   7:	41 80 e3 03          	and    $0x3,%r11b\n"
+        "   b:	41 80 fb 02          	cmp    $0x2,%r11b\n"
+        "   f:	75 ca                	jne    0xffffffffffffffdb\n"
+        "  11:	48 83 e0 fc          	and    $0xfffffffffffffffc,%rax\n"
+        "  15:	4c 8b 18             	mov    (%rax),%r11\n"
+        "  18:	49 81 fb c0 00 00 00 	cmp    $0xc0,%r11\n"
+        "  1f:	74 02                	je     0x23\n"
+        "  21:	eb b8                	jmp    0xffffffffffffffdb\n"
+        "  23:	48 8b 40 08          	mov    0x8(%rax),%rax\n"
+        "  27:	4d 8b 5d 00          	mov    0x0(%r13),%r11\n"
+        "  2b:	4d 8b 9b d8 00 00 00 	mov    0xd8(%r11),%r11\n"
+        "  32:	49 83 c3 04          	add    $0x4,%r11\n"
+        "  36:	45 8b 1b             	mov    (%r11),%r11d\n"
+        "  39:	49 c1 e3 06          	shl    $0x6,%r11\n"
+        "  3d:	49 83 c3 0b          	add    $0xb,%r11\n"
+        "  41:	4c 39 d8             	cmp    %r11,%rax\n"
+        "  44:	74 02                	je     0x48\n"
+        "  46:	eb 93                	jmp    0xffffffffffffffdb\n"
+        "  48:	49 8b 46 60          	mov    0x60(%r14),%rax\n"
+        "  4c:	48 83 e0 fc          	and    $0xfffffffffffffffc,%rax\n"
+        "  50:	48 8b 00             	mov    (%rax),%rax\n"
+        "  53:	48 3d 80 00 00 00    	cmp    $0x80,%rax\n"
+        "  59:	75 05                	jne    0x60\n"
+        "  5b:	e9 7b ff ff ff       	jmp    0xffffffffffffffdb\n"
+        "  60:	48 3d c0 00 00 00    	cmp    $0xc0,%rax\n"
+        "  66:	75 05                	jne    0x6d\n"
+        "  68:	e9 6e ff ff ff       	jmp    0xffffffffffffffdb\n"
+        "  6d:	e9 69 ff ff ff       	jmp    0xffffffffffffffdb"
+    >>.

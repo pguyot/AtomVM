@@ -493,6 +493,7 @@ compile_erlang(test_map)
 compile_erlang(test_jit_map_size)
 compile_erlang(test_jit_typed_eq)
 compile_erlang(test_exact_compare_constant)
+compile_erlang(test_tuple_header_match)
 
 compile_erlang(ceilint)
 compile_erlang(ceilbadarg)
@@ -1141,6 +1142,7 @@ set(erlang_test_beams
     test_jit_map_size.beam
     test_jit_typed_eq.beam
     test_exact_compare_constant.beam
+    test_tuple_header_match.beam
 
     ceilint.beam
     ceilbadarg.beam

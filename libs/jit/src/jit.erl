@@ -1337,13 +1337,17 @@ emit_pass(<<?OP_SELECT_TUPLE_ARITY, Rest0/binary>>, MMod, MSt0, State0) ->
     {DefaultLabel, Rest2} = decode_label(Rest1),
     {ListSize, Rest3} = decode_extended_list_header(Rest2),
     ?TRACE("OP_SELECT_TUPLE_ARITY ~p, ~p", [SrcValue, DefaultLabel]),
-    {MSt2, Reg} = term_get_tuple_arity({free, SrcValue}, MMod, MSt1),
+    %% The source is a tuple: its header tells its arity (see ?TUPLE_HEADER).
+    {MSt2a, PtrReg} = boxed_ptr_to_native_register(MMod, MSt1, SrcValue),
+    {MSt2, Reg} = MMod:get_array_element(MSt2a, {free, PtrReg}, 0),
     {MSt3, Rest4} = lists:foldl(
         fun(_Index, {AccMSt0, AccRest0}) ->
             {CmpValue, AccRest1} = decode_literal(AccRest0),
             {JmpLabel, AccRest2} = decode_label(AccRest1),
             ?TRACE(", ~p => ~p", [CmpValue, JmpLabel]),
-            AccMSt1 = cond_jump_to_label({Reg, '==', CmpValue}, JmpLabel, MMod, AccMSt0),
+            AccMSt1 = cond_jump_to_label(
+                {Reg, '==', ?TUPLE_HEADER(CmpValue)}, JmpLabel, MMod, AccMSt0
+            ),
             {AccMSt1, AccRest2}
         end,
         {MSt2, Rest3},
@@ -2874,8 +2878,8 @@ emit_pass(
     {AtomIndex, Rest4} = decode_atom(Rest3),
     %% The Type chunk may prove the source is already a tuple (record matches
     %% flow through a variable whose SSA type is a tuple); then the boxed
-    %% primary-tag and boxed-header-tag checks are provably true and skipped
-    %% (the arity is still checked -- Types v2-4 carry no tuple arity).
+    %% primary-tag check is provably true and skipped (the header is still
+    %% checked for the arity -- Types v2-4 carry no tuple arity).
     KnownTuple = is_known_tuple(TypedArg1),
     Arg1 = unwrap_typed(TypedArg1),
     ?TRACE("OP_IS_TAGGED_TUPLE ~p, ~p, ~p, ~p\n", [Label, Arg1, Arity, AtomIndex]),
@@ -2898,22 +2902,7 @@ emit_pass(
                         )
                 end,
             {MSt4, Reg} = MMod:and_(MSt3, {free, Reg}, ?TERM_PRIMARY_CLEAR_MASK),
-            {MSt5, TagReg0} = MMod:get_array_element(MSt4, Reg, 0),
-            MSt6 =
-                case KnownTuple of
-                    true ->
-                        MSt5;
-                    false ->
-                        cond_jump_to_label(
-                            {TagReg0, '&', ?TERM_BOXED_TAG_MASK, '!=', ?TERM_BOXED_TUPLE},
-                            Label,
-                            MMod,
-                            MSt5
-                        )
-                end,
-            {MSt7, TagReg1} = MMod:shift_right(MSt6, {free, TagReg0}, 6),
-            MSt8 = cond_jump_to_label({TagReg1, '!=', Arity}, Label, MMod, MSt7),
-            MSt9 = MMod:free_native_registers(MSt8, [TagReg1]),
+            MSt9 = jump_unless_tuple_arity(MMod, MSt4, Reg, Arity, Label),
             MSt10 = MMod:move_array_element(MSt9, Reg, 1, Reg),
             {MSt11, AtomReg} =
                 case maps:find(AtomResolver(AtomIndex), ?DEFAULT_ATOMS) of
@@ -8573,8 +8562,9 @@ emit_fused_tuple_ops(IsTupleLabel, TestArityLabel, Arg1, Arity, GetElements, MMo
                     MMod,
                     MSt4
                 ),
-                {MSt4b, ArityReg} = MMod:shift_right(MSt4a, {free, HeaderReg}, 6),
-                cond_jump_to_label({{free, ArityReg}, '!=', Arity}, TestArityLabel, MMod, MSt4b)
+                cond_jump_to_label(
+                    {{free, HeaderReg}, '!=', ?TUPLE_HEADER(Arity)}, TestArityLabel, MMod, MSt4a
+                )
         end,
     MSt8 = lists:foldl(
         fun({Element, Dest}, AccMSt0) ->
@@ -8627,8 +8617,8 @@ emit_fused_tagged_tuple_ops(
     KnownTuple = is_known_tuple(Arg1),
     {MSt2, Reg} = MMod:move_to_native_register(MSt1, unwrap_typed(Arg1)),
     %% When the Type chunk proves the source is a tuple, the boxed
-    %% primary-tag and header-tag checks are provably true (see the
-    %% non-fused OP_IS_TAGGED_TUPLE path).
+    %% primary-tag check is provably true (see the non-fused
+    %% OP_IS_TAGGED_TUPLE path).
     MSt3 =
         case KnownTuple of
             true ->
@@ -8639,19 +8629,7 @@ emit_fused_tagged_tuple_ops(
                 )
         end,
     {MSt4, Reg} = MMod:and_(MSt3, {free, Reg}, ?TERM_PRIMARY_CLEAR_MASK),
-    {MSt5, TagReg0} = MMod:get_array_element(MSt4, Reg, 0),
-    MSt6 =
-        case KnownTuple of
-            true ->
-                MSt5;
-            false ->
-                cond_jump_to_label(
-                    {TagReg0, '&', ?TERM_BOXED_TAG_MASK, '!=', ?TERM_BOXED_TUPLE}, Label, MMod, MSt5
-                )
-        end,
-    {MSt7, TagReg1} = MMod:shift_right(MSt6, {free, TagReg0}, 6),
-    MSt8 = cond_jump_to_label({TagReg1, '!=', Arity}, Label, MMod, MSt7),
-    MSt9 = MMod:free_native_registers(MSt8, [TagReg1]),
+    MSt9 = jump_unless_tuple_arity(MMod, MSt4, Reg, Arity, Label),
     %% Read the record tag atom (tuple element 0, at word 1) into a SEPARATE
     %% register so Reg keeps holding the stripped tuple pointer for the fields.
     {MSt10, AtomElemReg} = MMod:get_array_element(MSt9, Reg, 1),
@@ -10388,16 +10366,11 @@ term_from_int(Reg, MMod, MSt0) when is_atom(Reg) ->
     MSt2 = MMod:or_(MSt1, Reg, ?TERM_INTEGER_TAG),
     {MSt2, Reg}.
 
-term_get_tuple_arity(Tuple, MMod, MSt0) ->
-    {MSt1, Reg} =
-        case Tuple of
-            {free, TupleReg} -> MMod:move_to_native_register(MSt0, TupleReg);
-            _ -> MMod:copy_to_native_register(MSt0, Tuple)
-        end,
-    {MSt2, Reg} = MMod:and_(MSt1, {free, Reg}, ?TERM_PRIMARY_CLEAR_MASK),
-    MSt3 = MMod:move_array_element(MSt2, Reg, 0, Reg),
-    {MSt4, ArityReg} = MMod:shift_right(MSt3, {free, Reg}, 6),
-    {MSt4, ArityReg}.
+%% Jump to Label unless the boxed term that Reg points to is a tuple of this arity,
+%% which is one comparison: see ?TUPLE_HEADER.
+jump_unless_tuple_arity(MMod, MSt0, Reg, Arity, Label) ->
+    {MSt1, HeaderReg} = MMod:get_array_element(MSt0, Reg, 0),
+    cond_jump_to_label({{free, HeaderReg}, '!=', ?TUPLE_HEADER(Arity)}, Label, MMod, MSt1).
 
 handle_error_if(Cond, MMod, MSt0) ->
     handle_error_if(Cond, MMod, MSt0, offset).
