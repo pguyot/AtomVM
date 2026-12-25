@@ -102,6 +102,15 @@ typedef struct Module Module;
 // where they resume to call_ext_direct, instead of the offset of the call, and
 // leave it to set cp. The call includes the code this number of bytes before.
 #define JIT_CALL_EXT_RESUME_OFFSET 4
+// JIT_NATIVE_CP is for generated code that uses the return addresses of its call
+// instructions as continuation pointers. See CP_ENCODED in module.h.
+//
+// The offsets such code gives to primitives, for errors, have this bit set where
+// the function has no stack frame. ctx->cp is then the continuation pointer of
+// this function; it can be anything when there is a frame, that has it.
+#ifdef JIT_NATIVE_CP
+#define JIT_OFFSET_FRAMELESS 1
+#endif
 // Pinned-register convention: generated code keeps jit_state in x19, the
 // primitives table in x20 and ctx in x21 (callee-saved; seeded once per
 // C->native crossing by the dispatch loop). Primitives take neither a
@@ -226,7 +235,7 @@ struct JITState
     // primitives, never by generated code, so its offset is not part of the
     // native code ABI.
     struct SchedulerCaches *caches;
-    // module->module_index << 24, kept in sync with the module field (see
+    // module_cp_base(module), kept in sync with the module field (see
     // jit_state_set_module in jit.c and the scheduler-loop initialization).
     // Generated 64-bit code reads it to build and check cp values without
     // the module->index dereference chain; its offset is part of the native

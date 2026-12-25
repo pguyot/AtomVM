@@ -35,6 +35,25 @@ term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset,
     term function_atom, int arity);
 
 /**
+ * @brief Create the raw stack trace of an exception raised by native code
+ *
+ * @param ctx               context
+ * @param mod               module of the function that raises
+ * @param current_offset    offset of the function that raises in the code of mod
+ * @param frameless         \c true if this function is known not to have a stack
+ *                          frame. The function that called it is where ctx->cp
+ *                          resumes, and is in the stack trace. Otherwise,
+ *                          ctx->cp can be anything and is ignored.
+ * @param module_atom       module to put in the stack trace, or \c UNDEFINED_ATOM
+ *                          to find module, function and arity from the offset
+ * @param function_atom     function to put in the stack trace
+ * @param arity             arity to put in the stack trace
+ * @return the raw stack trace
+ */
+term stacktrace_create_raw_native(Context *ctx, Module *mod, size_t current_offset, bool frameless,
+    term module_atom, term function_atom, int arity);
+
+/**
  * @brief Build a stack trace
  * @param ctx           context
  * @param stack_info    pointer to stack info tuple
