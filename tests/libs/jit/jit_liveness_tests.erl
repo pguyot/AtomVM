@@ -31,6 +31,7 @@
 -define(X(N), ((N bsl 4) bor 3)).
 -define(LABEL_OP(N), ((N bsl 4) bor 5)).
 -define(EXT_LIST, 16#17).
+-define(EXT_ALLOC_LIST, 16#37).
 
 %% Opcodes used below.
 -define(INT_CALL_END, 3).
@@ -568,6 +569,49 @@ poisoned_chunk_no_dead_moves_test() ->
     {_Masks, _CT, Dead, _FrameStates} = jit_liveness:analysis(Chunk),
     ?assertEqual(#{}, Dead).
 
+%% Opcodes of OTP 27 and older, with label 2 as fail label when they have one.
+legacy_opcodes() ->
+    Fail = ?LABEL_OP(2),
+    AllocList = <<?EXT_ALLOC_LIST, ?LIT(1), ?LIT(0), ?LIT(3)>>,
+    [
+        {bs_put_integer, <<89, Fail, ?X(1), ?LIT(1), ?LIT(0), ?X(2)>>},
+        {bs_put_binary, <<90, Fail, ?ATOM(1), ?LIT(8), ?LIT(0), ?X(2)>>},
+        {bs_put_float, <<91, Fail, ?X(1), ?LIT(1), ?LIT(0), ?X(2)>>},
+        {bs_put_string, <<92, ?LIT(3), ?LIT(0)>>},
+        {bs_add, <<111, Fail, ?X(1), ?X(2), ?LIT(1), ?X(3)>>},
+        {bs_test_unit, <<131, Fail, ?X(1), ?LIT(8)>>},
+        {bs_append, <<134, Fail, ?X(1), ?LIT(0), ?LIT(3), ?LIT(8), ?X(2), ?LIT(0), ?X(3)>>},
+        {bs_append,
+            <<134, Fail, ?X(1), AllocList/binary, ?LIT(3), ?LIT(8), ?X(2), ?LIT(0), ?X(3)>>},
+        {bs_private_append, <<135, Fail, ?X(1), ?LIT(8), ?X(2), ?LIT(0), ?X(3)>>},
+        {bs_init_bits, <<137, Fail, ?X(1), ?LIT(0), ?LIT(3), ?LIT(0), ?X(3)>>},
+        {bs_init_bits, <<137, Fail, ?X(1), AllocList/binary, ?LIT(3), ?LIT(0), ?X(3)>>},
+        {bs_utf8_size, <<144, Fail, ?X(1), ?X(3)>>},
+        {bs_put_utf8, <<145, Fail, ?LIT(0), ?X(2)>>},
+        {bs_utf16_size, <<146, Fail, ?X(1), ?X(3)>>},
+        {bs_put_utf16, <<147, Fail, ?LIT(0), ?X(2)>>},
+        {bs_put_utf32, <<148, Fail, ?LIT(0), ?X(2)>>}
+    ].
+
+%% Registers are not followed through them: every register is live at every
+%% label, no move is dead, whether these are before or after the opcode.
+legacy_opcodes_registers_test_() ->
+    [
+        {atom_to_list(Name), fun() ->
+            Chunk =
+                <<?LABEL, ?LIT(1), ?MOVE, ?X(0), ?X(3), Opcode/binary, ?LABEL, ?LIT(2), ?MOVE,
+                    ?X(0), ?X(3), ?RETURN, ?INT_CALL_END>>,
+            ?assertEqual(complete, jit_liveness:first_unknown(Chunk)),
+            {Masks, CallTargets, DeadMoves, _FrameStates} = jit_liveness:analysis(Chunk),
+            ?assertEqual(
+                {#{1 => ?ALL_X, 2 => ?ALL_X}, CallTargets}, jit_liveness:label_analysis(Chunk)
+            ),
+            ?assertEqual(#{1 => ?ALL_X, 2 => ?ALL_X}, Masks),
+            ?assertEqual(#{}, DeadMoves)
+        end}
+     || {Name, Opcode} <- legacy_opcodes()
+    ].
+
 %%-----------------------------------------------------------------------------
 %% Frame states (analysis/1 fourth element): whether the function has a stack
 %% frame at every label.
@@ -700,3 +744,41 @@ frame_states_unknown_test() ->
     %% Unknown opcode
     Poisoned = <<?FUNCTION(1, 2), 254, ?RETURN, ?INT_CALL_END>>,
     ?assertEqual([unknown, unknown, unknown], frame_states([0, 1, 2], Poisoned)).
+
+%% The stack frame is followed through them, and to their fail label.
+frame_states_legacy_opcodes_test_() ->
+    [
+        {atom_to_list(Name), fun() ->
+            HasFailLabel = Name =/= bs_put_string,
+            Chunk =
+                <<
+                    ?FUNCTION(3, 1),
+                    ?ALLOCATE,
+                    ?LIT(0),
+                    ?LIT(1),
+                    Opcode/binary,
+                    ?LABEL,
+                    ?LIT(4),
+                    ?DEALLOCATE,
+                    ?LIT(0),
+                    ?LABEL,
+                    ?LIT(5),
+                    ?RETURN,
+                    ?LABEL,
+                    ?LIT(2),
+                    ?DEALLOCATE,
+                    ?LIT(0),
+                    ?LABEL,
+                    ?LIT(6),
+                    ?RETURN,
+                    ?INT_CALL_END
+                >>,
+            Expected =
+                case HasFailLabel of
+                    true -> [frameless, framed, framed, frameless, frameless];
+                    false -> [frameless, unknown, framed, frameless, unknown]
+                end,
+            ?assertEqual(Expected, frame_states([1, 2, 4, 5, 6], Chunk))
+        end}
+     || {Name, Opcode} <- legacy_opcodes()
+    ].

@@ -42,7 +42,8 @@
 %%     integer mask per label as the result;
 %%   - conservatism: any opcode this scanner does not understand poisons
 %%     the analysis to all-registers-live. Coverage can grow opcode by
-%%     opcode without ever being wrong.
+%%     opcode without ever being wrong. The opcodes that only old compilers
+%%     emit do the same to the registers, but not to the stack frame.
 %%
 %% The same walk also computes, for every label, whether the function has a
 %% stack frame there (see frame_states/1).
@@ -83,8 +84,8 @@ label_read_masks(Code) ->
 -spec label_analysis(binary()) ->
     {#{non_neg_integer() => non_neg_integer()}, #{non_neg_integer() => true}}.
 label_analysis(Code) ->
-    {Blocks, CallTargets} = collect_blocks(Code, none, label, 0, 0, [], {#{}, #{}}),
-    {fixpoint(Blocks, maps:map(fun(_L, {Gen, _Succs}) -> Gen end, Blocks)), CallTargets}.
+    {Blocks, CallTargets, Registers} = collect_blocks(Code),
+    {live_masks(Registers, Blocks), CallTargets}.
 
 %% @doc Full analysis: label masks and call targets as label_analysis/1,
 %% plus the set of dead moves — byte offsets (of the opcode byte, relative
@@ -101,8 +102,8 @@ label_analysis(Code) ->
         frame_states()
     }.
 analysis(Code) ->
-    {Blocks, CallTargets} = collect_blocks(Code, none, label, 0, 0, [], {#{}, #{}}),
-    Masks = fixpoint(Blocks, maps:map(fun(_L, {Gen, _Succs}) -> Gen end, Blocks)),
+    {Blocks, CallTargets, Registers} = collect_blocks(Code),
+    Masks = live_masks(Registers, Blocks),
     %% The blocks are garbage after this.
     FrameStates = frame_states(Blocks),
     DeadMoves = scan2(Code, byte_size(Code), Masks, [], #{}),
@@ -111,7 +112,7 @@ analysis(Code) ->
 %% @doc Whether the function has a stack frame at Label: the cp to return to
 %% is in the frame when it does. This is unknown for a label that no code
 %% goes to, and for all labels when the scanner does not understand an
-%% opcode of the chunk.
+%% opcode of the chunk, which can only be one that jit does not compile either.
 -spec frame_state(non_neg_integer(), frame_states()) -> frame_state().
 frame_state(Label, FrameStates) when Label < byte_size(FrameStates) ->
     case binary:at(FrameStates, Label) of
@@ -133,7 +134,8 @@ first_unknown(<<Op, _/binary>> = Bin) ->
         {plain, _, _, Rest} -> first_unknown(Rest);
         {branch, _, _, _, Rest} -> first_unknown(Rest);
         {terminator, _, _, Rest} -> first_unknown(Rest);
-        {call, _, _, _, _, Rest} -> first_unknown(Rest)
+        {call, _, _, _, _, Rest} -> first_unknown(Rest);
+        {legacy, _, Rest} -> first_unknown(Rest)
     end.
 
 %% Per-block state while scanning: Gen (read-before-written mask), Kill
@@ -144,6 +146,13 @@ first_unknown(<<Op, _/binary>> = Bin) ->
 %% when it did neither, so that L is entered with the frame state of the block.
 %% The entry item is for blocks that are entered without a frame whatever goes
 %% to them: function entries, and func_info.
+%%
+%% Returns the blocks, the call targets, and whether the registers were followed
+%% through all opcodes. When they were not, all are live at every label, and
+%% only the call targets up to the first such opcode are returned.
+collect_blocks(Code) ->
+    collect_blocks(Code, none, label, 0, 0, [], {#{}, #{}, followed}).
+
 collect_blocks(<<>>, CurLabel, _Frame, Gen, _Kill, Succs, Acc) ->
     close_block(CurLabel, Gen, Succs, Acc);
 collect_blocks(Bin, CurLabel, Frame, Gen, Kill, Succs, Acc) ->
@@ -173,8 +182,7 @@ collect_blocks(Bin, CurLabel, Frame, Gen, Kill, Succs, Acc) ->
             Acc1 = close_block(CurLabel, Gen1, Ends ++ Succs, Acc),
             skip_to_label(Rest, NextSuccs, Acc1);
         {call, Reads, Writes, Target, Tail, Rest} ->
-            {BAcc, CT} = Acc,
-            Acc1 = {BAcc, CT#{Target => true}},
+            Acc1 = add_call_target(Target, Acc),
             %% The callee's own block accounts its reads; from this block's
             %% perspective a non-tail call clobbers, a tail call ends it.
             case Tail of
@@ -186,6 +194,9 @@ collect_blocks(Bin, CurLabel, Frame, Gen, Kill, Succs, Acc) ->
                     Acc2 = close_block(CurLabel, Gen1, [{frameless, Target, Kill} | Succs], Acc1),
                     skip_to_label(Rest, [], Acc2)
             end;
+        {legacy, Labels, Rest} ->
+            Succs1 = [{Frame, L, Kill} || L <- Labels] ++ Succs,
+            collect_blocks(Rest, CurLabel, Frame, Gen, Kill, Succs1, lose_registers(Acc));
         unknown ->
             Acc1 = close_block(CurLabel, Gen bor ?ALL_X, [exit | Succs], Acc),
             poison(Acc1)
@@ -203,6 +214,7 @@ skip_to_label(Bin, Succs, Acc) ->
         {branch, _, _, _, Rest} -> skip_to_label(Rest, Succs, Acc);
         {terminator, _, _, Rest} -> skip_to_label(Rest, Succs, Acc);
         {call, _, _, _, _, Rest} -> skip_to_label(Rest, Succs, Acc);
+        {legacy, _, Rest} -> skip_to_label(Rest, Succs, lose_registers(Acc));
         unknown -> poison(Acc)
     end.
 
@@ -256,10 +268,12 @@ scan2(Bin, CodeSize, Masks, BlockOps, Acc) ->
                     Acc1 = flush_block([{terminator, Reads, [Target]} | BlockOps], 0, Masks, Acc),
                     scan2_skip(Rest, CodeSize, Masks, Acc1)
             end;
+        {legacy, _, _} ->
+            %% All registers are live from here on: drop the current
+            %% (unfinished) block, keep blocks already flushed — their windows
+            %% were closed by terminators or by (all-live) masks.
+            Acc;
         unknown ->
-            %% Poisoned: drop the current (unfinished) block, keep blocks
-            %% already flushed — their windows were closed by terminators
-            %% or by (all-live) masks.
             Acc
     end.
 
@@ -273,6 +287,7 @@ scan2_skip(Bin, CodeSize, Masks, Acc) ->
         {branch, _, _, _, Rest} -> scan2_skip(Rest, CodeSize, Masks, Acc);
         {terminator, _, _, Rest} -> scan2_skip(Rest, CodeSize, Masks, Acc);
         {call, _, _, _, _, Rest} -> scan2_skip(Rest, CodeSize, Masks, Acc);
+        {legacy, _, _} -> Acc;
         unknown -> Acc
     end.
 
@@ -336,12 +351,26 @@ mask_of(Items) when is_list(Items) ->
 
 close_block(none, _Gen, _Succs, Acc) ->
     Acc;
-close_block(Label, Gen, Succs, {BAcc, CT}) ->
-    {BAcc#{Label => {Gen band ?ALL_X, Succs}}, CT}.
+close_block(Label, Gen, Succs, {BAcc, CT, Registers}) ->
+    {BAcc#{Label => {Gen band ?ALL_X, Succs}}, CT, Registers}.
 
-%% Unknown opcode encountered: every mask becomes ?ALL_X.
-poison({BAcc, CT}) ->
-    {maps:map(fun(_L, {_G, _S}) -> {?ALL_X, [exit]} end, BAcc), CT}.
+add_call_target(Target, {BAcc, CT, followed}) ->
+    {BAcc, CT#{Target => true}, followed};
+add_call_target(_Target, Acc) ->
+    Acc.
+
+%% Opcode whose use of the registers is not known.
+lose_registers({BAcc, CT, _Registers}) ->
+    {BAcc, CT, lost}.
+
+%% Unknown opcode encountered: nothing is known of what the code goes to.
+poison({BAcc, CT, _Registers}) ->
+    {maps:map(fun(_L, {_G, _S}) -> {?ALL_X, [exit]} end, BAcc), CT, lost}.
+
+live_masks(followed, Blocks) ->
+    fixpoint(Blocks, maps:map(fun(_L, {Gen, _Succs}) -> Gen end, Blocks));
+live_masks(lost, Blocks) ->
+    maps:map(fun(_L, _Block) -> ?ALL_X end, Blocks).
 
 %% in(L) = Gen(L) | union over successors S of (in(S) & ~KillSnapshot(S)).
 %% Monotone and bounded (32 bits per label).
@@ -431,6 +460,8 @@ encode_frame_state(Label, States) ->
 %%   {plain, Reads, Writes, Rest}              straight-line op
 %%   {branch, Reads, Writes, Labels, Rest}     conditional exits, falls through
 %%   {terminator, Reads, Labels, Rest}         no fallthrough ([] = exit)
+%%   {legacy, Labels, Rest}                    conditional exits, falls through,
+%%                                             registers not decoded
 %%   unknown
 %% Reads is a list of x indexes or {lt, Arity} (x0..Arity-1) or 'all';
 %% Writes is a list of x indexes or {ge, Live} (everything from x[Live] up)
@@ -1110,8 +1141,60 @@ op_scan(<<?OP_CALL_EXT_LAST, Rest0/binary>>) ->
 op_scan(<<?OP_CALL_FUN, Rest0/binary>>) ->
     {Arity, Rest1} = decode_value(Rest0),
     {plain, {lt, Arity + 1}, all, Rest1};
+%% Binary construction and matching of OTP 27 and older. None of these has an
+%% effect on the stack frame.
+op_scan(<<?OP_BS_ADD, Rest/binary>>) ->
+    legacy_bs(Rest, 4);
+op_scan(<<?OP_BS_APPEND, Rest/binary>>) ->
+    legacy_bs_alloc(Rest, 5);
+op_scan(<<?OP_BS_INIT_BITS, Rest/binary>>) ->
+    legacy_bs_alloc(Rest, 3);
+op_scan(<<?OP_BS_PRIVATE_APPEND, Rest/binary>>) ->
+    legacy_bs(Rest, 5);
+op_scan(<<Op, Rest/binary>>) when
+    Op =:= ?OP_BS_PUT_BINARY; Op =:= ?OP_BS_PUT_FLOAT; Op =:= ?OP_BS_PUT_INTEGER
+->
+    legacy_bs(Rest, 4);
+op_scan(<<?OP_BS_PUT_STRING, Rest0/binary>>) ->
+    case skip_operands(Rest0, 2) of
+        {ok, Rest1} -> {legacy, [], Rest1};
+        unknown -> unknown
+    end;
+op_scan(<<Op, Rest/binary>>) when
+    Op =:= ?OP_BS_PUT_UTF8;
+    Op =:= ?OP_BS_PUT_UTF16;
+    Op =:= ?OP_BS_PUT_UTF32;
+    Op =:= ?OP_BS_UTF8_SIZE;
+    Op =:= ?OP_BS_UTF16_SIZE;
+    Op =:= ?OP_BS_TEST_UNIT
+->
+    legacy_bs(Rest, 2);
 op_scan(_) ->
     unknown.
+
+%% Fail label, then NumOperands operands.
+legacy_bs(Rest0, NumOperands) ->
+    {FailLabel, Rest1} = decode_value(Rest0),
+    legacy_bs_operands(FailLabel, Rest1, NumOperands).
+
+%% Fail label, an operand, heap need, then NumOperands operands.
+legacy_bs_alloc(Rest0, NumOperands) ->
+    {FailLabel, Rest1} = decode_value(Rest0),
+    case skip_operands(Rest1, 1) of
+        {ok, Rest2} ->
+            case skip_alloc_list(Rest2) of
+                {ok, Rest3} -> legacy_bs_operands(FailLabel, Rest3, NumOperands);
+                unknown -> unknown
+            end;
+        unknown ->
+            unknown
+    end.
+
+legacy_bs_operands(FailLabel, Rest0, NumOperands) ->
+    case skip_operands(Rest0, NumOperands) of
+        {ok, Rest1} -> {legacy, [FailLabel || FailLabel =/= 0], Rest1};
+        unknown -> unknown
+    end.
 
 test_op(Rest0, NumArgs) ->
     {FailLabel, Rest1} = decode_value(Rest0),
