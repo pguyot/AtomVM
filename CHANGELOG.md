@@ -391,6 +391,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed a process that exited before ever being scheduled staying in the scheduler's process list
 - Fixed x86_64 JIT `if_else_block` emitting a `rel8` jump to skip the false block, which silently overflowed (and corrupted control flow) when that block exceeded 127 bytes, e.g. inline small-integer arithmetic with a bignum first operand
 - Fixed a bug where AtomVM could only have 256 loaded modules
+- Fixed JIT code writing to a wrong address, or crashing, when `swap` or `bs_get_tail` had an operand
+  in an x register from x16 on, as can happen in functions with 16 or more variables
 - Fixed the JIT direct-dispatch tail following a stale continuation when a load-trapped
   process was returned unsuspended by the scheduler (a message made it ready during the
   call), re-executing caller code while the process was trapped

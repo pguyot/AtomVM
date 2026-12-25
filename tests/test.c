@@ -594,6 +594,7 @@ struct Test tests[] = {
     TEST_CASE(bs_get_float_dynamic_size),
     TEST_CASE(bs_get_float_gc),
     TEST_CASE(test_is_not_equal),
+    TEST_CASE(test_extended_operand),
     TEST_CASE(test_has_map_fields),
     TEST_CASE(test_bs_create_bin_accum),
     TEST_CASE(test_bs_create_bin_oversize),

@@ -2998,12 +2998,15 @@ emit_pass(<<?OP_BS_GET_TAIL, Rest0/binary>>, MMod, MSt0, State0) ->
     {MSt2, Dest, Rest2} = decode_dest(Rest1, MMod, MSt1),
     {Live, Rest3} = decode_literal(Rest2),
     ?TRACE("OP_BS_GET_TAIL ~p, ~p, ~p\n", [Src, Dest, Live]),
-    {MSt3, MatchStateRegPtr} = verify_is_match_state_and_get_ptr(MMod, MSt2, Src),
+    % The match state is a root of the collection and is read again after it, so
+    % if Src is the pointer to an extended register, keep it: check a copy
+    {MSt2a, MatchStateReg0} = MMod:copy_to_native_register(MSt2, unwrap_typed(Src)),
+    {MSt3, MatchStateRegPtr} = verify_is_match_state_and_get_ptr(MMod, MSt2a, MatchStateReg0),
     {MSt5, BSBinaryReg, BSOffsetReg} = get_array_element_pair(MMod, MSt3, MatchStateRegPtr, 1),
     MSt6 = MMod:free_native_registers(MSt5, [MatchStateRegPtr]),
     {MSt7, BSBinaryReg} = MMod:and_(MSt6, {free, BSBinaryReg}, ?TERM_PRIMARY_CLEAR_MASK),
     {MSt8, ResultTerm, NewMatchState} = do_get_tail(
-        Src, Live, BSOffsetReg, BSBinaryReg, MMod, MSt7
+        unwrap_typed(Src), Live, BSOffsetReg, BSBinaryReg, MMod, MSt7
     ),
     MSt9 = MMod:free_native_registers(MSt8, [BSBinaryReg]),
     {MSt11, MatchStateReg1} = boxed_ptr_to_native_register(MMod, MSt9, NewMatchState),
@@ -3055,10 +3058,12 @@ emit_pass(<<?OP_SWAP, Rest0/binary>>, MMod, MSt0, State) ->
     {MSt1, ArgA, Rest1} = decode_dest(Rest0, MMod, MSt0),
     {MSt2, ArgB, Rest2} = decode_dest(Rest1, MMod, MSt1),
     ?TRACE("OP_SWAP ~p, ~p\n", [ArgA, ArgB]),
-    {MSt3, Reg} = MMod:move_to_native_register(MSt2, ArgA),
+    % ArgA is written after it is read, so if it is the pointer to an extended
+    % register, the value must not be loaded in its place
+    {MSt3, Reg} = MMod:copy_to_native_register(MSt2, ArgA),
     MSt4 = MMod:move_to_vm_register(MSt3, ArgB, ArgA),
     MSt5 = MMod:move_to_vm_register(MSt4, Reg, ArgB),
-    MSt6 = MMod:free_native_registers(MSt5, [Reg]),
+    MSt6 = MMod:free_native_registers(MSt5, [Reg, ArgA, ArgB]),
     ?ASSERT_ALL_NATIVE_FREE(MSt6),
     emit_pass(Rest2, MMod, MSt6, State);
 % 170
