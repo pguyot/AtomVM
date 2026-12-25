@@ -252,13 +252,21 @@ static inline void jit_state_call_module(Context *ctx, JITState *jit_state, Modu
 #endif
 
 // Raw stack trace of an error at the offset given by generated code, which also
-// tells if the function has a stack frame. Module and function are
-// UNDEFINED_ATOM for the ones of this offset.
-static term jit_create_stacktrace(Context *ctx, JITState *jit_state, int offset, term module_atom, term function_atom, int arity)
+// tells if the function has a stack frame. in_callee is true if the error is that
+// of a function that is called there, module_atom:function_atom/arity. Module and
+// function are UNDEFINED_ATOM for the ones of this offset.
+static term jit_create_stacktrace(Context *ctx, JITState *jit_state, int offset, bool in_callee, term module_atom, term function_atom, int arity)
 {
-    bool frameless = (offset & JIT_OFFSET_FRAMELESS) != 0;
+    enum StacktraceFrame frame = StacktraceFrameUnknown;
+#ifdef JIT_NATIVE_CP
+    if ((offset & JIT_OFFSET_FRAMELESS) != 0) {
+        frame = StacktraceFrameNone;
+    } else if (offset != 0) {
+        frame = StacktraceFramePresent;
+    }
+#endif
     return stacktrace_create_raw_native(ctx, jit_state->module, offset & ~JIT_OFFSET_FRAMELESS,
-        frameless, module_atom, function_atom, arity);
+        frame, in_callee, module_atom, function_atom, arity);
 }
 
 _Static_assert(offsetof(Module, module_index) == 0, "module->module_index is 0x0 in jit backends");
@@ -445,7 +453,7 @@ _Static_assert(sizeof(avm_float_t) == 0x8, "sizeof(avm_float_t) is 0x8 for doubl
             module_get_imported_function_module_and_name_atoms(                 \
                 (m), (i), &module_atom, &function_atom);                        \
             ctx->exception_stacktrace = jit_create_stacktrace(ctx, jit_state,   \
-                (offset), module_atom, function_atom, (a));                     \
+                (offset), true, module_atom, function_atom, (a));               \
             return jit_handle_error(ctx, jit_state, 0);                         \
         } else {                                                                \
             return jit_schedule_wait_cp(jit_return(ctx, jit_state), jit_state); \
@@ -550,7 +558,7 @@ static Context *jit_handle_error(Context *ctx, JITState *jit_state, int offset)
     if (offset || term_is_invalid_term(ctx->exception_stacktrace)
         || term_is_list(ctx->exception_stacktrace)) {
         ctx->exception_stacktrace = jit_create_stacktrace(
-            ctx, jit_state, offset, UNDEFINED_ATOM, UNDEFINED_ATOM, 0);
+            ctx, jit_state, offset, false, UNDEFINED_ATOM, UNDEFINED_ATOM, 0);
     }
 
     // Copy exception fields to x registers
@@ -632,7 +640,7 @@ static void set_error(Context *ctx, JITState *jit_state, int offset, term error_
     ctx->exception_reason = error_term;
     if (offset) {
         ctx->exception_stacktrace = jit_create_stacktrace(
-            ctx, jit_state, offset, UNDEFINED_ATOM, UNDEFINED_ATOM, 0);
+            ctx, jit_state, offset, false, UNDEFINED_ATOM, UNDEFINED_ATOM, 0);
     } else {
         ctx->exception_stacktrace = term_invalid_term();
     }
@@ -655,7 +663,7 @@ static Context *jit_raise_error_mfa(
     context_set_exception_class_use_live_flag(ctx, ERROR_ATOM);
     ctx->exception_reason = FUNCTION_CLAUSE_ATOM;
     ctx->exception_stacktrace = jit_create_stacktrace(
-        ctx, jit_state, offset, module_atom, function_atom, arity);
+        ctx, jit_state, offset, false, module_atom, function_atom, arity);
     return jit_handle_error(ctx, jit_state, 0);
 }
 
@@ -670,7 +678,7 @@ static Context *jit_raise_undef_import(
     context_set_exception_class_use_live_flag(ctx, ERROR_ATOM);
     ctx->exception_reason = UNDEF_ATOM;
     ctx->exception_stacktrace = jit_create_stacktrace(
-        ctx, jit_state, offset, module_atom, function_atom, arity);
+        ctx, jit_state, offset, true, module_atom, function_atom, arity);
     return jit_handle_error(ctx, jit_state, 0);
 }
 

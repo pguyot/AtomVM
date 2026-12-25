@@ -26,6 +26,10 @@
     new/3,
     stream/1,
     offset/1,
+    site_offset/1,
+    enter_site/2,
+    set_frame_state/2,
+    frame_popped/1,
     relocations/1,
     flush/1,
     debugger/1,
@@ -62,14 +66,12 @@
     move_to_vm_registers_pair/4,
     move_to_array_elements_pair/5,
     get_array_elements_pair/3,
-    extract_bits/4,
     copy_array_elements/5,
     call_fun_with_cp_direct/3,
     call_primitive_direct/3,
     return_if_not_equal_to_ctx/2,
     jump_to_label/2,
-    jump_to_continuation/2,
-    return_cross_module/2,
+    return_to_caller/1,
     jump_to_offset/2,
     if_block/3,
     if_else_block/4,
@@ -95,7 +97,6 @@
     set_continuation_to_label/2,
     set_continuation_to_offset/1,
     continuation_entry_point/1,
-    get_cp_base/1,
     get_module_catch_labels_base/1,
     get_module_atom_index/2,
     get_module_literal/2,
@@ -275,6 +276,14 @@
     %% continuations re-seed all homes through the dispatcher (see
     %% continuation_via_dispatcher in jit.c).
     post_call_xregs = all :: all | x0,
+    %% Whether the function has a stack frame at this point: set by jit.erl with
+    %% set_frame_state/2 and frame_popped/1. It goes with every offset given to
+    %% a primitive (see site_offset/1).
+    frame = framed :: framed | frameless,
+    %% What lr has (see ?LR_REG): `dead' is nothing useful; `live' is the address
+    %% to continue at, only there; `saved' is the same, and ctx->cp has it too on
+    %% every path to this point. `live' is right wherever `saved' is.
+    lr = dead :: dead | live | saved,
     %% Shared per-module callable stubs (see stub_ref/3): Key => label ref,
     %% and the not-yet-emitted bodies flushed by jit:flush_deferred_stubs/2.
     stubs = #{} :: #{term() => reference()},
@@ -364,8 +373,8 @@
 %% Upper bound, in bytes, on the distance between a set_cp site and its
 %% return point (the whole call sequence: pending stores, inline fast paths,
 %% argument marshalling, the call and its dispatch tail). Used to decide when
-%% the rewritten return-offset mov needs the two-instruction (mov+movk) slot;
-%% rewrite_cp_offset enforces it with a hard size check.
+%% adding the return offset needs a two-instruction slot; rewrite_cp_offset
+%% enforces it with a hard size check.
 -define(SET_CP_MAX_SEQUENCE, 2048).
 -define(Y_REGS, {?CTX_REG, 16#50}).
 -define(HEAP_PTR, {?CTX_REG, 16#18}).
@@ -389,8 +398,8 @@
 %% (_Static_assert pins the offset).
 -define(JITSTATE_CPBASE, {?JITSTATE_REG, 16#28}).
 %% Dispatcher return address, stored by the scheduler loop's native-entry
-%% asm block once per crossing. Call sites reload lr from here after every
-%% primitive call instead of saving/restoring it around each call.
+%% asm block once per crossing. What leaves generated code for good loads lr
+%% from here first (see ?LR_REG).
 -define(JITSTATE_DISPATCHER_RET, {?JITSTATE_REG, 16#30}).
 -define(PRIMITIVE(N), {?NATIVE_INTERFACE_REG, N * ?WORD_SIZE}).
 -define(MODULE_CATCH_LABELS_BASE(ModuleReg), {ModuleReg, 4}).
@@ -429,7 +438,17 @@
 % base is at offset 0, so EXPORTED_FUNCTION_TO_BIF(f) == f and bif0_ptr is here.
 -define(BIF_BIF0_PTR, 16#8).
 
-% aarch64 ABI specific
+%% lr has the address a function continues at when it is done, in the format of
+%% ctx->cp, as long as the function has no stack frame. The opcodes that push a
+%% frame store lr in it, the ones that pop it load lr back, and in between lr is
+%% free: nothing restores it after a call.
+%%
+%% C code does not see lr. In a function with no frame, lr is stored to ctx->cp
+%% before a call and loaded back after it; in a function with a frame, ctx->cp
+%% has no meaning, and the offset the primitives get says which case it is (see
+%% site_offset/1). The scheduler loop loads lr from ctx->cp when it enters
+%% generated code, and so does generated code when it branches to an address that
+%% a primitive returned.
 -define(LR_REG, r30).
 -define(IP0_REG, r16).
 
@@ -562,6 +581,93 @@ stream(#state{stream = Stream}) ->
 -spec offset(state()) -> non_neg_integer().
 offset(#state{stream_module = StreamModule, stream = Stream}) ->
     StreamModule:offset(Stream).
+
+%%-----------------------------------------------------------------------------
+%% @doc Get the current offset in the format the primitives expect: it is
+%% relative to the start of the code, as the offset in a continuation, and its
+%% lowest bit is set if the function has no stack frame (see
+%% JIT_OFFSET_FRAMELESS in jit.h).
+%% @end
+%% @param State current backend state
+%% @return The offset to give to a primitive
+%%-----------------------------------------------------------------------------
+-spec site_offset(state()) -> non_neg_integer().
+site_offset(#state{offset = CodeOffset, frame = Frame} = State) ->
+    set_site_frame(offset(State) - CodeOffset, Frame).
+
+%% @private
+set_site_frame(SiteOffset, framed) -> SiteOffset band (bnot 1);
+set_site_frame(SiteOffset, frameless) -> SiteOffset bor 1.
+
+%%-----------------------------------------------------------------------------
+%% @doc Start the code of a site that is emitted out of line.
+%% @end
+%% @param State current backend state
+%% @param SiteOffset what site_offset/1 returned at the site
+%% @return Updated backend state, and whether the function has a stack frame
+%%-----------------------------------------------------------------------------
+-spec enter_site(state(), non_neg_integer()) -> {state(), framed | frameless}.
+enter_site(State, SiteOffset) when SiteOffset band 1 =:= 1 ->
+    {set_frame_state(State, frameless), frameless};
+enter_site(State, _SiteOffset) ->
+    {set_frame_state(State, framed), framed}.
+
+%%-----------------------------------------------------------------------------
+%% @doc Tell whether the function has a stack frame from this point, which is
+%% to be done at every label and after the opcodes that push or pop a frame.
+%% @end
+%% @param State current backend state
+%% @param Frame whether the function has a stack frame
+%% @return Updated backend state
+%%-----------------------------------------------------------------------------
+-spec set_frame_state(state(), framed | frameless) -> state().
+set_frame_state(State, framed) -> State#state{frame = framed, lr = dead};
+set_frame_state(State, frameless) -> State#state{frame = frameless, lr = live}.
+
+%%-----------------------------------------------------------------------------
+%% @doc Tell that the primitive that was just called popped the stack frame.
+%% @end
+%% @param State current backend state
+%% @return Updated backend state
+%%-----------------------------------------------------------------------------
+-spec frame_popped(state()) -> state().
+frame_popped(#state{stream_module = StreamModule, stream = Stream0} = State) ->
+    State#state{
+        stream = StreamModule:append(Stream0, restore_lr_code(saved)),
+        frame = frameless,
+        lr = saved
+    }.
+
+%% @private
+%% What goes before and after an instruction that changes lr, other than in the
+%% opcodes that make a new continuation. After it, lr is as after_call_lr/1 says.
+save_lr_code(live) -> jit_aarch64_asm:str(?LR_REG, ?CP);
+save_lr_code(_) -> <<>>.
+
+%% @private
+restore_lr_code(dead) -> <<>>;
+restore_lr_code(_) -> jit_aarch64_asm:ldr(?LR_REG, ?CP).
+
+%% @private
+after_call_lr(dead) -> dead;
+after_call_lr(_) -> saved.
+
+%% @private
+%% What is known of lr where several paths meet, or in code that several sites
+%% share.
+forget_saved_lr(#state{lr = saved} = State) -> State#state{lr = live};
+forget_saved_lr(State) -> State.
+
+%% @private
+%% What is known of lr after a block that is not always executed.
+merge_lr(LR, LR) -> LR;
+merge_lr(saved, live) -> live;
+merge_lr(live, saved) -> live.
+
+%% @private
+%% Code that is emitted later for the current site.
+at_site(#state{frame = Frame, lr = LR}, BodyFun) ->
+    fun(State) -> BodyFun(State#state{frame = Frame, lr = LR}) end.
 
 %%-----------------------------------------------------------------------------
 %% @doc Primitive-call relocations recorded in JIT_VARIANT_RELOC mode, as a list
@@ -895,7 +1001,12 @@ call_primitive_last(
         (jit_aarch64_asm:str(?E_REG, ?Y_REGS))/binary,
         (jit_aarch64_asm:str_w(?REDUCTIONS_REG, ?JITSTATE_REDUCTIONCOUNT))/binary
     >>,
-    Stream2 = StreamModule:append(Stream2a, WB),
+    %% The primitive returns to the scheduler loop.
+    LRCode = <<
+        (save_lr_code(State1#state.lr))/binary,
+        (jit_aarch64_asm:ldr(?LR_REG, ?JITSTATE_DISPATCHER_RET))/binary
+    >>,
+    Stream2 = StreamModule:append(Stream2a, <<WB/binary, LRCode/binary>>),
     {Stream3, Relocations1} =
         case Reloc of
             true ->
@@ -920,13 +1031,18 @@ call_primitive_last(
 %% @doc Record a deferred (outlined) raise. The raise site has already branched
 %% to `StubRef' when the error condition holds; the tail-calling raise itself is
 %% emitted at the module tail by `jit:flush_deferred_raises/2'. `SiteOffset' is
-%% the site's native offset, used to reconstruct the exception's line number.
+%% the site's offset (see site_offset/1), used to make the stack trace. Whether
+%% there is a stack frame is what is true now: it may have changed since the
+%% offset was taken, as the opcode that pops the frame may fail after it did.
 %% @end
 %%-----------------------------------------------------------------------------
 -spec add_deferred_raise(state(), reference(), non_neg_integer(), non_neg_integer(), [arg()]) ->
     state().
-add_deferred_raise(#state{deferred_raises = DR} = State, StubRef, SiteOffset, Prim, ExtraArgs) ->
-    State#state{deferred_raises = [{StubRef, SiteOffset, Prim, ExtraArgs} | DR]}.
+add_deferred_raise(
+    #state{deferred_raises = DR, frame = Frame} = State, StubRef, SiteOffset, Prim, ExtraArgs
+) ->
+    Raise = {StubRef, set_site_frame(SiteOffset, Frame), Prim, ExtraArgs},
+    State#state{deferred_raises = [Raise | DR]}.
 
 %%-----------------------------------------------------------------------------
 %% @doc Return the recorded deferred raises (in emission order) and clear them.
@@ -940,8 +1056,8 @@ take_deferred_raises(#state{deferred_raises = DR} = State) ->
 %%-----------------------------------------------------------------------------
 %% @doc Get-or-register the per-module callable stub for Key. The body is
 %% emitted once at the module tail (jit:flush_deferred_stubs/2); every site
-%% reaches it with `bl' (bl_to_label/2) and restores lr from
-%% jit_state->dispatcher_ret afterwards, like any primitive call.
+%% reaches it with `bl' (bl_to_label/2) and saves lr if it needs it, as for any
+%% primitive call.
 %% @end
 %%-----------------------------------------------------------------------------
 -spec stub_ref(state(), term(), fun((state()) -> state())) -> {state(), reference()}.
@@ -970,7 +1086,7 @@ stub_ref(#state{stubs = Stubs, deferred_stubs = DS} = State, Key, BodyFun) ->
 -spec add_deferred_stub(state(), fun((state()) -> state())) -> {state(), reference()}.
 add_deferred_stub(#state{deferred_stubs = DS} = State, BodyFun) ->
     Ref = make_ref(),
-    {State#state{deferred_stubs = [{Ref, BodyFun} | DS]}, Ref}.
+    {State#state{deferred_stubs = [{Ref, at_site(State, BodyFun)} | DS]}, Ref}.
 
 -spec take_deferred_stubs(state()) -> {[{reference(), fun((state()) -> state())}], state()}.
 take_deferred_stubs(#state{deferred_stubs = DS} = State) ->
@@ -992,15 +1108,14 @@ bl_to_label(
 %% ABI: in ip0 = map term, ip1 = key term; out ip0 = value (on hit),
 %% ip1 = status (0 hit, 1 not-found, 2 unsupported). The stub preserves
 %% every allocatable register (it saves its own scratch) and clobbers
-%% flags; the site restores lr from dispatcher_ret after the bl. The
-%% not-found verdict is sound only for immediate keys on flat maps, which
-%% is exactly what the stub handles — everything else reports unsupported
-%% and the caller takes the C path.
+%% flags; the bl changes lr. The not-found verdict is sound only for immediate
+%% keys on flat maps, which is exactly what the stub handles — everything else
+%% reports unsupported and the caller takes the C path.
 %% @end
 %%-----------------------------------------------------------------------------
 -spec map_get_stub_call(state(), value(), aarch64_register() | integer()) ->
     {state(), aarch64_register(), aarch64_register()}.
-map_get_stub_call(#state{} = State0, SrcReg, Key) ->
+map_get_stub_call(#state{lr = LR} = State0, SrcReg, Key) ->
     {State1, Ref} = stub_ref(State0, map_get_flat_imm, fun emit_map_get_stub_body/1),
     #state{stream_module = StreamModule, stream = Stream1} = State1,
     MovSrc = jit_aarch64_asm:mov(?IP0_REG, resolve_test_operand(SrcReg)),
@@ -1009,7 +1124,9 @@ map_get_stub_call(#state{} = State0, SrcReg, Key) ->
             _ when is_atom(Key) -> jit_aarch64_asm:mov(r17, Key);
             _ when is_integer(Key) -> jit_aarch64_asm:mov(r17, Key)
         end,
-    Stream2 = StreamModule:append(Stream1, <<MovSrc/binary, MovKey/binary>>),
+    Stream2 = StreamModule:append(
+        Stream1, <<MovSrc/binary, MovKey/binary, (save_lr_code(LR))/binary>>
+    ),
     State2 = bl_to_label(State1#state{stream = Stream2}, Ref),
     #state{stream_module = StreamModule, stream = Stream3, regs = Regs3} = State2,
     %% Copy the status into an allocated register (the generic condition
@@ -1017,12 +1134,16 @@ map_get_stub_call(#state{} = State0, SrcReg, Key) ->
     %% and must be consumed by the immediately following emission.
     StatusReg = first_avail(jit_regs:available_regs(Regs3)),
     Post = <<
-        (jit_aarch64_asm:ldr(?LR_REG, ?JITSTATE_DISPATCHER_RET))/binary,
+        (restore_lr_code(LR))/binary,
         (jit_aarch64_asm:mov(StatusReg, r17))/binary
     >>,
     Stream4 = StreamModule:append(Stream3, Post),
     Regs4 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs3, StatusReg), reg_bit(StatusReg)),
-    {State2#state{stream = Stream4, regs = Regs4}, ?IP0_REG, StatusReg}.
+    {
+        State2#state{stream = Stream4, regs = Regs4, lr = after_call_lr(LR)},
+        ?IP0_REG,
+        StatusReg
+    }.
 
 %% @private The flat-map lookup body. See map_get_stub_call for the ABI.
 %% Layout facts encoded here (asserted in jit.c / term.h): flat map =
@@ -1154,21 +1275,21 @@ emit_map_get_stub_body(#state{stream_module = StreamModule, stream = Stream0} = 
 %% TermCompareResult (?TERM_EQUALS / ?TERM_LESS_THAN / ?TERM_GREATER_THAN)
 %% or 0 for unresolved, in which case the caller must call PRIM_TERM_COMPARE.
 %% The stub preserves every allocatable register (it saves its own scratch)
-%% and clobbers flags; the site restores lr from dispatcher_ret after the
-%% bl. Every conclusion the stub reaches is valid for both arithmetic and
-%% exact comparison (it only decides on identical words, two small
-%% integers, or type-rank facts that hold under either), so one stub
-%% serves is_lt/is_ge and the equality forms alike.
+%% and clobbers flags; the bl changes lr. Every conclusion the stub reaches is
+%% valid for both arithmetic and exact comparison (it only decides on identical
+%% words, two small integers, or type-rank facts that hold under either), so one
+%% stub serves is_lt/is_ge and the equality forms alike.
 %% @end
 %%-----------------------------------------------------------------------------
 -spec compare_stub_call(state(), value(), value()) ->
     {state(), aarch64_register()}.
-compare_stub_call(#state{} = State0, LeftReg, RightReg) ->
+compare_stub_call(#state{lr = LR} = State0, LeftReg, RightReg) ->
     {State1, Ref} = stub_ref(State0, term_compare_order, fun emit_compare_stub_body/1),
     #state{stream_module = StreamModule, stream = Stream1} = State1,
     Pre = <<
         (jit_aarch64_asm:mov(?IP0_REG, resolve_test_operand(LeftReg)))/binary,
-        (jit_aarch64_asm:mov(r17, resolve_test_operand(RightReg)))/binary
+        (jit_aarch64_asm:mov(r17, resolve_test_operand(RightReg)))/binary,
+        (save_lr_code(LR))/binary
     >>,
     Stream2 = StreamModule:append(Stream1, Pre),
     State2 = bl_to_label(State1#state{stream = Stream2}, Ref),
@@ -1177,12 +1298,12 @@ compare_stub_call(#state{} = State0, LeftReg, RightReg) ->
     %% machinery does not take raw ip registers).
     StatusReg = first_avail(jit_regs:available_regs(Regs3)),
     Post = <<
-        (jit_aarch64_asm:ldr(?LR_REG, ?JITSTATE_DISPATCHER_RET))/binary,
+        (restore_lr_code(LR))/binary,
         (jit_aarch64_asm:mov(StatusReg, r17))/binary
     >>,
     Stream4 = StreamModule:append(Stream3, Post),
     Regs4 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs3, StatusReg), reg_bit(StatusReg)),
-    {State2#state{stream = Stream4, regs = Regs4}, StatusReg}.
+    {State2#state{stream = Stream4, regs = Regs4, lr = after_call_lr(LR)}, StatusReg}.
 
 %% @private The term-order resolution body. See compare_stub_call for the
 %% ABI. Iterative only (no stack): list tails loop back to the top, list
@@ -1333,8 +1454,8 @@ emit_compare_stub_body(#state{stream_module = StreamModule, stream = Stream0} = 
         %% reached by the address-dependency chain ctx -> global ->
         %% atom_table -> index_to_node[idx] -> sort_key (same idiom, and
         %% same soundness argument, as the plain-load chain in
-        %% return_cross_module: each load's address depends on the previous
-        %% load's value, and an atom_index already held in a live term
+        %% emit_return_to_other_module_stub: each load's address depends
+        %% on the previous load's value, and an atom_index already held in a live term
         %% cannot have been published more recently than whatever channel
         %% delivered that term to this scheduler -- no acquire needed, and
         %% no count bound check needed since the index is already known
@@ -1422,23 +1543,32 @@ post_call_reload_code(Reload, CacheSafe, PostCallXRegs) ->
         end,
     <<HPE/binary, XRL/binary>>.
 
+%% @private
+%% Return to the scheduler loop with the Context that Reg has.
+return_to_dispatcher_code(Reg) ->
+    Move =
+        case Reg of
+            % Return value is already in r0
+            r0 -> <<>>;
+            _ -> jit_aarch64_asm:mov(r0, Reg)
+        end,
+    <<
+        Move/binary,
+        (jit_aarch64_asm:ldr(?LR_REG, ?JITSTATE_DISPATCHER_RET))/binary,
+        (jit_aarch64_asm:ret())/binary
+    >>.
+
 -spec return_if_not_equal_to_ctx(state(), {free, aarch64_register()}) -> state().
 return_if_not_equal_to_ctx(
     #state{
         stream_module = StreamModule,
         stream = Stream0,
-        regs = Regs0
+        regs = Regs0,
+        lr = LR
     } = State,
     {free, Reg}
 ) ->
     I1 = jit_aarch64_asm:cmp(Reg, ?CTX_REG),
-    I3 =
-        case Reg of
-            % Return value is already in r0
-            r0 -> <<>>;
-            % Move to r0 (return register)
-            _ -> jit_aarch64_asm:orr(r0, xzr, Reg)
-        end,
     %% No reduction-count flush here: PRIM_PROCESS_SIGNAL_MESSAGES (the only
     %% caller) never reads ?REDUCTIONS_REG and may itself have already
     %% written jit_state->remaining_reductions=0 to force a reschedule
@@ -1446,18 +1576,19 @@ return_if_not_equal_to_ctx(
     %% stale register value here would stomp that write. See
     %% ?REDUCTIONS_REG and call_primitive_last (which flushes BEFORE
     %% calling, not after, for exactly this reason).
-    I4 = jit_aarch64_asm:ret(),
-    I2 = jit_aarch64_asm:bcc(eq, 4 + byte_size(I3) + byte_size(I4)),
+    I3 = return_to_dispatcher_code(Reg),
+    I2 = jit_aarch64_asm:bcc(eq, 4 + byte_size(I3)),
     %% Falling through means the primitive stayed with this context, so it is
     %% still alive and hp/e can be reloaded from it -- which the call itself
-    %% deferred, precisely because the other edge may have freed it.
+    %% deferred, precisely because the other edge may have freed it. So is lr.
     %% The full post-call reload, deferred by the call itself: a
     %% Context-returning primitive is never cache safe, and the x1-x3 homes are
     %% dead here, so reloading all four unconditionally is both correct and
     %% independent of the pre-call state the call site no longer has.
     RL = post_call_reload_code(here, false, all),
     Stream1 = StreamModule:append(
-        Stream0, <<I1/binary, I2/binary, I3/binary, I4/binary, RL/binary>>
+        Stream0,
+        <<I1/binary, I2/binary, I3/binary, RL/binary, (restore_lr_code(LR))/binary>>
     ),
     Bit = reg_bit(Reg),
     State#state{
@@ -1813,106 +1944,89 @@ emit_backedge_recon(#state{stream_module = StreamModule, regs = Regs} = State, B
     State#state{stream = Stream1}.
 
 %%-----------------------------------------------------------------------------
-%% @doc Cross-module return fast path: resolve the caller's module from the cp
-%% in CpReg (ctx->global->modules_by_index[cp >> 24], offsets pinned by
-%% _Static_asserts in jit.c), and when it has native code, update
-%% jit_state->module / cp_base and branch straight to native_code + offset —
-%% the work PRIM_RETURN does in C, minus the call round trip. Falls through
-%% (with CpReg freed) when the target module has no native code (emulated),
-%% for the caller to emit the C fallback.
+%% @doc Continue at the address that lr has, i.e. return from the function. If
+%% it is in this module, which is in general the case, the address is computed
+%% from the offset; the rest of the work is shared by all functions, at the end
+%% of the module.
 %% @end
 %% @param State current backend state
-%% @param CpReg register holding the full cp value, consumed
 %% @return Updated backend state
 %%-----------------------------------------------------------------------------
--spec return_cross_module(state(), {free, aarch64_register()}) -> state().
-return_cross_module(#state{} = StateP, {free, CpReg}) ->
-    #state{
-        stream_module = StreamModule,
-        stream = Stream0,
-        regs = Regs0
-    } = State = pending_clear_all(StateP),
-    [IdxReg, ModReg, TargetReg | _] = mask_to_list(jit_regs:available_regs(Regs0)),
-    I1 = jit_aarch64_asm:lsr(IdxReg, CpReg, 24),
-    I2 = jit_aarch64_asm:ldr(ModReg, {?CTX_REG, 0}),
-    I3 = jit_aarch64_asm:ldr(ModReg, {ModReg, 0}),
-    I4 = jit_aarch64_asm:ldr(ModReg, {ModReg, IdxReg, lsl, 3}),
-    I5 = jit_aarch64_asm:ldr(TargetReg, {ModReg, ?MODULE_NATIVE_CODE}),
-    % No native code (emulated target): fall through to the C fallback.
-    I6 = jit_aarch64_asm:cbz(TargetReg, 8 * 4),
-    % jit_state_set_module: module and cp_base (module_index << 24).
-    I7 = jit_aarch64_asm:str(ModReg, ?JITSTATE_MODULE),
-    I8 = jit_aarch64_asm:lsl(IdxReg, IdxReg, 24),
-    I9 = jit_aarch64_asm:str(IdxReg, ?JITSTATE_CPBASE),
-    % native_code + ((cp & 0xFFFFFF) >> 2)
-    I10 = jit_aarch64_asm:and_(CpReg, CpReg, 16#FFFFFF),
-    I11 = jit_aarch64_asm:lsr(CpReg, CpReg, 2),
-    I12 = jit_aarch64_asm:add(TargetReg, TargetReg, CpReg),
-    I13 = jit_aarch64_asm:br(TargetReg),
-    Code =
-        <<I1/binary, I2/binary, I3/binary, I4/binary, I5/binary, I6/binary, I7/binary, I8/binary,
-            I9/binary, I10/binary, I11/binary, I12/binary, I13/binary>>,
-    Stream1 = StreamModule:append(Stream0, Code),
-    State#state{
-        stream = Stream1,
-        regs = jit_regs:free_reg(Regs0, reg_bit(CpReg))
-    }.
+-spec return_to_caller(state()) -> state().
+return_to_caller(#state{} = StateP) ->
+    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} =
+        State0 = pending_clear_all(StateP),
+    [OffsetReg, Reg | _] = mask_to_list(jit_regs:available_regs(Regs0)),
+    %% What precedes the offset is equal to cp_base if and only if the address is
+    %% in this module.
+    I1 = jit_aarch64_asm:ldr(Reg, ?JITSTATE_CPBASE),
+    I2 = jit_aarch64_asm:eor(OffsetReg, ?LR_REG, Reg),
+    I3 = jit_aarch64_asm:lsr(Reg, OffsetReg, 24),
+    Regs1 = jit_regs:invalidate_reg(jit_regs:invalidate_reg(Regs0, OffsetReg), Reg),
+    {State1, StubRef} = stub_ref(
+        State0#state{
+            stream = StreamModule:append(Stream0, <<I1/binary, I2/binary, I3/binary>>),
+            regs = Regs1
+        },
+        return_to_other_module,
+        fun emit_return_to_other_module_stub/1
+    ),
+    #state{stream = Stream2} = State2 = jump_to_label_cond(State1, {Reg, '!=', 0}, StubRef),
+    I4 = code_start_code(State2, Reg),
+    I5 = jit_aarch64_asm:lsr(OffsetReg, OffsetReg, 2),
+    I6 = jit_aarch64_asm:add(Reg, Reg, OffsetReg),
+    I7 = jit_aarch64_asm:br(Reg),
+    Stream3 = StreamModule:append(Stream2, <<I4/binary, I5/binary, I6/binary, I7/binary>>),
+    State2#state{stream = Stream3, regs = jit_regs:unreachable(State2#state.regs)}.
 
-%%-----------------------------------------------------------------------------
-%% @doc Jump to a continuation address stored in a register.
-%% This is used for optimized intra-module returns.
-%% @end
-%% @param State current backend state
-%% @param OffsetReg register containing the continuation offset
-%% @return Updated backend state
-%%-----------------------------------------------------------------------------
-jump_to_continuation(
-    #state{} = StateP,
-    {free, OffsetReg}
+%% @private
+%% Return to another module: find it from the continuation
+%% (ctx->global->modules_by_index[index], offsets pinned by _Static_asserts in
+%% jit.c), and when it has native code, make it the current one and branch to
+%% it. That is what the primitive does, which is left with the modules that are
+%% emulated.
+emit_return_to_other_module_stub(State) ->
+    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} =
+        State0 = set_frame_state(State, frameless),
+    [Reg, ModReg, TargetReg | _] = mask_to_list(jit_regs:available_regs(Regs0)),
+    Switch = <<
+        (jit_aarch64_asm:str(ModReg, ?JITSTATE_MODULE))/binary,
+        (jit_aarch64_asm:and_(Reg, ?LR_REG, bnot 16#FFFFFF))/binary,
+        (jit_aarch64_asm:str(Reg, ?JITSTATE_CPBASE))/binary,
+        (jit_aarch64_asm:ubfx(Reg, ?LR_REG, 2, 22))/binary,
+        (jit_aarch64_asm:add(TargetReg, TargetReg, Reg))/binary,
+        (jit_aarch64_asm:br(TargetReg))/binary
+    >>,
+    Code = <<
+        % the module index is between the offset and the bit that says that this
+        % is not a native address (see CP_ENCODED in module.h)
+        (jit_aarch64_asm:ubfx(Reg, ?LR_REG, 24, 39))/binary,
+        (jit_aarch64_asm:ldr(ModReg, {?CTX_REG, 0}))/binary,
+        (jit_aarch64_asm:ldr(ModReg, {ModReg, 0}))/binary,
+        (jit_aarch64_asm:ldr(ModReg, {ModReg, Reg, lsl, 3}))/binary,
+        (jit_aarch64_asm:ldr(TargetReg, {ModReg, ?MODULE_NATIVE_CODE}))/binary,
+        (jit_aarch64_asm:cbz(TargetReg, 4 + byte_size(Switch)))/binary,
+        Switch/binary
+    >>,
+    State1 = State0#state{stream = StreamModule:append(Stream0, Code)},
+    call_primitive_direct(State1, ?PRIM_RETURN_DIRECT, [ctx, jit_state]).
+
+%% @private
+%% Load the address of the start of the code of the module, which offsets are
+%% relative to.
+code_start_code(
+    #state{stream_module = StreamModule, stream = Stream, offset = CodeOffset}, Reg
 ) ->
-    #state{
-        stream_module = StreamModule,
-        stream = Stream0,
-        offset = BaseOffset,
-        regs = Regs0
-    } = State = pending_clear_all(StateP),
-    Available = jit_regs:available_regs(Regs0),
-    TempReg = first_avail(Available),
-    % Calculate absolute address: native_code_base + target_offset
-    % where native_code_base = current_pc + (BaseOffset - CurrentStreamOffset)
-    CurrentStreamOffset = StreamModule:offset(Stream0),
-    NetOffset = BaseOffset - CurrentStreamOffset,
-
-    % Get native code base address into temporary register
-    I1 =
-        if
-            NetOffset >= -1048576 andalso NetOffset =< 1048572 ->
-                jit_aarch64_asm:adr(TempReg, NetOffset);
-            NetOffset < 0 ->
-                % Beyond ADR's ±1MB range: take the current PC, then apply
-                % the displacement (sub/add immediates cover up to 16MB)
-                Adr = jit_aarch64_asm:adr(TempReg, 0),
-                Sub = jit_aarch64_asm:sub(TempReg, TempReg, -NetOffset),
-                <<Adr/binary, Sub/binary>>;
-            true ->
-                Adr = jit_aarch64_asm:adr(TempReg, 0),
-                Add = jit_aarch64_asm:add(TempReg, TempReg, NetOffset),
-                <<Adr/binary, Add/binary>>
-        end,
-    % Add target offset to get final absolute address
-    I2 = jit_aarch64_asm:add(TempReg, TempReg, OffsetReg),
-    % Indirect branch to the calculated absolute address
-    I3 = jit_aarch64_asm:br(TempReg),
-
-    Code = <<I1/binary, I2/binary, I3/binary>>,
-    Stream1 = StreamModule:append(Stream0, Code),
-    % Free all registers since this is a tail jump
-    State#state{
-        stream = Stream1,
-        regs = jit_regs:set_masks(
-            jit_regs:unreachable(Regs0), avail_mask(State), 0
-        )
-    }.
+    case CodeOffset - StreamModule:offset(Stream) of
+        Rel when Rel >= -1048576 ->
+            jit_aarch64_asm:adr(Reg, Rel);
+        Rel ->
+            % Beyond the range of adr: subtract the rest from the current address
+            <<
+                (jit_aarch64_asm:adr(Reg, 0))/binary,
+                (jit_aarch64_asm:sub(Reg, Reg, -Rel))/binary
+            >>
+    end.
 
 %% @private
 -spec rewrite_branch_instruction(
@@ -1974,7 +2088,9 @@ if_block(
     MergedRegs = jit_regs:merge(
         State1#state.regs, State2#state.regs, avail_mask(State2)
     ),
-    State2#state{stream = Stream3, regs = MergedRegs};
+    State2#state{
+        stream = Stream3, regs = MergedRegs, lr = merge_lr(State1#state.lr, State2#state.lr)
+    };
 if_block(
     #state{stream_module = StreamModule, stream = Stream0} = State0,
     Cond,
@@ -1992,7 +2108,9 @@ if_block(
     MergedRegs = jit_regs:merge(
         State1#state.regs, State2#state.regs, avail_mask(State2)
     ),
-    State2#state{stream = Stream3, regs = MergedRegs}.
+    State2#state{
+        stream = Stream3, regs = MergedRegs, lr = merge_lr(State1#state.lr, State2#state.lr)
+    }.
 
 %%-----------------------------------------------------------------------------
 %% @doc Emit an if else block, i.e. emit a test of a condition and
@@ -2053,18 +2171,20 @@ if_else_block_empty_true(
     State2a = State2#state{branch_counter = BId + 1},
     case maps:get(BId, Hints, 4) of
         4 ->
-            StateElse = State2a#state{regs = State1#state.regs},
+            StateElse = State2a#state{regs = State1#state.regs, lr = State1#state.lr},
             State3 = pending_exit_cond(BlockFalseFn(pending_enter_cond(StateElse))),
             #state{stream = Stream5} = State3,
             Code = fused_branch_bytes(CC, StreamModule:offset(Stream5) - BranchAt),
             MergedRegs = jit_regs:merge(
                 State2#state.regs, State3#state.regs, avail_mask(State3)
             ),
+            MergedLR = merge_lr(State2#state.lr, State3#state.lr),
             case byte_size(Code) of
                 4 ->
                     State3#state{
                         stream = StreamModule:replace(Stream5, BranchAt, Code),
-                        regs = MergedRegs
+                        regs = MergedRegs,
+                        lr = MergedLR
                     };
                 _ ->
                     %% Too far for one branch. This pass is discarded and
@@ -2074,6 +2194,7 @@ if_else_block_empty_true(
                     State3#state{
                         stream = StreamModule:replace(Stream5, BranchAt, Safe),
                         regs = MergedRegs,
+                        lr = MergedLR,
                         overflows = (State3#state.overflows)#{BId => 8}
                     }
             end;
@@ -2105,7 +2226,8 @@ if_else_block_general(
     %% Build the else block
     StateElse = State2#state{
         stream = Stream4,
-        regs = State1#state.regs
+        regs = State1#state.regs,
+        lr = State1#state.lr
     },
     State3 = pending_exit_cond(BlockFalseFn(pending_enter_cond(StateElse))),
     Stream5 = State3#state.stream,
@@ -2117,7 +2239,9 @@ if_else_block_general(
     MergedRegs = jit_regs:merge(
         State2#state.regs, State3#state.regs, avail_mask(State3)
     ),
-    State3#state{stream = Stream6, regs = MergedRegs}.
+    State3#state{
+        stream = Stream6, regs = MergedRegs, lr = merge_lr(State2#state.lr, State3#state.lr)
+    }.
 
 %% @private
 -spec if_block_cond(state(), condition()) ->
@@ -2809,9 +2933,7 @@ call_func_ptr0(
     UsedRegs1 = UsedRegs0 band (bnot FreeMask),
     %% ctx (r21), jit_state (r19) and the native-interface table (r20) are
     %% callee-saved: the callee preserves them, so only live scratch regs
-    %% need saving around the call. lr is NOT saved: it is reloaded from
-    %% jit_state->dispatcher_ret after the call (stored once per crossing
-    %% by the scheduler loop's native-entry asm block).
+    %% need saving around the call.
     Reloc = (State0#state.variant band ?JIT_VARIANT_RELOC) =/= 0,
     %% x25-x28 are callee-saved: live values survive the call with no
     %% push/pop pair.
@@ -2879,20 +3001,25 @@ call_func_ptr0(
         end,
 
     % Call the function pointer: a direct BL (loader-relocated) in reloc mode,
-    % otherwise BLR through the loaded pointer. The call clobbers lr;
-    % restore the dispatcher return address right after, so any later `ret`
-    % (exit sequences, direct-dispatch tails) lands back in the scheduler
-    % loop.
-    LrReload = jit_aarch64_asm:ldr(?LR_REG, ?JITSTATE_DISPATCHER_RET),
+    % otherwise BLR through the loaded pointer. The call clobbers lr, which is
+    % loaded back from ctx, hence later if ctx may have been freed.
+    LR = State0#state.lr,
+    LrSave = save_lr_code(LR),
+    LrReload =
+        case Reload of
+            deferred -> <<>>;
+            _ -> restore_lr_code(LR)
+        end,
     {Stream4, Relocations1} =
         case FuncPtrReg of
             {reloc, PrimIdx} ->
                 %% Single direct call. The loader binds it to the primitive when
                 %% in branch range, otherwise to a per-primitive in-module veneer.
-                BlOffset = StreamModule:offset(Stream3b),
+                BlOffset = StreamModule:offset(Stream3b) + byte_size(LrSave),
                 {
                     StreamModule:append(
-                        Stream3b, <<(jit_aarch64_asm:bl(0))/binary, LrReload/binary>>
+                        Stream3b,
+                        <<LrSave/binary, (jit_aarch64_asm:bl(0))/binary, LrReload/binary>>
                     ),
                     [{BlOffset, PrimIdx} | State1#state.relocations]
                 };
@@ -2900,7 +3027,11 @@ call_func_ptr0(
                 {
                     StreamModule:append(
                         Stream3b,
-                        <<(jit_aarch64_asm:blr(FuncPtrReg))/binary, LrReload/binary>>
+                        <<
+                            LrSave/binary,
+                            (jit_aarch64_asm:blr(FuncPtrReg))/binary,
+                            LrReload/binary
+                        >>
                     ),
                     State1#state.relocations
                 }
@@ -2948,7 +3079,8 @@ call_func_ptr0(
             stream = Stream6,
             relocations = Relocations1,
             regs = jit_regs:set_masks(Regs1, AvailableRegs3, UsedRegs2),
-            post_call_xregs = all
+            post_call_xregs = all,
+            lr = after_call_lr(LR)
         },
         ResultReg
     }.
@@ -2989,7 +3121,7 @@ set_args(
     AvailableScratchMask =
         ?SCRATCH_REGS_MASK band (bnot (ParamMask bor ArgsMask bor UsedRegs)),
     AvailableScratchGP = mask_to_list(AvailableScratchMask),
-    Offset = StreamModule:offset(Stream0),
+    Offset = site_offset(State0),
     Args1 = [
         case Arg of
             offset -> Offset;
@@ -3715,7 +3847,7 @@ track_line(#state{stream_module = StreamModule, stream = Stream0, regs = Regs0} 
 %% @param Value value to move (can be an immediate, vm register, pointer, or native register)
 %% @return Tuple of {Updated backend state, Native register containing the value}
 %%-----------------------------------------------------------------------------
--spec move_to_native_register(state(), value() | cp) -> {state(), aarch64_register()}.
+-spec move_to_native_register(state(), value()) -> {state(), aarch64_register()}.
 move_to_native_register(State, Reg) when ?IS_GPR(Reg) ->
     {State, Reg};
 move_to_native_register(#state{regs = Regs} = State, Value) ->
@@ -3745,28 +3877,6 @@ move_to_native_register(#state{regs = Regs} = State, Value) ->
             move_to_native_register_emit(State, Value, Contents)
     end.
 
-move_to_native_register_emit(
-    #state{
-        stream_module = StreamModule,
-        stream = Stream0,
-        regs = Regs0
-    } = State,
-    cp,
-    Contents
-) ->
-    Available = jit_regs:available_regs(Regs0),
-    Reg = first_avail(Available),
-    Bit = reg_bit(Reg),
-    I1 = jit_aarch64_asm:ldr(Reg, ?CP),
-    Stream1 = StreamModule:append(Stream0, I1),
-    Regs1 = jit_regs:set_contents(Regs0, Reg, Contents),
-    {
-        State#state{
-            stream = Stream1,
-            regs = jit_regs:alloc_reg(Regs1, Bit)
-        },
-        Reg
-    };
 move_to_native_register_emit(
     #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State,
     {ptr, Reg},
@@ -3988,26 +4098,17 @@ copy_to_native_register(State, Reg) ->
     move_to_native_register(State, Reg).
 
 %%-----------------------------------------------------------------------------
-%% @doc Move a VM register value to the continuation pointer (CP).
+%% @doc Load the address to continue at from the stack frame, which is about to
+%% be popped, to lr.
 %% @end
 %% @param State current backend state
-%% @param VMReg VM register to move to CP
+%% @param VMReg where it is in the frame
 %% @return Updated backend state
 %%-----------------------------------------------------------------------------
 -spec move_to_cp(state(), vm_register()) -> state().
-move_to_cp(
-    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State,
-    {y_reg, Y}
-) ->
-    %% The y-regs base is pinned in ?E_REG: single temp, no base caching.
-    Avail = jit_regs:available_regs(Regs0),
-    ValReg = first_avail(Avail),
-    I1 = jit_aarch64_asm:ldr(ValReg, {?E_REG, Y * ?WORD_SIZE}),
-    I2 = jit_aarch64_asm:str(ValReg, ?CP),
-    Code = <<I1/binary, I2/binary>>,
-    Stream1 = StreamModule:append(Stream0, Code),
-    Regs1 = jit_regs:set_contents(Regs0, ValReg, {y_reg, Y}),
-    State#state{stream = Stream1, regs = Regs1}.
+move_to_cp(#state{stream_module = StreamModule, stream = Stream0} = State, {y_reg, Y}) ->
+    Code = jit_aarch64_asm:ldr(?LR_REG, {?E_REG, Y * ?WORD_SIZE}),
+    set_frame_state(State#state{stream = StreamModule:append(Stream0, Code)}, frameless).
 
 %%-----------------------------------------------------------------------------
 %% @doc Increment the stack pointer (SP) by a given offset.
@@ -4205,26 +4306,6 @@ move_imported_gcbif_to_native_register(
         PtrReg
     }.
 
-%%-----------------------------------------------------------------------------
-%% @doc Load jit_state->cp_base (module_index << 24) into a fresh register:
-%% one load instead of the module->index chain the other backends walk in
-%% get_module_index/1. Used by the intra-module return check.
-%% @end
-%% @param State current backend state
-%% @return Tuple of {Updated backend state, Native register holding cp_base}
-%%-----------------------------------------------------------------------------
--spec get_cp_base(state()) -> {state(), aarch64_register()}.
-get_cp_base(
-    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State
-) ->
-    Avail = jit_regs:available_regs(Regs0),
-    Reg = first_avail(Avail),
-    Bit = reg_bit(Reg),
-    I1 = jit_aarch64_asm:ldr(Reg, ?JITSTATE_CPBASE),
-    Stream1 = StreamModule:append(Stream0, I1),
-    Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
-    {State#state{stream = Stream1, regs = jit_regs:alloc_reg(Regs1, Bit)}, Reg}.
-
 %% @doc Load the catch id of the current module's label 0 into a native register.
 -spec get_module_catch_labels_base(state()) -> {state(), aarch64_register()}.
 get_module_catch_labels_base(
@@ -4330,29 +4411,30 @@ get_module_literal(
     ColdArm = fun(BSt) ->
         emit_module_literal_cold_arm(BSt, Index, Reg, StubRef, JoinOffset)
     end,
-    {State2#state{deferred_stubs = [{ColdRef, ColdArm} | DS]}, Reg}.
+    {State2#state{deferred_stubs = [{ColdRef, at_site(State2, ColdArm)} | DS]}, Reg}.
 
 %% @private The cold arm of a site: Reg = index in, literal out. Like any call,
-%% the one to the stub changes lr.
+%% the one to the stub changes lr, but the site does not know about it.
 emit_module_literal_cold_arm(
-    #state{stream_module = StreamModule, stream = Stream0} = State0,
+    #state{stream_module = StreamModule, stream = Stream0, lr = LR} = State0,
     Index,
     Reg,
     StubRef,
     JoinOffset
 ) ->
-    Stream1 = StreamModule:append(Stream0, jit_aarch64_asm:mov(Reg, Index)),
-    #state{stream = Stream2} = State1 = bl_to_label(State0#state{stream = Stream1}, StubRef),
-    Stream3 = StreamModule:append(
-        Stream2, jit_aarch64_asm:ldr(?LR_REG, ?JITSTATE_DISPATCHER_RET)
+    Stream1 = StreamModule:append(
+        Stream0, <<(jit_aarch64_asm:mov(Reg, Index))/binary, (save_lr_code(LR))/binary>>
     ),
+    #state{stream = Stream2} = State1 = bl_to_label(State0#state{stream = Stream1}, StubRef),
+    Stream3 = StreamModule:append(Stream2, restore_lr_code(LR)),
     Rel = JoinOffset - StreamModule:offset(Stream3),
     State1#state{stream = StreamModule:append(Stream3, jit_aarch64_asm:b(Rel))}.
 
 %% @private What the cold arms of a module that load to Reg share: a call to the
 %% primitive that preserves every other register. All of them count as used, so
 %% that call_primitive/3 saves them, except the one saved here with lr, which it
-%% can use to set the arguments.
+%% can use to set the arguments. lr is the address in the cold arm here, not the
+%% continuation of the function.
 emit_module_literal_stub_body(
     #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State0, Reg
 ) ->
@@ -4366,7 +4448,7 @@ emit_module_literal_stub_body(
     ),
     Regs1 = jit_regs:set_masks(Regs0, 0, avail_mask(State0) band (bnot reg_bit(Scratch))),
     {#state{stream = Stream2} = State1, Reg} = call_primitive(
-        State0#state{stream = Stream1, regs = Regs1},
+        State0#state{stream = Stream1, regs = Regs1, lr = dead},
         ?PRIM_MODULE_LOAD_LITERAL,
         [ctx, jit_state, {free, Reg}]
     ),
@@ -4502,33 +4584,6 @@ get_array_elements_pair_slow(State0, Reg, Index) ->
     {State1, R1} = get_array_element(State0, Reg, Index),
     {State2, R2} = get_array_element(State1, Reg, Index + 1),
     {State2, R1, R2}.
-
-%%-----------------------------------------------------------------------------
-%% @doc `(Value bsr Lsb) band ((1 bsl Width) - 1)' in one `ubfx'.
-%%
-%% Saves the mask-then-shift pair the frontend would otherwise emit.
-%% @end
-%%-----------------------------------------------------------------------------
--spec extract_bits(state(), value(), 0..63, 1..64) -> {state(), aarch64_register()}.
-extract_bits(State0, {free, Reg}, Lsb, Width) when ?IS_GPR(Reg) ->
-    %% Same convention as and_/3: an already-owned register is rewritten in
-    %% place and handed back still allocated.
-    extract_bits_emit(State0, Reg, Lsb, Width);
-extract_bits(State0, Value, Lsb, Width) when
-    is_integer(Lsb), is_integer(Width), Lsb >= 0, Width >= 1, Lsb + Width =< 64
-->
-    {State1, Src} = move_to_native_register(State0, Value),
-    extract_bits_emit(State1, Src, Lsb, Width).
-
-extract_bits_emit(State1, Src, Lsb, Width) ->
-    #state{stream_module = SM, stream = Stream1, regs = Regs1} = State1,
-    I = jit_aarch64_asm:ubfx(Src, Src, Lsb, Width),
-    {
-        State1#state{
-            stream = SM:append(Stream1, I), regs = jit_regs:invalidate_reg(Regs1, Src)
-        },
-        Src
-    }.
 
 %%-----------------------------------------------------------------------------
 %% @doc Store two values into consecutive array slots with a single `stp'.
@@ -5447,28 +5502,14 @@ read_heap_fragments(
     }.
 
 %% Push a stack frame, the fast path of the allocate opcode once the room
-%% check passed: e -= (StackNeed + 1) words; e[StackNeed] = ctx->cp. The
-%% 64-bit cp occupies a single stack slot.
+%% check passed: e -= (StackNeed + 1) words; e[StackNeed] = lr. The 64-bit
+%% continuation occupies a single stack slot.
 -spec allocate_frame_fast(state(), non_neg_integer()) -> state().
-allocate_frame_fast(
-    #state{
-        stream_module = StreamModule,
-        stream = Stream0,
-        regs = Regs0
-    } = State,
-    StackNeed
-) ->
-    Available = jit_regs:available_regs(Regs0),
-    Tmp = first_avail(Available),
-    %% e is pinned: bump it directly, then store cp into the new frame.
-    I2 = jit_aarch64_asm:sub(?E_REG, ?E_REG, (StackNeed + 1) * ?WORD_SIZE),
-    I4 = jit_aarch64_asm:ldr(Tmp, ?CP),
-    I5 = jit_aarch64_asm:str(Tmp, {?E_REG, StackNeed * ?WORD_SIZE}),
-    Stream1 = StreamModule:append(
-        Stream0, <<I2/binary, I4/binary, I5/binary>>
-    ),
-    Regs1 = jit_regs:invalidate_reg(Regs0, Tmp),
-    State#state{stream = Stream1, regs = Regs1}.
+allocate_frame_fast(#state{stream_module = StreamModule, stream = Stream0} = State, StackNeed) ->
+    I1 = jit_aarch64_asm:sub(?E_REG, ?E_REG, (StackNeed + 1) * ?WORD_SIZE),
+    I2 = jit_aarch64_asm:str(?LR_REG, {?E_REG, StackNeed * ?WORD_SIZE}),
+    Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary>>),
+    set_frame_state(State#state{stream = Stream1}, framed).
 
 %%-----------------------------------------------------------------------------
 %% @doc Decrement the reduction count and schedule the next process if it
@@ -5517,6 +5558,7 @@ decrement_reductions_and_maybe_schedule_next(
         Stream3, BNEOffset, <<NewI4/binary, NewI5/binary>>
     ),
     %% schedule_next clobbers caller-saved regs; invalidate cache at continuation.
+    %% lr is as it was: the scheduler loop loads it when it resumes the process.
     State2#state{stream = Stream4, regs = jit_regs:invalidate_all(State1#state.regs)}.
 
 %%-----------------------------------------------------------------------------
@@ -5545,9 +5587,11 @@ call_or_schedule_next(State0, Label) ->
 %%-----------------------------------------------------------------------------
 -spec call_only_or_schedule_next(state(), non_neg_integer()) -> state().
 call_only_or_schedule_next(
-    #state{} = StateP,
+    #state{} = StateLR,
     Label
 ) ->
+    %% Other sites may share this block: ctx->cp is not known to have lr.
+    StateP = forget_saved_lr(StateLR),
     %% Control transfers into the callee, which reads exactly the x
     %% registers in its entry label's live-in mask (its arguments): other
     %% pending stores survive the call — the callee neither reads nor
@@ -5695,37 +5739,63 @@ call_fun_with_cp_direct(
     State4b = State4#state{stream = StreamModule0:append(Stream4, IPreFlush)},
     {State5, ResultReg} = call_primitive(State4b, Primitive, Args),
     #state{stream_module = StreamModule, stream = Stream5} = State5,
-    %% An untagged result is another Context and this one may already be
-    %% freed, so hp/e are reloaded only past that early-out.
-    %% The full post-call reload, deferred by the call itself: a
-    %% Context-returning primitive is never cache safe, and the x1-x3 homes are
-    %% dead here, so reloading all four unconditionally is both correct and
-    %% independent of the pre-call state the call site no longer has.
-    RL = post_call_reload_code(here, false, all),
-    %% Bit 0 clear falls through to the mov/ret; the taken branch lands on the
-    %% reload, which is why the displacement does not count RL.
-    I1 = jit_aarch64_asm:tbnz(ResultReg, 0, 12),
-    I2 = jit_aarch64_asm:mov(r0, ResultReg),
-    I3 = jit_aarch64_asm:ret(),
-    I4 = jit_aarch64_asm:tbnz(ResultReg, 1, 12),
-    I5 = jit_aarch64_asm:and_(ResultReg, ResultReg, bnot 3),
-    I6 = jit_aarch64_asm:br(ResultReg),
-    Stream6 = StreamModule:append(
-        Stream5, <<I1/binary, I2/binary, I3/binary, RL/binary, I4/binary, I5/binary, I6/binary>>
-    ),
+    Stream6 = StreamModule:append(Stream5, dispatch_result_code(ResultReg, true)),
     State6 = free_native_register(State5#state{stream = Stream6}, ResultReg),
     rewrite_cp_offset(State6, RewriteOffset, RewriteSize).
 
 %% @private
-%% The 40-instruction inline local-fun resolve; every branch to the slow path
-%% targets the first instruction after this block. Instruction indices in the
-%% comments drive the branch displacements — keep them in sync.
+%% What follows a call to a primitive that returns a tagged address, or another
+%% Context, which is untagged: this one may already be freed then, so hp/e are
+%% reloaded only past that early-out. This is the full post-call reload, deferred
+%% by the call itself: a Context-returning primitive is never cache safe, and the
+%% x1-x3 homes are dead here, so reloading all four unconditionally is both
+%% correct and independent of the pre-call state the call site no longer has.
+%%
+%% If CanReturn is true, the primitive may also have done everything there was to
+%% do, and execution continues after this code: bit 1 says so. The code at the
+%% address, when there is one, gets lr as it would from the scheduler loop.
+dispatch_result_code(ResultReg, CanReturn) ->
+    Exit = return_to_dispatcher_code(ResultReg),
+    Branch = <<
+        (jit_aarch64_asm:and_(ResultReg, ResultReg, bnot 3))/binary,
+        (restore_lr_code(saved))/binary,
+        (jit_aarch64_asm:br(ResultReg))/binary
+    >>,
+    Continue =
+        case CanReturn of
+            true -> jit_aarch64_asm:tbnz(ResultReg, 1, 4 + byte_size(Branch));
+            false -> <<>>
+        end,
+    <<
+        (jit_aarch64_asm:tbnz(ResultReg, 0, 4 + byte_size(Exit)))/binary,
+        Exit/binary,
+        (post_call_reload_code(here, false, all))/binary,
+        Continue/binary,
+        Branch/binary
+    >>.
+
+%% @private
+%% The code that makes a module the current one, given its address in ModReg:
+%% jit_state_set_module in jit.c, with CP_ENCODED of module.h.
+set_module_code(ModReg, Temp) ->
+    <<
+        (jit_aarch64_asm:str(ModReg, ?JITSTATE_MODULE))/binary,
+        (jit_aarch64_asm:ldr_w(Temp, {ModReg, 0}))/binary,
+        (jit_aarch64_asm:lsl(Temp, Temp, 24))/binary,
+        (jit_aarch64_asm:orr(Temp, Temp, 1 bsl 63))/binary,
+        (jit_aarch64_asm:str(Temp, ?JITSTATE_CPBASE))/binary
+    >>.
+
+%% @private
+%% The inline local-fun resolve; every branch to the slow path targets the first
+%% instruction after this block. Instruction indices in the comments drive the
+%% branch displacements — keep them in sync.
 emit_call_fun_fast_path(State0, FunReg, ArgsCount, T0, T1, T2, T3, T4, T5, T6) ->
     #state{stream_module = StreamModule, stream = Stream0} = State0,
     NWords =
         case ArgsCount < ?X_HOME_COUNT of
-            true -> 42;
-            false -> 40
+            true -> 43;
+            false -> 41
         end,
     Slow = fun(Idx) -> (NWords - Idx) * 4 end,
     Code = <<
@@ -5787,12 +5857,9 @@ emit_call_fun_fast_path(State0, FunReg, ArgsCount, T0, T1, T2, T3, T4, T5, T6) -
             false ->
                 <<>>
         end)/binary,
-        % 34-37: jit_state_set_module: module + cp_base (module_index << 24)
-        (jit_aarch64_asm:str(T3, ?JITSTATE_MODULE))/binary,
-        (jit_aarch64_asm:ldr_w(T2, {T3, 0}))/binary,
-        (jit_aarch64_asm:lsl(T2, T2, 24))/binary,
-        (jit_aarch64_asm:str(T2, ?JITSTATE_CPBASE))/binary,
-        % 38-39: branch to the callee's jump-table entry (4 bytes per label)
+        % 34-38: make it the current module
+        (set_module_code(T3, T2))/binary,
+        % 39-40: branch to the callee's jump-table entry (4 bytes per label)
         (jit_aarch64_asm:add(T4, T4, T5, {lsl, 2}))/binary,
         (jit_aarch64_asm:br(T4))/binary
     >>,
@@ -5845,24 +5912,7 @@ call_ext_with_cp_direct(State0, Primitive, Index, [ctx, jit_state, offset | Args
         [ctx, jit_state, {free, ResumeReg} | Args]
     ),
     #state{stream_module = StreamModule, stream = Stream5} = State5,
-    %% An untagged result is another Context and this one may already be
-    %% freed, so hp/e are reloaded only past that early-out.
-    %% The full post-call reload, deferred by the call itself: a
-    %% Context-returning primitive is never cache safe, and the x1-x3 homes are
-    %% dead here, so reloading all four unconditionally is both correct and
-    %% independent of the pre-call state the call site no longer has.
-    RL = post_call_reload_code(here, false, all),
-    %% Bit 0 clear falls through to the mov/ret; the taken branch lands on the
-    %% reload, which is why the displacement does not count RL.
-    I1 = jit_aarch64_asm:tbnz(ResultReg, 0, 12),
-    I2 = jit_aarch64_asm:mov(r0, ResultReg),
-    I3 = jit_aarch64_asm:ret(),
-    I4 = jit_aarch64_asm:tbnz(ResultReg, 1, 12),
-    I5 = jit_aarch64_asm:and_(ResultReg, ResultReg, bnot 3),
-    I6 = jit_aarch64_asm:br(ResultReg),
-    Stream6 = StreamModule:append(
-        Stream5, <<I1/binary, I2/binary, I3/binary, RL/binary, I4/binary, I5/binary, I6/binary>>
-    ),
+    Stream6 = StreamModule:append(Stream5, dispatch_result_code(ResultReg, true)),
     State6 = free_native_register(State5#state{stream = Stream6}, ResultReg),
     State7 = rewrite_resume_offset(State6, ResumeReg, ResumeOffset, ResumeSize),
     case CpRewrite of
@@ -5914,7 +5964,7 @@ rewrite_resume_offset(
 %% Returns the location to rewrite with rewrite_cp_offset/3.
 emit_call_ext_fast_path(State0, Index, T0, T1, T2, T3) ->
     #state{stream_module = StreamModule, stream = Stream0} = State0,
-    {CpCode, CpRewriteDelta, CpRewriteSize} = set_cp_code(State0, T0),
+    {CpCode, CpRewriteDelta, CpRewriteSize} = set_cp_code(State0),
     Check = <<
         % 0-2: func = jit_state->module->imported_funcs[Index]
         (jit_aarch64_asm:ldr(T0, ?JITSTATE_MODULE))/binary,
@@ -5931,14 +5981,10 @@ emit_call_ext_fast_path(State0, Index, T0, T1, T2, T3) ->
     Call = <<
         % 6: clear any stale continuation, like the *_direct C wrappers
         (jit_aarch64_asm:str(xzr, ?JITSTATE_CONTINUATION))/binary,
-        % 7-8: target Module* and native entry point
-        (jit_aarch64_asm:ldr(T3, {T1, 8}))/binary,
-        (jit_aarch64_asm:ldr(T1, {T1, 16}))/binary,
-        % 9-12: jit_state_set_module: module + cp_base (module_index << 24)
-        (jit_aarch64_asm:str(T3, ?JITSTATE_MODULE))/binary,
-        (jit_aarch64_asm:ldr_w(T2, {T3, 0}))/binary,
-        (jit_aarch64_asm:lsl(T2, T2, 24))/binary,
-        (jit_aarch64_asm:str(T2, ?JITSTATE_CPBASE))/binary,
+        % 7: target Module* and native entry point
+        (jit_aarch64_asm:ldp(T3, T1, {T1, 8}))/binary,
+        % 8-12: make it the current module
+        (set_module_code(T3, T2))/binary,
         % 13: branch to the callee's native entry
         (jit_aarch64_asm:br(T1))/binary
     >>,
@@ -5951,7 +5997,7 @@ emit_call_ext_fast_path(State0, Index, T0, T1, T2, T3) ->
 %% OP_CALL_EXT_LAST/OP_CALL_EXT_ONLY with the same inline resolved fast
 %% path as call_ext_with_cp_direct. Tail position: no cp is set here; for
 %% CALL_EXT_LAST (NWords >= 0) the fast path also pops the frame
-%% (cp = e[NWords], e += NWords + 1) exactly like the primitive would.
+%% (lr = e[NWords], e += NWords + 1), like the primitive does with ctx->cp.
 -spec call_ext_last_direct(state(), non_neg_integer(), non_neg_integer(), integer(), [arg()]) ->
     state().
 call_ext_last_direct(State0, Primitive, Index, NWords, Args) ->
@@ -5972,7 +6018,7 @@ emit_call_ext_last_fast_path(State0, Index, NWords, T0, T1, T2, T3) ->
     #state{stream_module = StreamModule, stream = Stream0} = State0,
     N =
         case NWords >= 0 of
-            true -> 16;
+            true -> 15;
             false -> 13
         end,
     Slow = fun(Idx) -> (N - Idx) * 4 end,
@@ -5980,9 +6026,8 @@ emit_call_ext_last_fast_path(State0, Index, NWords, T0, T1, T2, T3) ->
         case NWords >= 0 of
             true ->
                 <<
-                    % 6-8: cp = e[NWords]; e += NWords + CP_SIZE_IN_TERMS
-                    (jit_aarch64_asm:ldr(T2, {?E_REG, NWords * 8}))/binary,
-                    (jit_aarch64_asm:str(T2, ?CP))/binary,
+                    % 6-7: lr = e[NWords]; e += NWords + CP_SIZE_IN_TERMS
+                    (jit_aarch64_asm:ldr(?LR_REG, {?E_REG, NWords * 8}))/binary,
                     (jit_aarch64_asm:add(?E_REG, ?E_REG, (NWords + 1) * 8))/binary
                 >>;
             false ->
@@ -5999,13 +6044,9 @@ emit_call_ext_last_fast_path(State0, Index, NWords, T0, T1, T2, T3) ->
         (jit_aarch64_asm:cmp_w(T2, 7))/binary,
         (jit_aarch64_asm:bcc(ne, Slow(5)))/binary,
         FramePop/binary,
-        % target Module*, native entry, jit_state module + cp_base switch
-        (jit_aarch64_asm:ldr(T3, {T1, 8}))/binary,
-        (jit_aarch64_asm:ldr(T1, {T1, 16}))/binary,
-        (jit_aarch64_asm:str(T3, ?JITSTATE_MODULE))/binary,
-        (jit_aarch64_asm:ldr_w(T2, {T3, 0}))/binary,
-        (jit_aarch64_asm:lsl(T2, T2, 24))/binary,
-        (jit_aarch64_asm:str(T2, ?JITSTATE_CPBASE))/binary,
+        % target Module* and native entry; make it the current module
+        (jit_aarch64_asm:ldp(T3, T1, {T1, 8}))/binary,
+        (set_module_code(T3, T2))/binary,
         (jit_aarch64_asm:br(T1))/binary
     >>,
     true = N * 4 =:= byte_size(Code),
@@ -6045,88 +6086,66 @@ call_primitive_direct(State0, Primitive, Args) ->
     State0b = State0#state{stream = StreamModule0:append(Stream0, IPreFlush)},
     {State1, ResultReg} = call_primitive(State0b, Primitive, Args),
     #state{stream_module = StreamModule, stream = Stream1} = State1,
-    %% An untagged result is another Context and this one may already be
-    %% freed, so hp/e are reloaded only past that early-out.
-    %% The full post-call reload, deferred by the call itself: a
-    %% Context-returning primitive is never cache safe, and the x1-x3 homes are
-    %% dead here, so reloading all four unconditionally is both correct and
-    %% independent of the pre-call state the call site no longer has.
-    RL = post_call_reload_code(here, false, all),
-    %% Bit 0 clear falls through to the mov/ret; the taken branch lands on the
-    %% reload, which is why the displacement does not count RL.
-    I1 = jit_aarch64_asm:tbnz(ResultReg, 0, 12),
-    I2 = jit_aarch64_asm:mov(r0, ResultReg),
-    I3 = jit_aarch64_asm:ret(),
-    I4 = jit_aarch64_asm:and_(ResultReg, ResultReg, bnot 1),
-    I5 = jit_aarch64_asm:br(ResultReg),
-    Stream2 = StreamModule:append(
-        Stream1, <<I1/binary, I2/binary, I3/binary, RL/binary, I4/binary, I5/binary>>
-    ),
+    Stream2 = StreamModule:append(Stream1, dispatch_result_code(ResultReg, false)),
     State2 = free_native_register(State1#state{stream = Stream2}, ResultReg),
     State2#state{regs = jit_regs:invalidate_all(State2#state.regs)}.
 
 %% @private
+%% Make lr the address that follows the call that is being emitted, which is
+%% known once rewrite_cp_offset/3 is called, there. Until then lr is not that of
+%% the function, which has a stack frame, but the one of what it calls.
 -spec set_cp(state()) -> {state(), non_neg_integer(), 4 | 8}.
-set_cp(#state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State0) ->
-    Avail = jit_regs:available_regs(Regs0),
-    Reg = first_avail(Avail),
-    {Code, RewriteDelta, RewriteSize} = set_cp_code(State0, Reg),
-    MOVOffset = StreamModule:offset(Stream0) + RewriteDelta,
+set_cp(#state{stream_module = StreamModule, stream = Stream0} = State0) ->
+    {Code, RewriteDelta, RewriteSize} = set_cp_code(State0),
+    RewriteOffset = StreamModule:offset(Stream0) + RewriteDelta,
     Stream1 = StreamModule:append(Stream0, Code),
-    %% Reg was free but may cache stale contents; it now holds a transient
-    %% cp value.
-    Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
-    {State0#state{stream = Stream1, regs = Regs1}, MOVOffset, RewriteSize}.
+    {State0#state{stream = Stream1, lr = live}, RewriteOffset, RewriteSize}.
 
 %% @private
-%% Code that sets cp, with the location (in this code) and the size of what
-%% rewrite_cp_offset/3 rewrites. Clobbers Reg.
--spec set_cp_code(state(), aarch64_register()) -> {binary(), non_neg_integer(), 4 | 8}.
-set_cp_code(#state{stream_module = StreamModule, stream = Stream0}, Reg) ->
-    Offset = StreamModule:offset(Stream0),
-    % cp = jit_state->cp_base (module_index << 24) | (return offset << 2);
-    % the offset mov is rewritten once the return point is known.
-    I1 = jit_aarch64_asm:ldr(Reg, ?JITSTATE_CPBASE),
-    % The rewritten value is the RETURN offset, which lies past the whole
-    % call sequence (pending stores, inline fast paths, argument marshalling,
-    % the call itself and its dispatch tail). A single mov encodes 16 bits,
-    % i.e. return offsets up to 16383 words; reserve the two-instruction slot
-    % (mov+movk) conservatively: ?SET_CP_MAX_SEQUENCE words is a hard upper
-    % bound on the distance between this site and its return point, enforced
-    % by the size check in rewrite_cp_offset/3.
-    if
-        Offset >= 16384 - ?SET_CP_MAX_SEQUENCE ->
-            I2 = jit_aarch64_asm:nop(),
-            I3 = jit_aarch64_asm:nop(),
-            RewriteSize = 8;
-        true ->
-            I2 = jit_aarch64_asm:nop(),
-            I3 = <<>>,
-            RewriteSize = 4
-    end,
-    I4 = jit_aarch64_asm:orr(Reg, Reg, ?IP0_REG),
-    I5 = jit_aarch64_asm:str(Reg, ?CP),
-    {<<I1/binary, I2/binary, I3/binary, I4/binary, I5/binary>>, byte_size(I1), RewriteSize}.
+%% Code that sets lr, with the location (in this code) and the size of what
+%% rewrite_cp_offset/3 rewrites.
+-spec set_cp_code(state()) -> {binary(), non_neg_integer(), 4 | 8}.
+set_cp_code(#state{stream_module = StreamModule, stream = Stream0}) ->
+    % lr = jit_state->cp_base (module_index << 24) | (return offset << 2);
+    % the offset is added once the return point is known.
+    I1 = jit_aarch64_asm:ldr(?LR_REG, ?JITSTATE_CPBASE),
+    % The return offset lies past the whole call sequence (pending stores, inline
+    % fast paths, argument marshalling, the call itself and its dispatch tail). A
+    % single movk encodes 16 bits, i.e. return offsets up to 16383; two
+    % instructions add any offset that a continuation can have (22 bits). Reserve
+    % them conservatively: ?SET_CP_MAX_SEQUENCE is an upper bound on the distance
+    % between this site and its return point, enforced in rewrite_cp_offset/3.
+    Nop = jit_aarch64_asm:nop(),
+    Slot =
+        case StreamModule:offset(Stream0) >= 16384 - ?SET_CP_MAX_SEQUENCE of
+            true -> <<Nop/binary, Nop/binary>>;
+            false -> Nop
+        end,
+    {<<I1/binary, Slot/binary>>, byte_size(I1), byte_size(Slot)}.
 
 %% @private
 -spec rewrite_cp_offset(state(), non_neg_integer(), 4 | 8) -> state().
 rewrite_cp_offset(
     #state{stream_module = StreamModule, stream = Stream0, offset = CodeOffset} = State0,
     RewriteOffset,
-    _RewriteSize
+    RewriteSize
 ) ->
-    NewOffset = StreamModule:offset(Stream0) - CodeOffset,
-    NewMoveInstr = jit_aarch64_asm:mov(?IP0_REG, NewOffset bsl 2),
-    %% Hard check, deliberately not ?ASSERT: an oversized mov would silently
-    %% overwrite the orr that merges the offset into cp, leaving a
-    %% zero-offset cp whose return lands on jump-table slot 0 (the label-0
-    %% metadata stub) and corrupts the scheduler. Guaranteed by set_cp's
-    %% ?SET_CP_MAX_SEQUENCE reservation margin.
-    true = byte_size(NewMoveInstr) =< _RewriteSize,
-    Stream1 = StreamModule:replace(Stream0, RewriteOffset, NewMoveInstr),
+    CpOffset = (StreamModule:offset(Stream0) - CodeOffset) bsl 2,
+    %% Hard checks, deliberately not ?ASSERT: code that is larger than its slot
+    %% would silently overwrite what follows, and an offset that does not fit
+    %% would return to another place.
+    OffsetCode =
+        case RewriteSize of
+            4 when CpOffset =< 16#FFFF -> jit_aarch64_asm:movk(?LR_REG, CpOffset, 0);
+            8 when CpOffset =< 16#FFFFFF -> jit_aarch64_asm:add(?LR_REG, ?LR_REG, CpOffset)
+        end,
+    true = byte_size(OffsetCode) =< RewriteSize,
+    Stream1 = StreamModule:replace(Stream0, RewriteOffset, OffsetCode),
     %% Execution resumes here when the callee returns: registers are
     %% clobbered and, crucially, code is reachable again.
-    State0#state{stream = Stream1, regs = jit_regs:invalidate_all(State0#state.regs)}.
+    State0#state{
+        stream = Stream1, regs = jit_regs:invalidate_all(State0#state.regs), lr = dead
+    }.
 
 %%-----------------------------------------------------------------------------
 %% @doc Set the binary state (BS) register to point to a term and reset the
@@ -6197,12 +6216,15 @@ return_labels_and_lines(
     #state{
         stream_module = StreamModule,
         stream = Stream0,
+        offset = CodeOffset,
         labels = Labels
     } = State,
     SortedLines
 ) ->
+    %% Offsets are relative to the start of the code, like those of
+    %% site_offset/1 and of continuations.
     SortedLabels = lists:keysort(2, [
-        {Label, LabelOffset}
+        {Label, LabelOffset - CodeOffset}
      || {Label, LabelOffset} <- maps:to_list(Labels), is_integer(Label)
     ]),
 
@@ -6214,7 +6236,7 @@ return_labels_and_lines(
     I1 = jit_aarch64_asm:adr(r0, 8),
     I2 = jit_aarch64_asm:ret(),
     LabelsTable = <<<<Label:16, Offset:32>> || {Label, Offset} <- SortedLabels>>,
-    LinesTable = <<<<Line:16, Offset:32>> || {Line, Offset} <- SortedLines>>,
+    LinesTable = <<<<Line:16, (Offset - CodeOffset):32>> || {Line, Offset} <- SortedLines>>,
     Stream1 = StreamModule:append(
         Stream0,
         <<I0a/binary, I0b/binary, I1/binary, I2/binary, (length(SortedLabels)):16,
@@ -6329,7 +6351,7 @@ add_label(
         jump_table_start = JumpTableStart,
         branches = Branches,
         labels = Labels
-    } = State = pending_clear_all(StateP),
+    } = State = pending_clear_all(forget_saved_lr(StateP)),
     % Patch the jump table entry immediately
     % Each b instruction is 4 bytes
     JumpTableEntryOffset = JumpTableStart + Label * 4,
@@ -6350,7 +6372,7 @@ add_label(
         stream = Stream2, branches = RemainingBranches, labels = Labels#{Label => LabelOffset}
     };
 add_label(#state{} = StateP, Label, Offset) ->
-    #state{labels = Labels} = State = pending_clear_all(StateP),
+    #state{labels = Labels} = State = pending_clear_all(forget_saved_lr(StateP)),
     State#state{labels = Labels#{Label => Offset}}.
 
 %% @doc Byte offset of the `x' register array within the Context struct.

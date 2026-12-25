@@ -901,13 +901,19 @@ compile_opcodes(Backend, Opcodes) ->
             [{1, Start}, {2, _}] = Labels = labels_table(Stream, 2),
             End = byte_size(Stream) - tables_size(length(Labels)) - 8,
             binary:part(Stream, Start, End - Start);
+        jit_aarch64 ->
+            % Offsets are relative to the start of the code
+            <<HeaderSize:32, _Header:HeaderSize/binary, Code/binary>> = Stream,
+            function_code(Code, labels_table(Stream, 3));
         _ ->
-            % Label 0 is the function that returns the tables
-            Labels = labels_table(Stream, 3),
-            {1, Start} = lists:keyfind(1, 1, Labels),
-            {0, End} = lists:keyfind(0, 1, Labels),
-            binary:part(Stream, Start, End - Start)
+            function_code(Stream, labels_table(Stream, 3))
     end.
+
+%% Label 0 is the function that returns the tables.
+function_code(Code, Labels) ->
+    {1, Start} = lists:keyfind(1, 1, Labels),
+    {0, End} = lists:keyfind(0, 1, Labels),
+    binary:part(Code, Start, End - Start).
 
 %% The stream ends with the table of labels and that of lines, empty here.
 labels_table(Stream, Count) ->

@@ -49,9 +49,10 @@ term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset,
     return context_exception_class(ctx);
 }
 
-term stacktrace_create_raw_native(Context *ctx, Module *mod, size_t current_offset, bool frameless, term module_atom, term function_atom, int arity)
+term stacktrace_create_raw_native(Context *ctx, Module *mod, size_t current_offset, enum StacktraceFrame frame, bool in_callee, term module_atom, term function_atom, int arity)
 {
-    UNUSED(frameless);
+    UNUSED(frame);
+    UNUSED(in_callee);
 
     return stacktrace_create_raw_mfa(ctx, mod, current_offset, module_atom, function_atom, arity);
 }
@@ -114,26 +115,35 @@ term stacktrace_create_raw(Context *ctx, Module *mod, size_t current_offset)
     return stacktrace_create_raw_mfa(ctx, mod, current_offset, UNDEFINED_ATOM, UNDEFINED_ATOM, 0);
 }
 
-// Walk of the frames of the functions that called the current one
+// Walk of the functions that called the one that raises
 struct StackWalk
 {
     Context *ctx;
+    // The current function, if it is one of them
+    bool visit_current;
+    size_t current_offset;
     const term *ct;
     const term *stack_base;
-    // The current function has no frame: the first cp to visit is ctx->cp
-    bool frameless;
+    // The first cp to visit is ctx->cp
+    bool use_ctx_cp;
+    // A function that catches exceptions is one that a cp resumes, or the
+    // current one: it is not to be visited twice
+    bool skip_catch_labels;
     // Module of the function whose frame is walked
     Module *mod;
     Module *prev_mod;
     size_t prev_mod_offset;
 };
 
-static void stack_walk_init(struct StackWalk *walk, Context *ctx, Module *mod, bool frameless)
+static void stack_walk_init(struct StackWalk *walk, Context *ctx, Module *mod, size_t current_offset, enum StacktraceFrame frame, bool in_callee)
 {
     walk->ctx = ctx;
+    walk->visit_current = in_callee && frame != StacktraceFrameUnknown;
+    walk->current_offset = current_offset;
     walk->ct = ctx->e;
     walk->stack_base = context_stack_base(ctx);
-    walk->frameless = frameless;
+    walk->use_ctx_cp = frame == StacktraceFrameNone;
+    walk->skip_catch_labels = frame != StacktraceFrameUnknown;
     walk->mod = mod;
     walk->prev_mod = NULL;
     walk->prev_mod_offset = (size_t) -1;
@@ -143,14 +153,21 @@ static void stack_walk_init(struct StackWalk *walk, Context *ctx, Module *mod, b
 // of the next frame, that differs from the one before.
 static bool stack_walk_next(struct StackWalk *walk, Module **mod, size_t *mod_offset)
 {
-    while (walk->frameless || walk->ct != walk->stack_base) {
+    if (walk->visit_current) {
+        walk->visit_current = false;
+        *mod = walk->mod;
+        *mod_offset = walk->current_offset;
+        return true;
+    }
+
+    while (walk->use_ctx_cp || walk->ct != walk->stack_base) {
         Module *found_mod = NULL;
         size_t found_offset;
 
-        if (walk->frameless || term_is_cp(*walk->ct)) {
+        if (walk->use_ctx_cp || term_is_cp(*walk->ct)) {
             cp_t cp;
-            if (walk->frameless) {
-                walk->frameless = false;
+            if (walk->use_ctx_cp) {
+                walk->use_ctx_cp = false;
                 cp = walk->ctx->cp;
             } else {
                 // A saved cp spans CP_SIZE_IN_TERMS slots (2 on 32-bit: offset
@@ -169,7 +186,14 @@ static bool stack_walk_next(struct StackWalk *walk, Module **mod, size_t *mod_of
             if (found_offset == found_mod->end_instruction_ii) {
                 continue;
             }
-        } else if (term_is_catch_label(*walk->ct)) {
+#ifdef JIT_NATIVE_CP
+            if (found_mod->native_code != NULL) {
+                // The line and the function are those of the call instruction.
+                // The next one can be in another function or at another line.
+                found_offset -= 4;
+            }
+#endif
+        } else if (!walk->skip_catch_labels && term_is_catch_label(*walk->ct)) {
             int label;
             found_mod = globalcontext_get_module_by_catch_id(walk->ctx->global, term_to_catch_id(*walk->ct), &label);
             found_offset = module_label_code_offset(found_mod, label);
@@ -193,10 +217,10 @@ static bool stack_walk_next(struct StackWalk *walk, Module **mod, size_t *mod_of
 
 term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset, term module_atom, term function_atom, int arity)
 {
-    return stacktrace_create_raw_native(ctx, mod, current_offset, false, module_atom, function_atom, arity);
+    return stacktrace_create_raw_native(ctx, mod, current_offset, StacktraceFrameUnknown, false, module_atom, function_atom, arity);
 }
 
-term stacktrace_create_raw_native(Context *ctx, Module *mod, size_t current_offset, bool frameless, term module_atom, term function_atom, int arity)
+term stacktrace_create_raw_native(Context *ctx, Module *mod, size_t current_offset, enum StacktraceFrame frame, bool in_callee, term module_atom, term function_atom, int arity)
 {
     term exception_class = context_exception_class(ctx);
 
@@ -251,7 +275,7 @@ term stacktrace_create_raw_native(Context *ctx, Module *mod, size_t current_offs
     Module *walk_mod;
     size_t walk_offset;
 
-    stack_walk_init(&walk, ctx, mod, frameless);
+    stack_walk_init(&walk, ctx, mod, current_offset, frame, in_callee);
     while (num_frames < AVM_RAW_STACKTRACE_MAX_FRAMES && stack_walk_next(&walk, &walk_mod, &walk_offset)) {
         num_frames++;
     }
@@ -327,7 +351,7 @@ term stacktrace_create_raw_native(Context *ctx, Module *mod, size_t current_offs
 
     // Same walk as the counting one above, but GC may have moved the stack.
     // Frame 0 is the raising site prepended above.
-    stack_walk_init(&walk, ctx, mod, frameless);
+    stack_walk_init(&walk, ctx, mod, current_offset, frame, in_callee);
     for (unsigned int i = 1; i < num_frames; i++) {
         if (UNLIKELY(!stack_walk_next(&walk, &walk_mod, &walk_offset))) {
             // The number of frames did not change

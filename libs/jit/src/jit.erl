@@ -546,6 +546,33 @@ assert_frame(Expected, #state{frame = Frame}) when Frame =:= Expected; Frame =:=
 assert_frame(Expected, #state{frame = Frame}) ->
     error({unexpected_stack_frame_state, Frame, Expected}).
 
+%% Tell a backend that keeps the address to return to in a register whether the
+%% function has a stack frame from here on. A label with an unknown state cannot
+%% be reached: jit_liveness follows all the opcodes that are compiled here. The
+%% address is then considered to be in the register, which costs a store.
+set_frame_state(MMod, MSt, unknown) ->
+    set_frame_state(MMod, MSt, frameless);
+set_frame_state(MMod, MSt, Frame) ->
+    case erlang:function_exported(MMod, set_frame_state, 2) of
+        true -> MMod:set_frame_state(MSt, Frame);
+        false -> MSt
+    end.
+
+%% The offset of an opcode, for a primitive or for code that is emitted later at
+%% the module tail. Backends that implement set_frame_state/2 put the state of
+%% the stack frame in it, and get it back with enter_site/3.
+site_offset(MMod, MSt) ->
+    case erlang:function_exported(MMod, site_offset, 1) of
+        true -> MMod:site_offset(MSt);
+        false -> MMod:offset(MSt)
+    end.
+
+enter_site(MMod, MSt, SiteOffset) ->
+    case erlang:function_exported(MMod, enter_site, 2) of
+        true -> MMod:enter_site(MSt, SiteOffset);
+        false -> {MSt, undefined}
+    end.
+
 % 1
 emit_pass(
     <<?OP_LABEL, Rest0/binary>>, MMod, MSt0, #state{frame_states = FrameStates} = State0
@@ -558,16 +585,18 @@ emit_pass(
     ?ASSERT_ALL_NATIVE_FREE(MSt2),
     %% Record-type tracking lives in the backend's jit_regs state; the
     %% add_label above already cleared it alongside other per-register info.
-    State1 = State0#state{frame = jit_liveness:frame_state(Label, FrameStates)},
-    emit_pass(Rest1, MMod, MSt2, State1);
+    Frame = jit_liveness:frame_state(Label, FrameStates),
+    MSt3 = set_frame_state(MMod, MSt2, Frame),
+    emit_pass(Rest1, MMod, MSt3, State0#state{frame = Frame});
 % 2
 emit_pass(<<?OP_FUNC_INFO, Rest0/binary>>, MMod, MSt0, #state{tail_cache = TC} = State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
+    assert_frame(frameless, State0),
     {_ModuleAtomIndex, Rest1} = decode_atom(Rest0),
     {FunctionAtomIndex, Rest2} = decode_atom(Rest1),
     {Arity, Rest3} = decode_literal(Rest2),
     ?TRACE("OP_FUNC_INFO ~p, ~p, ~p\n", [_ModuleAtomIndex, FunctionAtomIndex, Arity]),
-    Offset = MMod:offset(MSt0),
+    Offset = site_offset(MMod, MSt0),
     {MSt1, OffsetReg} = MMod:move_to_native_register(MSt0, Offset),
     {MSt2, FunctionAtomIndexReg} = MMod:move_to_native_register(MSt1, FunctionAtomIndex),
     {MSt3, ArityReg} = MMod:move_to_native_register(MSt2, Arity),
@@ -762,7 +791,8 @@ emit_pass(<<?OP_ALLOCATE, Rest0/binary>>, MMod, MSt0, State0) ->
     {StackNeed, Rest1} = decode_literal(Rest0),
     {Live, Rest2} = decode_literal(Rest1),
     ?TRACE("OP_ALLOCATE ~p, ~p\n", [StackNeed, Live]),
-    MSt2 = op_allocate(MMod, MSt0, StackNeed, 0, Live),
+    MSt1 = op_allocate(MMod, MSt0, StackNeed, 0, Live),
+    MSt2 = set_frame_state(MMod, MSt1, framed),
     ?ASSERT_ALL_NATIVE_FREE(MSt2),
     emit_pass(Rest2, MMod, MSt2, State0#state{frame = framed});
 % 13
@@ -773,7 +803,8 @@ emit_pass(<<?OP_ALLOCATE_HEAP, Rest0/binary>>, MMod, MSt0, State0) ->
     {HeapNeed, Rest2} = decode_allocator_list(MMod, Rest1),
     {Live, Rest3} = decode_literal(Rest2),
     ?TRACE("OP_ALLOCATE_HEAP ~p, ~p, ~p\n", [StackNeed, HeapNeed, Live]),
-    MSt2 = op_allocate(MMod, MSt0, StackNeed, HeapNeed, Live),
+    MSt1 = op_allocate(MMod, MSt0, StackNeed, HeapNeed, Live),
+    MSt2 = set_frame_state(MMod, MSt1, framed),
     ?ASSERT_ALL_NATIVE_FREE(MSt2),
     emit_pass(Rest3, MMod, MSt2, State0#state{frame = framed});
 % 16
@@ -794,7 +825,7 @@ emit_pass(<<?OP_DEALLOCATE, Rest0/binary>>, MMod, MSt0, State0) ->
     %% Popping the frame is a cp reload + sp bump (the exact move_to_cp +
     %% increment_sp pair OP_CALL_LAST uses); the primitive is only needed
     %% when heap fragments are pending, to compact them.
-    MSt2 =
+    MSt1 =
         case erlang:function_exported(MMod, read_heap_fragments, 1) of
             true ->
                 CpSize = 8 div MMod:word_size(),
@@ -812,10 +843,11 @@ emit_pass(<<?OP_DEALLOCATE, Rest0/binary>>, MMod, MSt0, State0) ->
             false ->
                 op_deallocate_call(MMod, MSt0, NWords, offset)
         end,
+    MSt2 = set_frame_state(MMod, MSt1, frameless),
     ?ASSERT_ALL_NATIVE_FREE(MSt2),
     emit_pass(Rest1, MMod, MSt2, State0#state{frame = frameless});
 % 19
-emit_pass(<<?OP_RETURN, Rest0/binary>>, MMod, MSt0a, #state{tail_cache = TC} = State0) ->
+emit_pass(<<?OP_RETURN, Rest/binary>>, MMod, MSt0a, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0a),
     assert_frame(frameless, State0),
     ?TRACE("OP_RETURN\n", []),
@@ -828,66 +860,13 @@ emit_pass(<<?OP_RETURN, Rest0/binary>>, MMod, MSt0a, #state{tail_cache = TC} = S
             true -> MMod:pending_flush_mask(MSt0a, 1);
             false -> MSt0a
         end,
-    Rest = Rest0,
-    % Optimized return: check if returning within the same module, in which case
-    % we jump directly to the continuation rather than going through PRIM_RETURN.
-    MSt5T =
-        case erlang:function_exported(MMod, return_to_cp_address, 1) of
-            true ->
-                %% The cp's low word is the native resume address: the backend
-                %% emits the whole return inline, falling through to the tail
-                %% below only when the target module is emulated.
-                {MMod:return_to_cp_address(MSt0), undefined};
-            false ->
-                op_return_same_module(MMod, MSt0)
+    {MSt1, State1} =
+        case erlang:function_exported(MMod, return_to_caller, 1) of
+            true -> {MMod:return_to_caller(MSt0), State0};
+            false -> op_return(MMod, MSt0, State0)
         end,
-    {MSt5, CpRegOrUndef} = MSt5T,
-    % Different module: resolve through the return primitive; backends with
-    % direct dispatch branch straight to the caller's native code instead of
-    % round-tripping through the scheduler loop. Backends exporting
-    % return_cross_module resolve the caller's module and branch to its native
-    % code inline first, leaving the primitive as the emulated-target fallback;
-    % the whole tail (inline resolve + fallback) is position-independent and
-    % register-deterministic (all-free invariant at OP_RETURN), so it is
-    % emitted once and shared through the tail cache.
-    CrossModule =
-        CpRegOrUndef =/= undefined andalso
-            erlang:function_exported(MMod, return_cross_module, 2),
-    TailCacheKey = {call_primitive_last, ?PRIM_RETURN, CrossModule},
-    case tail_cache_find(TailCacheKey, TC) of
-        false ->
-            Offset = MMod:offset(MSt5),
-            MSt5b =
-                case CrossModule of
-                    true ->
-                        MMod:return_cross_module(MSt5, {free, CpRegOrUndef});
-                    false when CpRegOrUndef =/= undefined ->
-                        MMod:free_native_registers(MSt5, [CpRegOrUndef]);
-                    false ->
-                        MSt5
-                end,
-            MSt6 =
-                case erlang:function_exported(MMod, call_primitive_direct, 3) of
-                    true ->
-                        MMod:call_primitive_direct(MSt5b, ?PRIM_RETURN_DIRECT, [ctx, jit_state]);
-                    false ->
-                        MMod:call_primitive_last(MSt5b, ?PRIM_RETURN, [ctx, jit_state])
-                end,
-            State1 = State0#state{tail_cache = tail_cache_store(TailCacheKey, Offset, TC)};
-        {TailCacheKey, Offset} ->
-            % The shared tail expects cp in the same (deterministically
-            % allocated) register it was emitted with; only the state-side
-            % ownership is released here.
-            MSt5c =
-                case CpRegOrUndef of
-                    undefined -> MSt5;
-                    _ -> MMod:free_native_registers(MSt5, [CpRegOrUndef])
-                end,
-            MSt6 = MMod:jump_to_offset(MSt5c, Offset),
-            State1 = State0
-    end,
-    ?ASSERT_ALL_NATIVE_FREE(MSt6),
-    emit_pass(Rest, MMod, MSt6, State1);
+    ?ASSERT_ALL_NATIVE_FREE(MSt1),
+    emit_pass(Rest, MMod, MSt1, State1);
 % 20
 emit_pass(<<?OP_SEND, Rest/binary>>, MMod, MSt0, #state{forwarding = Forwarding} = State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
@@ -5375,7 +5354,7 @@ outline_cold_arm(MMod, Dest) ->
 %% cache, which is what merging an arm that called a BIF used to yield anyway.
 outlined_cold_arm(MMod, MSt0, ColdFn, HotFn) ->
     JoinRef = make_ref(),
-    SiteOffset = MMod:offset(MSt0),
+    SiteOffset = site_offset(MMod, MSt0),
     {MSt1, ColdRef} = MMod:add_deferred_stub(MSt0, fun(BSt0) ->
         MMod:jump_to_label(ColdFn(BSt0, SiteOffset), JoinRef)
     end),
@@ -6010,6 +5989,67 @@ op_test_heap(MMod, MSt0, HeapNeed, Live) when is_integer(HeapNeed) ->
 op_test_heap(MMod, MSt0, HeapNeed, Live) ->
     op_test_heap_call(MMod, MSt0, HeapNeed, Live, offset).
 
+%% Emit OP_RETURN from the continuation in the context.
+op_return(MMod, MSt0, #state{tail_cache = TC} = State0) ->
+    % Optimized return: check if returning within the same module, in which case
+    % we jump directly to the continuation rather than going through PRIM_RETURN.
+    MSt5T =
+        case erlang:function_exported(MMod, return_to_cp_address, 1) of
+            true ->
+                %% The cp's low word is the native resume address: the backend
+                %% emits the whole return inline, falling through to the tail
+                %% below only when the target module is emulated.
+                {MMod:return_to_cp_address(MSt0), undefined};
+            false ->
+                op_return_same_module(MMod, MSt0)
+        end,
+    {MSt5, CpRegOrUndef} = MSt5T,
+    % Different module: resolve through the return primitive; backends with
+    % direct dispatch branch straight to the caller's native code instead of
+    % round-tripping through the scheduler loop. Backends exporting
+    % return_cross_module resolve the caller's module and branch to its native
+    % code inline first, leaving the primitive as the emulated-target fallback;
+    % the whole tail (inline resolve + fallback) is position-independent and
+    % register-deterministic (all-free invariant at OP_RETURN), so it is
+    % emitted once and shared through the tail cache.
+    CrossModule =
+        CpRegOrUndef =/= undefined andalso
+            erlang:function_exported(MMod, return_cross_module, 2),
+    TailCacheKey = {call_primitive_last, ?PRIM_RETURN, CrossModule},
+    case tail_cache_find(TailCacheKey, TC) of
+        false ->
+            Offset = MMod:offset(MSt5),
+            MSt5b =
+                case CrossModule of
+                    true ->
+                        MMod:return_cross_module(MSt5, {free, CpRegOrUndef});
+                    false when CpRegOrUndef =/= undefined ->
+                        MMod:free_native_registers(MSt5, [CpRegOrUndef]);
+                    false ->
+                        MSt5
+                end,
+            MSt6 =
+                case erlang:function_exported(MMod, call_primitive_direct, 3) of
+                    true ->
+                        MMod:call_primitive_direct(MSt5b, ?PRIM_RETURN_DIRECT, [ctx, jit_state]);
+                    false ->
+                        MMod:call_primitive_last(MSt5b, ?PRIM_RETURN, [ctx, jit_state])
+                end,
+            State1 = State0#state{tail_cache = tail_cache_store(TailCacheKey, Offset, TC)};
+        {TailCacheKey, Offset} ->
+            % The shared tail expects cp in the same (deterministically
+            % allocated) register it was emitted with; only the state-side
+            % ownership is released here.
+            MSt5c =
+                case CpRegOrUndef of
+                    undefined -> MSt5;
+                    _ -> MMod:free_native_registers(MSt5, [CpRegOrUndef])
+                end,
+            MSt6 = MMod:jump_to_offset(MSt5c, Offset),
+            State1 = State0
+    end,
+    {MSt6, State1}.
+
 %% Emit OP_RETURN's intra-module fast path for backends whose cp stores a code
 %% offset: compare the cp's module against the executing one and, when they
 %% match, jump straight to the continuation. Returns the cp register (64-bit,
@@ -6042,18 +6082,11 @@ op_return_same_module(MMod, MSt0) ->
                 {{free, CpReg1}, '==', {free, ModuleIndexReg}},
                 % Same module: fast intra-module return
                 fun(BSt0) ->
-                    % The offset is bits 23..2 of the cp: one bitfield extract
-                    % where the backend has one, otherwise mask then shift.
-                    {BSt3, CPReg1} =
-                        case erlang:function_exported(MMod, extract_bits, 4) of
-                            true ->
-                                MMod:extract_bits(BSt0, {free, CpReg0}, 2, 22);
-                            false ->
-                                {BSt1, CpMasked} = MMod:and_(BSt0, {free, CpReg0}, 16#FFFFFF),
-                                MMod:shift_right(BSt1, {free, CpMasked}, 2)
-                        end,
+                    % The offset is bits 23..2 of the cp: mask then shift
+                    {BSt1, CpMasked} = MMod:and_(BSt0, {free, CpReg0}, 16#FFFFFF),
+                    {BSt2, CPReg1} = MMod:shift_right(BSt1, {free, CpMasked}, 2),
                     % Jump to continuation (this is a tail call)
-                    MMod:jump_to_continuation(BSt3, {free, CPReg1})
+                    MMod:jump_to_continuation(BSt2, {free, CPReg1})
                 end
             ),
             {MSt4, CpReg0};
@@ -6201,7 +6234,12 @@ op_deallocate_call(MMod, MSt0, NWords, SiteOffset) ->
     {MSt1, ResultReg} = MMod:call_primitive(MSt0, ?PRIM_DEALLOCATE, [
         ctx, jit_state, NWords
     ]),
-    handle_error_if({'(bool)', {free, ResultReg}, '==', false}, MMod, MSt1, SiteOffset).
+    MSt2 =
+        case erlang:function_exported(MMod, frame_popped, 1) of
+            true -> MMod:frame_popped(MSt1);
+            false -> MSt1
+        end,
+    handle_error_if({'(bool)', {free, ResultReg}, '==', false}, MMod, MSt2, SiteOffset).
 
 % Platform-specific bounds for small integers
 -spec small_integer_bounds(module()) -> {integer(), integer()}.
@@ -8815,7 +8853,7 @@ supports_deferred_raise(MMod) ->
 %% and its dedup are emitted later by flush_deferred_raises/2. SiteOffset is
 %% captured here so the outlined raise reports the site's line, not the tail's.
 cond_raise_outlined(Cond, Prim, ExtraArgs, MMod, MSt0) ->
-    cond_raise_outlined(Cond, Prim, ExtraArgs, MMod, MSt0, MMod:offset(MSt0)).
+    cond_raise_outlined(Cond, Prim, ExtraArgs, MMod, MSt0, site_offset(MMod, MSt0)).
 
 %% Same, for a site whose offset is not the current one: code outlined to the
 %% module tail must still report the offset of the opcode it belongs to, or the
@@ -8826,8 +8864,8 @@ cond_raise_outlined(Cond, Prim, ExtraArgs, MMod, MSt0, SiteOffset) ->
     MMod:add_deferred_raise(MSt1, StubRef, SiteOffset, Prim, ExtraArgs).
 
 %% Emit the deferred raise stubs at the module tail. Blocks with the same
-%% {Prim, ExtraArgs} are shared: the per-site offset is reloaded into a fresh
-%% register (deterministic, since reset_regs_fresh gives an identical state),
+%% {Frame, Prim, ExtraArgs} are shared: the per-site offset is reloaded into a
+%% fresh register (deterministic, since reset_regs_fresh gives an identical state),
 %% then the first occurrence emits the tail-calling raise and later ones branch
 %% to it. ctx/jit_state are pinned, so the shared body only reads that register.
 %% @private OP_GET_MAP_ELEMENTS per-key emission through the C primitive
@@ -8921,9 +8959,9 @@ flush_deferred_raises(MMod, MSt0) ->
             {_Cache, MStN} = lists:foldl(
                 fun({StubRef, SiteOffset, Prim, ExtraArgs}, {Cache, MStA}) ->
                     MStB = MMod:add_label(MStA, StubRef),
-                    MStC = MMod:reset_regs_fresh(MStB),
+                    {MStC, Frame} = enter_site(MMod, MMod:reset_regs_fresh(MStB), SiteOffset),
                     {MStD, OffsetReg} = MMod:move_to_native_register(MStC, SiteOffset),
-                    Key = {Prim, ExtraArgs},
+                    Key = {Frame, Prim, ExtraArgs},
                     case Cache of
                         #{Key := SharedOffset} ->
                             MStE = MMod:jump_to_offset(MStD, SharedOffset),

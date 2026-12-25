@@ -2066,12 +2066,10 @@ schedule_in:
 #define AVM_JIT_AARCH64_X18_CLOBBER "x18",
 #endif
                 __asm__ volatile(
-                    // Store the dispatcher return address in
+                    // Store the address of the label below in
                     // jit_state->dispatcher_ret (offset 0x30, asserted in
-                    // jit.c): generated code does not preserve lr across
-                    // primitive calls; it reloads x30 from here after every
-                    // call, so its exit `ret`s land on the label below —
-                    // the same place the blr's own return would.
+                    // jit.c): generated code loads it to x30 to exit, with a
+                    // ret or as the return address of a last primitive.
                     "adr x9, 1f\n\t"
                     "str x9, [x19, #0x30]\n\t"
                     // Seed the VM x0-x3 home registers (x25-x28) from
@@ -2088,7 +2086,13 @@ schedule_in:
                     // (call_primitive_last, the *_direct wrappers) instead
                     // of being reloaded here on return.
                     "ldr w24, [x19, #0x10]\n\t"
-                    "blr x1\n\t"
+                    // x30 has the continuation pointer of functions that have
+                    // no stack frame. Generated code writes it to ctx->cp
+                    // (offset 0xE0, asserted in jit.c) before every C call and
+                    // every exit from such functions. The value is not used
+                    // when the function that is entered has a frame.
+                    "ldr x30, [x21, #0xE0]\n\t"
+                    "br x1\n\t"
                     "1:"
                     : "=r"(result_reg), "+r"(pin_js), "+r"(pin_p), "+r"(pin_ctx),
                       "+r"(pin_hp), "+r"(pin_e), "+r"(entry_reg)
