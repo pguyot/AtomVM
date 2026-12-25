@@ -51,6 +51,7 @@ start() ->
     ),
     [x] = zip_equal(0, 0, 0, 0, seq(?ITERATIONS, [x]), seq(?ITERATIONS, [y])),
     [y] = zip_equal(0, 0, 0, 0, seq(?ITERATIONS + 1, [x]), seq(?ITERATIONS + 1, [y])),
+    ok = overwritten_registers(),
     unlink(Other),
     exit(Other, kill),
     0.
@@ -101,6 +102,20 @@ counter_last(A, B, C, D, N) -> counter_last(B, C, D, A + 1, N - 1).
 zip_equal(_, _, _, _, [H | A], [H | B]) -> zip_equal(H, H, H, H, B, A);
 zip_equal(_, _, _, _, A, _) -> A.
 
+%% The registers of the last arguments are exchanged and nothing else is done to
+%% them: when the loop is entered again, each one is in the register of another,
+%% and one of them cannot be copied from a register that was just overwritten.
+%% The last clause allocates nothing, or all arguments would count as used there.
+exchanged([_ | T], _, _, _, A, B) -> exchanged(T, T, T, T, B, A);
+exchanged(_, _, _, _, A, B) -> pair(A, B).
+
+rotated([_ | T], _, _, _, A, B, C) -> rotated(T, T, T, T, B, C, A);
+rotated(_, _, _, _, A, B, C) -> triple(A, B, C).
+
+%% The comparison reads the registers: the result alone is read from memory
+rotated_back([_ | T], _, _, _, A, B, C) when A =/= B -> rotated_back(T, T, T, T, C, A, B);
+rotated_back(_, _, _, _, A, B, C) -> triple(A, B, C).
+
 %% Two calls that leave the arguments in different registers
 two_sites(0, A, B, C, D) -> {A, B, C, D};
 two_sites(N, A, B, C, D) when N rem 3 =:= 0 -> two_sites(N - 1, D, B, C, A);
@@ -143,3 +158,18 @@ seq(N, L) -> seq(N - 1, [N | L]).
 busy(N) -> busy(id(N + 1) rem 1000).
 
 id(X) -> X.
+
+overwritten_registers() ->
+    {a, b} = exchanged(seq(?ITERATIONS, []), 0, 0, 0, a, b),
+    {b, a} = exchanged(seq(?ITERATIONS + 1, []), 0, 0, 0, a, b),
+    {a, b, c} = rotated(seq(3, []), 0, 0, 0, a, b, c),
+    {b, c, a} = rotated(seq(3 * ?ITERATIONS + 1, []), 0, 0, 0, a, b, c),
+    {c, a, b} = rotated(seq(3 * ?ITERATIONS + 2, []), 0, 0, 0, a, b, c),
+    {a, b, c} = rotated_back(seq(3, []), 0, 0, 0, a, b, c),
+    {c, a, b} = rotated_back(seq(3 * ?ITERATIONS + 1, []), 0, 0, 0, a, b, c),
+    {b, c, a} = rotated_back(seq(3 * ?ITERATIONS + 2, []), 0, 0, 0, a, b, c),
+    ok.
+
+pair(A, B) -> {A, B}.
+
+triple(A, B, C) -> {A, B, C}.
