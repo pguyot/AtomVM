@@ -173,6 +173,22 @@ void memory_heap_block_free(void *ptr)
     free(ptr);
 }
 
+void memory_heap_block_cache_clear(void)
+{
+    for (int i = 0; i < HEAP_BLOCK_CACHE_SLOTS; i++) {
+        struct HeapBlockCacheEntry *entry = heap_block_cache[i].head;
+        while (entry != NULL) {
+            struct HeapBlockCacheEntry *next = entry->next;
+            free(entry);
+            entry = next;
+        }
+        heap_block_cache[i].head = NULL;
+        heap_block_cache[i].count = 0;
+        heap_block_cache[i].size = 0;
+    }
+    heap_block_cache_bytes = 0;
+}
+
 #else
 
 void *memory_heap_block_alloc(size_t size_bytes)
@@ -183,6 +199,10 @@ void *memory_heap_block_alloc(size_t size_bytes)
 void memory_heap_block_free(void *ptr)
 {
     free(ptr);
+}
+
+void memory_heap_block_cache_clear(void)
+{
 }
 
 #endif

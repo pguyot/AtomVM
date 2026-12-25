@@ -426,6 +426,14 @@ void *memory_heap_block_alloc(size_t size_bytes);
 void memory_heap_block_free(void *ptr);
 
 /**
+ * @brief Free the blocks kept in the block cache of the calling thread.
+ *
+ * @details This function has to be called before a scheduler thread exits, as
+ * the blocks of its cache would be leaked otherwise.
+ */
+void memory_heap_block_cache_clear(void);
+
+/**
  * @brief Destroy a chain of heap fragments.
  *
  * @param fragment fragment to destroy.

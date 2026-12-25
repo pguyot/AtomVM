@@ -42,6 +42,7 @@
 #include <mach/thread_policy.h>
 #endif
 
+#include "memory.h"
 #include "scheduler.h"
 #include "utils.h"
 
@@ -126,7 +127,9 @@ static void *scheduler_thread_entry_point(void *arg)
 #endif
     static int scheduler_core_index = 1; // main thread is index 0 (left to OS)
     scheduler_bind_to_core(__atomic_fetch_add(&scheduler_core_index, 1, __ATOMIC_RELAXED));
-    return (void *) (uintptr_t) scheduler_entry_point((GlobalContext *) arg);
+    int result = scheduler_entry_point((GlobalContext *) arg);
+    memory_heap_block_cache_clear();
+    return (void *) (uintptr_t) result;
 }
 
 void smp_scheduler_start(GlobalContext *ctx)
