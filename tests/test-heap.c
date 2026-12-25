@@ -18,6 +18,8 @@
  * SPDX-License-Identifier: Apache-2.0 OR LGPL-2.1-or-later
  */
 
+// Assertions are the point of this suite: keep them in every build type.
+#undef NDEBUG
 #include <assert.h>
 #include <stdlib.h>
 
