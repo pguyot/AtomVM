@@ -268,19 +268,18 @@ union1(S1, []) ->
 intersection(#{} = S1, #{} = S2) ->
     case map_size(S1) < map_size(S2) of
         true ->
-            Next = maps:next(maps:iterator(S1)),
-            intersection_heuristic(Next, [], [], floor(map_size(S1) * 0.75), S1, S2);
+            Iter = maps:iterator(S1),
+            intersection_heuristic(Iter, [], [], floor(map_size(S1) * 0.75), S1, S2);
         false ->
-            Next = maps:next(maps:iterator(S2)),
-            intersection_heuristic(Next, [], [], floor(map_size(S2) * 0.75), S2, S1)
+            Iter = maps:iterator(S2),
+            intersection_heuristic(Iter, [], [], floor(map_size(S2) * 0.75), S2, S1)
     end.
 
 %% If we are keeping more than 75% of the keys, then it is
 %% cheaper to delete them. Stop accumulating and start deleting.
 intersection_heuristic(Next, _Keep, Delete, 0, Acc, Reference) ->
     intersection_decided(Next, remove_keys(Delete, Acc), Reference);
-intersection_heuristic({Key, _Value, Iterator}, Keep, Delete, KeepCount, Acc, Reference) ->
-    Next = maps:next(Iterator),
+intersection_heuristic({Key, _Value, Next}, Keep, Delete, KeepCount, Acc, Reference) ->
     case Reference of
         #{Key := _} ->
             intersection_heuristic(Next, [Key | Keep], Delete, KeepCount - 1, Acc, Reference);
@@ -288,17 +287,21 @@ intersection_heuristic({Key, _Value, Iterator}, Keep, Delete, KeepCount, Acc, Re
             intersection_heuristic(Next, Keep, [Key | Delete], KeepCount, Acc, Reference)
     end;
 intersection_heuristic(none, Keep, _Delete, _Count, _Acc, _Reference) ->
-    maps:from_keys(Keep, ?VALUE).
+    maps:from_keys(Keep, ?VALUE);
+intersection_heuristic(Iter, Keep, Delete, KeepCount, Acc, Reference) ->
+    intersection_heuristic(maps:next(Iter), Keep, Delete, KeepCount, Acc, Reference).
 
-intersection_decided({Key, _Value, Iterator}, Acc0, Reference) ->
+intersection_decided({Key, _Value, Next}, Acc0, Reference) ->
     Acc1 =
         case Reference of
             #{Key := _} -> Acc0;
             #{} -> maps:remove(Key, Acc0)
         end,
-    intersection_decided(maps:next(Iterator), Acc1, Reference);
+    intersection_decided(Next, Acc1, Reference);
 intersection_decided(none, Acc, _Reference) ->
-    Acc.
+    Acc;
+intersection_decided(Iter, Acc, Reference) ->
+    intersection_decided(maps:next(Iter), Acc, Reference).
 
 remove_keys([K | Ks], Map) -> remove_keys(Ks, maps:remove(K, Map));
 remove_keys([], Map) -> Map.
@@ -342,16 +345,15 @@ is_disjoint(#{} = S1, #{} = S2) ->
             is_disjoint_1(S1, maps:iterator(S2))
     end.
 
+is_disjoint_1(Set, {K, _, Next}) ->
+    case Set of
+        #{K := _} -> false;
+        #{} -> is_disjoint_1(Set, Next)
+    end;
+is_disjoint_1(_Set, none) ->
+    true;
 is_disjoint_1(Set, Iter) ->
-    case maps:next(Iter) of
-        {K, _, NextIter} ->
-            case Set of
-                #{K := _} -> false;
-                #{} -> is_disjoint_1(Set, NextIter)
-            end;
-        none ->
-            true
-    end.
+    is_disjoint_1(Set, maps:next(Iter)).
 
 %%-----------------------------------------------------------------------------
 %% @param   Set1 the first set
@@ -373,15 +375,13 @@ subtract(#{} = LHS, #{} = RHS) ->
         true ->
             %% If we're guaranteed to keep more than 75% of the keys, it's
             %% always cheaper to delete them one-by-one from the start.
-            Next = maps:next(maps:iterator(RHS)),
-            subtract_decided(Next, LHS, RHS);
+            subtract_decided(maps:iterator(RHS), LHS, RHS);
         false ->
             %% We might delete more than 25% of the keys. Dynamically
             %% transition to deleting elements one-by-one if we can determine
             %% that we'll keep more than 75%.
             KeepThreshold = (LSize * 3) div 4,
-            Next = maps:next(maps:iterator(LHS)),
-            subtract_heuristic(Next, [], [], KeepThreshold, LHS, RHS)
+            subtract_heuristic(maps:iterator(LHS), [], [], KeepThreshold, LHS, RHS)
     end.
 
 subtract_heuristic(Next, _Keep, Delete, 0, Acc, Reference) ->
@@ -389,14 +389,13 @@ subtract_heuristic(Next, _Keep, Delete, 0, Acc, Reference) ->
     %% one-by-one.
     subtract_decided(Next, remove_keys(Delete, Acc), Reference);
 subtract_heuristic(
-    {Key, _Value, Iterator},
+    {Key, _Value, Next},
     Keep,
     Delete,
     KeepCount,
     Acc,
     Reference
 ) ->
-    Next = maps:next(Iterator),
     case Reference of
         #{Key := _} ->
             subtract_heuristic(
@@ -418,21 +417,21 @@ subtract_heuristic(
             )
     end;
 subtract_heuristic(none, Keep, _Delete, _Count, _Acc, _Reference) ->
-    maps:from_keys(Keep, ?VALUE).
+    maps:from_keys(Keep, ?VALUE);
+subtract_heuristic(Iter, Keep, Delete, KeepCount, Acc, Reference) ->
+    subtract_heuristic(maps:next(Iter), Keep, Delete, KeepCount, Acc, Reference).
 
-subtract_decided({Key, _Value, Iterator}, Acc, Reference) ->
+subtract_decided({Key, _Value, Next}, Acc, Reference) ->
     case Reference of
         #{Key := _} ->
-            subtract_decided(
-                maps:next(Iterator),
-                maps:remove(Key, Acc),
-                Reference
-            );
+            subtract_decided(Next, maps:remove(Key, Acc), Reference);
         _ ->
-            subtract_decided(maps:next(Iterator), Acc, Reference)
+            subtract_decided(Next, Acc, Reference)
     end;
 subtract_decided(none, Acc, _Reference) ->
-    Acc.
+    Acc;
+subtract_decided(Iter, Acc, Reference) ->
+    subtract_decided(maps:next(Iter), Acc, Reference).
 
 %%-----------------------------------------------------------------------------
 %% @param   Set1 the first set
@@ -454,16 +453,15 @@ is_subset(#{} = S1, #{} = S2) ->
             is_subset_1(S2, maps:iterator(S1))
     end.
 
+is_subset_1(Set, {K, _, Next}) ->
+    case Set of
+        #{K := _} -> is_subset_1(Set, Next);
+        #{} -> false
+    end;
+is_subset_1(_Set, none) ->
+    true;
 is_subset_1(Set, Iter) ->
-    case maps:next(Iter) of
-        {K, _, NextIter} ->
-            case Set of
-                #{K := _} -> is_subset_1(Set, NextIter);
-                #{} -> false
-            end;
-        none ->
-            true
-    end.
+    is_subset_1(Set, maps:next(Iter)).
 
 %%-----------------------------------------------------------------------------
 %% @param   Fun        the function to fold over the elements of the set
@@ -484,13 +482,12 @@ is_subset_1(Set, Iter) ->
 fold(F, Acc, #{} = D) when is_function(F, 2) ->
     fold_1(F, Acc, maps:iterator(D)).
 
+fold_1(Fun, Acc, {K, _, Next}) ->
+    fold_1(Fun, Fun(K, Acc), Next);
+fold_1(_Fun, Acc, none) ->
+    Acc;
 fold_1(Fun, Acc, Iter) ->
-    case maps:next(Iter) of
-        {K, _, NextIter} ->
-            fold_1(Fun, Fun(K, Acc), NextIter);
-        none ->
-            Acc
-    end.
+    fold_1(Fun, Acc, maps:next(Iter)).
 
 %%-----------------------------------------------------------------------------
 %% @param   Pred the boolean function to filter elements with

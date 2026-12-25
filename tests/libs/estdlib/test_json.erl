@@ -41,6 +41,7 @@ test() ->
     ok = test_encode_objects(),
     ok = test_encode_key_value_list(),
     ok = test_encode_checked(),
+    ok = test_encode_map_sizes(),
     ok = test_encode_errors(),
     ok = test_encode_custom_key_encoder(),
     ok = test_encode_checked_custom_key_encoder(),
@@ -500,6 +501,31 @@ test_encode_checked() ->
         json:encode_map_checked(#{foo => 1, <<"foo">> => 2}, fun json:encode_value/2)
     ),
     ok.
+
+%% Maps are iterated several associations at a time
+test_encode_map_sizes() ->
+    Encode = fun json:encode_value/2,
+    lists:foreach(
+        fun(N) ->
+            Entries = [{integer_to_binary(I), I} || I <- lists:seq(1, N)],
+            Map = maps:from_list(Entries),
+            ?ASSERT_EQUALS(json:decode(to_bin(json:encode(Map))), Map),
+            ?ASSERT_EQUALS(json:decode(to_bin(json:encode_map_checked(Map, Encode))), Map),
+            ?ASSERT_EQUALS(json:decode(to_bin(json:encode_key_value_list(Entries, Encode))), Map),
+            ?ASSERT_EQUALS(
+                json:decode(to_bin(json:encode_key_value_list_checked(Entries, Encode))), Map
+            )
+        end,
+        [0, 1, 2, 8, 9, 40, 41, 130]
+    ),
+    %% Map iterators are not lists of keys and values
+    lists:foreach(
+        fun(NotList) ->
+            ?ASSERT_ERROR(json:encode_key_value_list(NotList, Encode)),
+            ?ASSERT_ERROR(json:encode_key_value_list_checked(NotList, Encode))
+        end,
+        [none, {<<"a">>, 1, none}, [{<<"a">>, 1} | none], [{<<"a">>, 1} | {<<"b">>, 2, none}]]
+    ).
 
 test_encode_errors() ->
     ?ASSERT_ERROR(json:encode({a, tuple})),

@@ -781,7 +781,7 @@ encode_map(Map, Encoder) ->
     encode_object(fun maps:next/1, maps:iterator(Map), Encoder).
 
 -spec encode_key_value_list([{term(), term()}], encoder()) -> iodata().
-encode_key_value_list(List, Encoder) ->
+encode_key_value_list(List, Encoder) when is_list(List) ->
     encode_object(fun kv_next/1, List, Encoder).
 
 -spec encode_map_checked(map(), encoder()) -> iodata().
@@ -789,70 +789,68 @@ encode_map_checked(Map, Encoder) ->
     encode_object_checked(fun maps:next/1, maps:iterator(Map), Encoder).
 
 -spec encode_key_value_list_checked([{term(), term()}], encoder()) -> iodata().
-encode_key_value_list_checked(List, Encoder) ->
+encode_key_value_list_checked(List, Encoder) when is_list(List) ->
     encode_object_checked(fun kv_next/1, List, Encoder).
 
+%% The third element of what IterFun returns is its next argument. With
+%% maps:next/1, it can also be what it would return: do not call it then.
+encode_object(IterFun, {Key, Value, Next}, Encoder) ->
+    [
+        ${,
+        encode_key(Key, Encoder),
+        $:,
+        Encoder(Value, Encoder)
+        | encode_object_rest(IterFun, Next, Encoder)
+    ];
+encode_object(_IterFun, none, _Encoder) ->
+    <<"{}">>;
 encode_object(IterFun, State, Encoder) ->
-    case IterFun(State) of
-        none ->
-            <<"{}">>;
-        {Key, Value, Next} ->
-            [
-                ${,
-                encode_key(Key, Encoder),
-                $:,
-                Encoder(Value, Encoder)
-                | encode_object_rest(IterFun, Next, Encoder)
-            ]
-    end.
+    encode_object(IterFun, IterFun(State), Encoder).
 
+encode_object_rest(IterFun, {Key, Value, Next}, Encoder) ->
+    [
+        $,,
+        encode_key(Key, Encoder),
+        $:,
+        Encoder(Value, Encoder)
+        | encode_object_rest(IterFun, Next, Encoder)
+    ];
+encode_object_rest(_IterFun, none, _Encoder) ->
+    [$}];
 encode_object_rest(IterFun, State, Encoder) ->
-    case IterFun(State) of
-        none ->
-            [$}];
-        {Key, Value, Next} ->
-            [
-                $,,
-                encode_key(Key, Encoder),
-                $:,
-                Encoder(Value, Encoder)
-                | encode_object_rest(IterFun, Next, Encoder)
-            ]
-    end.
+    encode_object_rest(IterFun, IterFun(State), Encoder).
 
+encode_object_checked(IterFun, {Key, Value, Next}, Encoder) ->
+    EncodedKey = iolist_to_binary(encode_key(Key, Encoder)),
+    [
+        ${,
+        EncodedKey,
+        $:,
+        Encoder(Value, Encoder)
+        | encode_object_rest_checked(IterFun, Next, Encoder, #{EncodedKey => Key})
+    ];
+encode_object_checked(_IterFun, none, _Encoder) ->
+    <<"{}">>;
 encode_object_checked(IterFun, State, Encoder) ->
-    case IterFun(State) of
-        none ->
-            <<"{}">>;
-        {Key, Value, Next} ->
-            EncodedKey = iolist_to_binary(encode_key(Key, Encoder)),
-            [
-                ${,
-                EncodedKey,
-                $:,
-                Encoder(Value, Encoder)
-                | encode_object_rest_checked(IterFun, Next, Encoder, #{EncodedKey => Key})
-            ]
-    end.
+    encode_object_checked(IterFun, IterFun(State), Encoder).
 
+encode_object_rest_checked(IterFun, {Key, Value, Next}, Encoder, Seen) ->
+    EncodedKey = iolist_to_binary(encode_key(Key, Encoder)),
+    case Seen of
+        #{EncodedKey := _} -> error({duplicate_key, Key});
+        _ -> ok
+    end,
+    [
+        $,,
+        EncodedKey,
+        $:,
+        Encoder(Value, Encoder)
+        | encode_object_rest_checked(IterFun, Next, Encoder, Seen#{EncodedKey => Key})
+    ];
+encode_object_rest_checked(_IterFun, none, _Encoder, _Seen) ->
+    [$}];
 encode_object_rest_checked(IterFun, State, Encoder, Seen) ->
-    case IterFun(State) of
-        none ->
-            [$}];
-        {Key, Value, Next} ->
-            EncodedKey = iolist_to_binary(encode_key(Key, Encoder)),
-            case Seen of
-                #{EncodedKey := _} -> error({duplicate_key, Key});
-                _ -> ok
-            end,
-            [
-                $,,
-                EncodedKey,
-                $:,
-                Encoder(Value, Encoder)
-                | encode_object_rest_checked(IterFun, Next, Encoder, Seen#{EncodedKey => Key})
-            ]
-    end.
+    encode_object_rest_checked(IterFun, IterFun(State), Encoder, Seen).
 
 encode_key(Key, Encoder) when is_binary(Key) -> Encoder(Key, Encoder);
 encode_key(Key, Encoder) when is_atom(Key) -> Encoder(atom_to_binary(Key, utf8), Encoder);
@@ -860,4 +858,4 @@ encode_key(Key, _Encoder) when is_integer(Key) -> encode_binary(integer_to_binar
 encode_key(Key, _Encoder) when is_float(Key) -> encode_binary(float_to_binary(Key, [short])).
 
 kv_next([]) -> none;
-kv_next([{K, V} | T]) -> {K, V, T}.
+kv_next([{K, V} | T]) when is_list(T) -> {K, V, T}.

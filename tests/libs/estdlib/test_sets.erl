@@ -40,6 +40,7 @@ test() ->
     ok = test_filter(),
     ok = test_map(),
     ok = test_filtermap(),
+    ok = test_sizes(),
     ok.
 
 test_from_list() ->
@@ -184,3 +185,60 @@ test_filtermap() ->
         true
     ),
     ok.
+
+%% Compare with the same operations on lists, for sets of various sizes with
+%% various proportions of common elements. On AtomVM, sets built with from_list
+%% are flat maps whatever their size, and large ones built with add_element are
+%% hash maps.
+test_sizes() ->
+    Sizes = [0, 1, 3, 8, 9, 30, 41, 129, 1000],
+    lists:foreach(
+        fun({N1, N2, Offset}) ->
+            L1 = lists:seq(1, N1),
+            L2 = lists:seq(Offset + 1, Offset + N2),
+            lists:foreach(
+                fun({S1, S2}) -> check_pair(S1, L1, S2, L2) end,
+                [
+                    {sets:from_list(L1, [{version, 2}]), sets:from_list(L2, [{version, 2}])},
+                    {add_all(L1), add_all(L2)}
+                ]
+            )
+        end,
+        [{N1, N2, Offset} || N1 <- Sizes, N2 <- Sizes, Offset <- offsets(N1)]
+    ),
+    lists:foreach(
+        fun(N) ->
+            L = lists:seq(1, N),
+            check_single(sets:from_list(L, [{version, 2}]), L),
+            check_single(add_all(L), L)
+        end,
+        Sizes
+    ).
+
+%% From all to none of the elements in common
+offsets(N) ->
+    lists:usort([0, N div 10, N div 2, N]).
+
+add_all(L) ->
+    lists:foldl(fun sets:add_element/2, sets:new([{version, 2}]), L).
+
+check_pair(S1, L1, S2, L2) ->
+    Common = [E || E <- L1, sets:is_element(E, S2)],
+    Only1 = [E || E <- L1, not sets:is_element(E, S2)],
+    check_elements(sets:intersection(S1, S2), Common),
+    check_elements(sets:subtract(S1, S2), Only1),
+    check_elements(sets:union(S1, S2), lists:usort(L1 ++ L2)),
+    ?ASSERT_EQUALS(sets:is_disjoint(S1, S2), Common =:= []),
+    ?ASSERT_EQUALS(sets:is_subset(S1, S2), Only1 =:= []),
+    %% The arguments are not modified
+    check_elements(S1, L1),
+    check_elements(S2, L2).
+
+check_single(S, L) ->
+    ?ASSERT_EQUALS(lists:sort(sets:fold(fun(E, Acc) -> [E | Acc] end, [], S)), L),
+    check_elements(sets:filter(fun(E) -> E rem 3 =:= 0 end, S), [E || E <- L, E rem 3 =:= 0]),
+    check_elements(sets:map(fun(E) -> -E end, S), lists:sort([-E || E <- L])).
+
+check_elements(S, Expected) ->
+    ?ASSERT_EQUALS(sets:size(S), length(Expected)),
+    ?ASSERT_EQUALS(lists:sort(sets:to_list(S)), Expected).
