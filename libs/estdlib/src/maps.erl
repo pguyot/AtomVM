@@ -78,7 +78,7 @@
 -opaque iterator(Key, Value) ::
     {Key, Value, iterator()}
     | none
-    | nonempty_improper_list(non_neg_integer(), #{Key => Value})
+    | nonempty_improper_list(integer(), #{Key => Value})
     | nonempty_improper_list(list(Key), #{Key => Value}).
 -type iterator() :: iterator(Key :: any(), Value :: any()).
 -type iterator_order(Key) :: undefined | ordered | reversed | fun((Key, Key) -> boolean()).
@@ -173,9 +173,14 @@ iterator(Map) ->
 -spec iterator(Map :: #{Key => Value}, Order :: iterator_order()) -> iterator(Key, Value).
 iterator(Map, undefined) when is_map(Map) ->
     [0 | Map];
-iterator(Map, Order) when is_map(Map) ->
-    Keys = iterate_keys(maps:next(maps:iterator(Map)), Order, []),
-    [Keys | Map];
+iterator(Map, ordered) when is_map(Map) ->
+    [lists:sort(?MODULE:keys(Map)) | Map];
+iterator(Map, reversed) when is_map(Map) ->
+    [lists:reverse(lists:sort(?MODULE:keys(Map))) | Map];
+iterator(Map, CmpFun) when is_map(Map) andalso is_function(CmpFun, 2) ->
+    [lists:sort(CmpFun, ?MODULE:keys(Map)) | Map];
+iterator(Map, _Order) when is_map(Map) ->
+    error(badarg);
 iterator(Map, _Order) ->
     error({badmap, Map}).
 
@@ -193,8 +198,18 @@ iterator(Map, _Order) ->
 %%-----------------------------------------------------------------------------
 -spec next(Iterator :: iterator(Key, Value)) ->
     {Key, Value, iterator(Key, Value)} | none.
-next([_Pos | _Map] = _Iterator) ->
-    erlang:nif_error(undefined).
+next({_Key, _Value, _NextIterator} = Iterator) ->
+    %% erts_internal:map_next/3 returns several associations at once: the next
+    %% ones are already there.
+    Iterator;
+next([0 | Map]) when map_size(Map) =:= 0 ->
+    none;
+next([Path | Map]) ->
+    erts_internal:map_next(Path, Map, iterator);
+next(none) ->
+    none;
+next(_Iterator) ->
+    error(badarg).
 
 %%-----------------------------------------------------------------------------
 %% @returns a new map
@@ -216,10 +231,8 @@ new() ->
 %% @end
 %%-----------------------------------------------------------------------------
 -spec keys(Map :: #{Key => _Value}) -> [Key].
-keys(Map) when is_map(Map) ->
-    iterate_keys(maps:next(maps:iterator(Map)), undefined, []);
-keys(Map) ->
-    error({badmap, Map}).
+keys(_Map) ->
+    erlang:nif_error(undefined).
 
 %%-----------------------------------------------------------------------------
 %% @param   Map     the map
@@ -232,10 +245,8 @@ keys(Map) ->
 %% @end
 %%-----------------------------------------------------------------------------
 -spec values(Map :: #{_Key => Value}) -> [Value].
-values(Map) when is_map(Map) ->
-    iterate_values(maps:next(maps:iterator(Map)), []);
-values(Map) ->
-    error({badmap, Map}).
+values(_Map) ->
+    erlang:nif_error(undefined).
 
 %%-----------------------------------------------------------------------------
 %% @param   MapOrIterator     the map or iterator
@@ -254,10 +265,16 @@ to_list(Map) when is_map(Map) ->
     %% keys/1 and values/1 are nifs walking the map once each, which beats
     %% stepping the Erlang iterator protocol per entry.
     zip_kv(?MODULE:keys(Map), ?MODULE:values(Map));
-to_list(Iterator) when is_list(Iterator) andalso is_map(tl(Iterator)) ->
-    iterate_entries(maps:next(Iterator), []);
-to_list(Map) ->
-    error({badmap, Map}).
+to_list(Iterator) ->
+    to_list_1(Iterator, Iterator).
+
+%% @private
+to_list_1({Key, Value, Next}, Iterator) ->
+    [{Key, Value} | to_list_1(Next, Iterator)];
+to_list_1(none, _Iterator) ->
+    [];
+to_list_1(Next, Iterator) ->
+    to_list_1(refill(Next, Iterator), Iterator).
 
 %% @private
 zip_kv([K | Ks], [V | Vs]) -> [{K, V} | zip_kv(Ks, Vs)];
@@ -333,15 +350,24 @@ find(Key, Map) ->
     MapOrIterator :: map_or_iterator(Key, Value)
 ) -> #{Key => Value}.
 filter(Pred, Map) when is_function(Pred, 2) andalso is_map(Map) ->
-    ?MODULE:from_list(filter_kv(Pred, ?MODULE:keys(Map), ?MODULE:values(Map)));
-filter(Pred, [Pos | Map] = Iterator) when
-    is_function(Pred, 2) andalso (is_integer(Pos) orelse is_list(Pos)) andalso is_map(Map)
-->
-    iterate_filter(Pred, maps:next(Iterator), ?MODULE:new());
+    ?MODULE:from_list(filter_1(Pred, next([0 | Map]), Map));
+filter(Pred, Iterator) when is_function(Pred, 2) ->
+    ?MODULE:from_list(filter_1(Pred, Iterator, Iterator));
 filter(_Pred, Map) when not is_map(Map) ->
     error({badmap, Map});
 filter(_Pred, _Map) ->
     error(badarg).
+
+%% @private
+filter_1(Pred, {Key, Value, Next}, MapOrIterator) ->
+    case Pred(Key, Value) of
+        true -> [{Key, Value} | filter_1(Pred, Next, MapOrIterator)];
+        _ -> filter_1(Pred, Next, MapOrIterator)
+    end;
+filter_1(_Pred, none, _MapOrIterator) ->
+    [];
+filter_1(Pred, Next, MapOrIterator) ->
+    filter_1(Pred, refill(Next, MapOrIterator), MapOrIterator).
 
 %%-----------------------------------------------------------------------------
 %% @param   Fun     function over which to fold values
@@ -364,17 +390,21 @@ filter(_Pred, _Map) ->
     MapOrIterator :: map_or_iterator(Key, Value)
 ) -> Accum.
 fold(Fun, Init, Map) when is_function(Fun, 3) andalso is_map(Map) ->
-    %% keys/1 and values/1 are nifs walking the map once each; folding the two
-    %% resulting lists avoids a maps:next/1 call per entry.
-    fold_kv(Fun, Init, ?MODULE:keys(Map), ?MODULE:values(Map));
-fold(Fun, Init, [Pos | Map] = Iterator) when
-    is_function(Fun, 3) andalso (is_integer(Pos) orelse is_list(Pos)) andalso is_map(Map)
-->
-    iterate_fold(Fun, maps:next(Iterator), Init);
+    fold_1(Fun, Init, next([0 | Map]), Map);
+fold(Fun, Init, Iterator) when is_function(Fun, 3) ->
+    fold_1(Fun, Init, Iterator, Iterator);
 fold(_Fun, _Init, Map) when not is_map(Map) ->
     error({badmap, Map});
 fold(_Fun, _Init, _Map) ->
     error(badarg).
+
+%% @private
+fold_1(Fun, Accum, {Key, Value, Next}, MapOrIterator) ->
+    fold_1(Fun, Fun(Key, Value, Accum), Next, MapOrIterator);
+fold_1(_Fun, Accum, none, _MapOrIterator) ->
+    Accum;
+fold_1(Fun, Accum, Next, MapOrIterator) ->
+    fold_1(Fun, Accum, refill(Next, MapOrIterator), MapOrIterator).
 
 %%-----------------------------------------------------------------------------
 %% @param   Fun     function to call with every key-value pair
@@ -393,15 +423,22 @@ fold(_Fun, _Init, _Map) ->
     MapOrIterator :: map_or_iterator(Key, Value)
 ) -> ok.
 foreach(Fun, Map) when is_function(Fun, 2) andalso is_map(Map) ->
-    iterate_foreach(Fun, maps:next(maps:iterator(Map)));
-foreach(Fun, [Pos | Map] = Iterator) when
-    is_function(Fun, 2) andalso (is_integer(Pos) orelse is_list(Pos)) andalso is_map(Map)
-->
-    iterate_foreach(Fun, maps:next(Iterator));
+    foreach_1(Fun, next([0 | Map]), Map);
+foreach(Fun, Iterator) when is_function(Fun, 2) ->
+    foreach_1(Fun, Iterator, Iterator);
 foreach(_Fun, Map) when not is_map(Map) ->
     error({badmap, Map});
 foreach(_Fun, _Map) ->
     error(badarg).
+
+%% @private
+foreach_1(Fun, {Key, Value, Next}, MapOrIterator) ->
+    _ = Fun(Key, Value),
+    foreach_1(Fun, Next, MapOrIterator);
+foreach_1(_Fun, none, _MapOrIterator) ->
+    ok;
+foreach_1(Fun, Next, MapOrIterator) ->
+    foreach_1(Fun, refill(Next, MapOrIterator), MapOrIterator).
 
 %%-----------------------------------------------------------------------------
 %% @param   List    the list of keys of the map that will be created
@@ -427,17 +464,22 @@ from_keys(List, _Value) when is_list(List) ->
 -spec map(Fun :: fun((Key, Value) -> MappedValue), Map :: map_or_iterator(Key, Value)) ->
     #{Key => MappedValue}.
 map(Fun, Map) when is_function(Fun, 2) andalso is_map(Map) ->
-    %% Build the result in one from_list/1 pass: the previous accumulator
-    %% (Acc#{K => V} per entry) re-built the map on every entry.
-    ?MODULE:from_list(map_kv(Fun, ?MODULE:keys(Map), ?MODULE:values(Map)));
-map(Fun, [Pos | Map] = Iterator) when
-    is_function(Fun, 2) andalso (is_integer(Pos) orelse is_list(Pos)) andalso is_map(Map)
-->
-    iterate_map(Fun, maps:next(Iterator), ?MODULE:new());
+    %% Build the result in one from_list/1 pass rather than one update per entry
+    ?MODULE:from_list(map_1(Fun, next([0 | Map]), Map));
+map(Fun, Iterator) when is_function(Fun, 2) ->
+    ?MODULE:from_list(map_1(Fun, Iterator, Iterator));
 map(_Fun, Map) when not is_map(Map) ->
     error({badmap, Map});
 map(_Fun, _Map) ->
     error(badarg).
+
+%% @private
+map_1(Fun, {Key, Value, Next}, MapOrIterator) ->
+    [{Key, Fun(Key, Value)} | map_1(Fun, Next, MapOrIterator)];
+map_1(_Fun, none, _MapOrIterator) ->
+    [];
+map_1(Fun, Next, MapOrIterator) ->
+    map_1(Fun, refill(Next, MapOrIterator), MapOrIterator).
 
 %%-----------------------------------------------------------------------------
 %% @param   Map1  a map
@@ -451,12 +493,8 @@ map(_Fun, _Map) ->
 %% @end
 %%-----------------------------------------------------------------------------
 -spec merge(Map1 :: #{Key => Value}, Map2 :: #{Key => Value}) -> #{Key => Value}.
-merge(Map1, Map2) when is_map(Map1) andalso is_map(Map2) ->
-    iterate_merge(maps:next(maps:iterator(Map2)), Map1);
-merge(Map1, _Map2) when not is_map(Map1) ->
-    error({badmap, Map1});
-merge(_Map1, Map2) when not is_map(Map2) ->
-    error({badmap, Map2}).
+merge(_Map1, _Map2) ->
+    erlang:nif_error(undefined).
 
 %%-----------------------------------------------------------------------------
 %% @param   Combiner  a function to merge values from Map1 and Map2 if a key exists in both maps
@@ -474,11 +512,24 @@ merge(_Map1, Map2) when not is_map(Map2) ->
     Combiner :: fun((Key, Value, Value) -> Value), Map1 :: #{Key => Value}, Map2 :: #{Key => Value}
 ) -> #{Key => Value}.
 merge_with(Combiner, Map1, Map2) when is_map(Map1) andalso is_map(Map2) ->
-    iterate_merge_with(Combiner, maps:next(maps:iterator(Map1)), Map2);
+    merge_with_1(Combiner, next([0 | Map1]), Map2);
 merge_with(_Combiner, Map1, _Map2) when not is_map(Map1) ->
     error({badmap, Map1});
 merge_with(_Combiner, _Map1, Map2) when not is_map(Map2) ->
     error({badmap, Map2}).
+
+%% @private
+merge_with_1(Combiner, {Key, Value1, Next}, Accum) ->
+    case Accum of
+        #{Key := Value2} ->
+            merge_with_1(Combiner, Next, Accum#{Key := Combiner(Key, Value1, Value2)});
+        #{} ->
+            merge_with_1(Combiner, Next, Accum#{Key => Value1})
+    end;
+merge_with_1(_Combiner, none, Accum) ->
+    Accum;
+merge_with_1(Combiner, Next, Accum) ->
+    merge_with_1(Combiner, next(Next), Accum).
 
 %%-----------------------------------------------------------------------------
 %% @param   Key     the key to remove
@@ -496,19 +547,8 @@ merge_with(_Combiner, _Map1, Map2) when not is_map(Map2) ->
 %% @end
 %%-----------------------------------------------------------------------------
 -spec remove(Key, MapOrIterator :: map_or_iterator(Key, Value)) -> #{Key => Value}.
-remove(Key, Map) when is_map(Map) ->
-    case ?MODULE:is_key(Key, Map) of
-        true ->
-            iterate_remove(Key, maps:next(maps:iterator(Map)), ?MODULE:new());
-        _ ->
-            Map
-    end;
-remove(Key, [Pos | Map] = Iterator) when
-    (is_integer(Pos) orelse is_list(Pos)) andalso is_map(Map)
-->
-    iterate_remove(Key, maps:next(Iterator), ?MODULE:new());
-remove(_Key, Map) when not is_map(Map) ->
-    error({badmap, Map}).
+remove(_Key, _Map) ->
+    erlang:nif_error(undefined).
 
 %%-----------------------------------------------------------------------------
 %% @param   Key     the key to update
@@ -531,110 +571,15 @@ update(Key, Value, Map) ->
 %%
 
 %% @private
-iterate_keys(none, undefined, Accum) ->
-    lists:reverse(Accum);
-iterate_keys(none, ordered, Accum) ->
-    lists:sort(Accum);
-iterate_keys(none, reversed, Accum) ->
-    lists:reverse(lists:sort(Accum));
-iterate_keys(none, F, Accum) ->
-    lists:sort(F, Accum);
-iterate_keys({Key, _Value, Iterator}, Order, Accum) ->
-    iterate_keys(maps:next(Iterator), Order, [Key | Accum]).
-
-%% @private
-iterate_values(none, Accum) ->
-    lists:reverse(Accum);
-iterate_values({_Key, Value, Iterator}, Accum) ->
-    iterate_values(maps:next(Iterator), [Value | Accum]).
-
-%% @private
-iterate_entries(none, Accum) ->
-    lists:reverse(Accum);
-iterate_entries({Key, Value, Iterator}, Accum) ->
-    iterate_entries(maps:next(Iterator), [{Key, Value} | Accum]).
-
-%% @private
-iterate_filter(_Pred, none, Accum) ->
-    Accum;
-iterate_filter(Pred, {Key, Value, Iterator}, Accum) ->
-    NewAccum =
-        case Pred(Key, Value) of
-            true ->
-                Accum#{Key => Value};
-            _ ->
-                Accum
-        end,
-    iterate_filter(Pred, maps:next(Iterator), NewAccum).
-
-%% @private
-fold_kv(Fun, Acc, [K | Ks], [V | Vs]) ->
-    fold_kv(Fun, Fun(K, V, Acc), Ks, Vs);
-fold_kv(_Fun, Acc, [], []) ->
-    Acc.
-
-%% @private
-map_kv(Fun, [K | Ks], [V | Vs]) ->
-    [{K, Fun(K, V)} | map_kv(Fun, Ks, Vs)];
-map_kv(_Fun, [], []) ->
-    [].
-
-%% @private
-filter_kv(Pred, [K | Ks], [V | Vs]) ->
-    case Pred(K, V) of
-        true -> [{K, V} | filter_kv(Pred, Ks, Vs)];
-        _ -> filter_kv(Pred, Ks, Vs)
-    end;
-filter_kv(_Pred, [], []) ->
-    [].
-
-%% @private
-iterate_fold(_Fun, none, Accum) ->
-    Accum;
-iterate_fold(Fun, {Key, Value, Iterator}, Accum) ->
-    NewAccum = Fun(Key, Value, Accum),
-    iterate_fold(Fun, maps:next(Iterator), NewAccum).
-
-%% @private
-iterate_foreach(_Fun, none) ->
-    ok;
-iterate_foreach(Fun, {Key, Value, Iterator}) ->
-    _ = Fun(Key, Value),
-    iterate_foreach(Fun, maps:next(Iterator)).
-
-%% @private
-iterate_map(_Fun, none, Accum) ->
-    Accum;
-iterate_map(Fun, {Key, Value, Iterator}, Accum) ->
-    NewAccum = Accum#{Key => Fun(Key, Value)},
-    iterate_map(Fun, maps:next(Iterator), NewAccum).
-
-%% @private
-iterate_merge_with(_Combiner, none, Accum) ->
-    Accum;
-iterate_merge_with(Combiner, {Key, Value1, Iterator}, Accum) ->
-    case Accum of
-        #{Key := Value2} ->
-            iterate_merge_with(Combiner, maps:next(Iterator), Accum#{
-                Key := Combiner(Key, Value1, Value2)
-            });
-        #{} ->
-            iterate_merge_with(Combiner, maps:next(Iterator), Accum#{Key => Value1})
+%% Same as next/1, but if the iterator is invalid, the error is about the map or
+%% iterator that was given to the calling function.
+refill(Next, MapOrIterator) ->
+    try
+        next(Next)
+    catch
+        error:badarg ->
+            error({badmap, MapOrIterator})
     end.
-
-%% @private
-iterate_merge(none, Accum) ->
-    Accum;
-iterate_merge({Key, Value, Iterator}, Accum) ->
-    iterate_merge(maps:next(Iterator), Accum#{Key => Value}).
-
-%% @private
-iterate_remove(_Key, none, Accum) ->
-    Accum;
-iterate_remove(Key, {Key, _Value, Iterator}, Accum) ->
-    iterate_remove(Key, maps:next(Iterator), Accum);
-iterate_remove(Key, {OtherKey, Value, Iterator}, Accum) ->
-    iterate_remove(Key, maps:next(Iterator), Accum#{OtherKey => Value}).
 
 %% @private
 iterate_from_list([], Accum) ->

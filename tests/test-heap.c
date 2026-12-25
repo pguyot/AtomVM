@@ -685,6 +685,23 @@ void test_generational_gc_fragment_swap(void)
     globalcontext_destroy(glb);
 }
 
+struct ChampWalk
+{
+    const term *expected;
+    size_t visited;
+};
+
+static void check_champ_entry(term key, term value, void *arg)
+{
+    struct ChampWalk *walk = arg;
+    assert(term_to_int(value) == term_to_int(key) * 10 + 1);
+    if (walk->expected) {
+        assert(walk->expected[2 * walk->visited] == key);
+        assert(walk->expected[2 * walk->visited + 1] == value);
+    }
+    walk->visited++;
+}
+
 // Exercise the persistent CHAMP trie backing large maps: inserts in scrambled
 // order, lookups, removals down to empty, value updates, and a bulk build. GC
 // runs between inserts (the root is passed as a root), so this also checks the
@@ -745,32 +762,45 @@ void test_termmap_champ(void)
         assert(term_to_int(arr[2 * i + 1]) == i * 10 + 1);
     }
 
-    // A cursor walks the same entries; check it reaches all of them.
-    memset(arr, 0, 2 * (size_t) n * sizeof(term));
-    int visited = 0;
-    {
-        enum MemoryGCResult res = memory_ensure_free_with_roots(
-            ctx, termmap_champ_cursor_reserve(root, true), 1, &root, MEMORY_CAN_SHRINK);
-        assert(res == MEMORY_GC_OK);
-        term cursor = termmap_champ_cursor_first(root, &ctx->heap);
-        term key;
-        term value;
-        term next;
-        while (termmap_champ_cursor_next(cursor, &key, &value, &next, &ctx->heap)) {
-            assert(term_to_int(value) == term_to_int(key) * 10 + 1);
-            visited++;
-            cursor = next;
-            if (term_is_nil(cursor)) {
-                break;
-            }
-            // The heap is not reserved per step here, so stop before it can
-            // overflow: reaching every entry is checked by the sorted fill.
-            if (visited >= 64) {
-                break;
-            }
-        }
+    // Stopping and resuming the walk, whatever the number of entries visited at
+    // once, visits the same entries in the same order.
+    termmap_champ_fill_array(root, arr);
+    const size_t steps[] = { 1, 2, 7, 32, 1999, 2000, 2001 };
+    for (size_t s = 0; s < sizeof(steps) / sizeof(steps[0]); s++) {
+        struct ChampWalk walk = { .expected = arr, .visited = 0 };
+        avm_int64_t path = 0;
+        do {
+            size_t before = walk.visited;
+            avm_int64_t start = path;
+            bool valid = termmap_champ_foreach_from(root, &path, steps[s], check_champ_entry, &walk);
+            assert(valid);
+            assert(path != 0);
+            size_t left = (size_t) n - before;
+            size_t expected = left < steps[s] ? left : steps[s];
+            assert(walk.visited - before == expected);
+            // A path can be used again
+            walk.visited = before;
+            valid = termmap_champ_foreach_from(root, &start, steps[s], check_champ_entry, &walk);
+            assert(valid);
+            assert(start == path);
+        } while (path != -1);
+        assert(walk.visited == (size_t) n);
     }
-    assert(visited == 64);
+    // Anything can be passed as a path: it is rejected without visiting entries,
+    // or it is the path of an entry.
+    for (int i = 0; i < 100000; i++) {
+        x = x * 1103515245u + 12345u;
+        avm_int64_t path = i < 50000 ? (avm_int64_t) i : (avm_int64_t) (((uint64_t) x) << (x >> 27));
+        struct ChampWalk walk = { .expected = NULL, .visited = 0 };
+        bool valid = termmap_champ_foreach_from(root, &path, 3, check_champ_entry, &walk);
+        assert(walk.visited <= 3);
+        assert(valid == (walk.visited > 0));
+    }
+    avm_int64_t bad_paths[] = { -1, INT64_MIN, INT64_MAX };
+    for (size_t i = 0; i < sizeof(bad_paths) / sizeof(bad_paths[0]); i++) {
+        bool valid = termmap_champ_foreach_from(root, &bad_paths[i], 1, check_champ_entry, NULL);
+        assert(!valid);
+    }
     free(arr);
 
     // Update existing keys (value = key * 2), size unchanged.

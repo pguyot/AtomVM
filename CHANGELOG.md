@@ -215,6 +215,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0.5% on every backend
 - The JIT now loads the literals of a module without calling the runtime once they are built, on
   aarch64, x86_64 and arm32
+- `maps:next/1` is now an Erlang function which returns the next associations without calling
+  native code most of the time: as with OTP, the iterators returned by the new
+  `erts_internal:map_next/3` nif hold several associations. A map comprehension or `sets:fold/3`
+  over 1000 entries calls native code 32 times instead of 1001. `estdlib` and the VM have to be
+  updated together, as there is no nif for `maps:next/1` any longer
 
 ### Removed
 - Removed support for BEAM files compiled by OTP 26 with the `no_init_yregs`, `no_make_fun3`,
@@ -473,6 +478,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   spawner waiting forever
 - Fixed a lock never released when a driver task sends a message to a process that is dead, which could
   block the creation and the termination of processes
+- Fixed `maps:fold/3`, `maps:map/2`, `maps:filter/2`, `maps:foreach/2` and `maps:to_list/1`
+  raising `badmap` when given an iterator returned by `maps:next/1` for a map of more than 128
+  entries, or `none`
+- Fixed `maps:next/1` crashing the VM, or returning an entry that does not exist, instead of
+  raising `badarg` when given some invalid iterators
 
 ## [0.7.0-beta.0] - 2026-09-28
 

@@ -219,6 +219,7 @@ static term nif_erlang_localtime(Context *ctx, int argc, term argv[]);
 static term nif_erlang_timestamp_0(Context *ctx, int argc, term argv[]);
 static term nif_erts_debug_flat_size(Context *ctx, int argc, term argv[]);
 static term nif_erts_internal_cmp_term(Context *ctx, int argc, term argv[]);
+static term nif_erts_internal_map_next(Context *ctx, int argc, term argv[]);
 static term nif_erlang_process_flag(Context *ctx, int argc, term argv[]);
 static term nif_erlang_processes(Context *ctx, int argc, term argv[]);
 static term nif_erlang_process_info(Context *ctx, int argc, term argv[]);
@@ -328,7 +329,6 @@ static term nif_maps_merge(Context *ctx, int argc, term argv[]);
 static term nif_maps_remove(Context *ctx, int argc, term argv[]);
 static term nif_maps_keys(Context *ctx, int argc, term argv[]);
 static term nif_maps_values(Context *ctx, int argc, term argv[]);
-static term nif_maps_next(Context *ctx, int argc, term argv[]);
 static term nif_unicode_characters_to_list(Context *ctx, int argc, term argv[]);
 static term nif_unicode_characters_to_binary(Context *ctx, int argc, term argv[]);
 static term nif_erlang_lists_subtract(Context *ctx, int argc, term argv[]);
@@ -652,6 +652,11 @@ static const struct Nif flat_size_nif = {
 static const struct Nif erts_internal_cmp_term_nif = {
     .base.type = LeafNIFFunctionType,
     .nif_ptr = nif_erts_internal_cmp_term
+};
+
+static const struct Nif erts_internal_map_next_nif = {
+    .base.type = NIFFunctionType,
+    .nif_ptr = nif_erts_internal_map_next
 };
 
 static const struct Nif process_flag_nif = {
@@ -1100,10 +1105,6 @@ static const struct Nif maps_merge_nif = {
 static const struct Nif maps_remove_nif = {
     .base.type = NIFFunctionType,
     .nif_ptr = nif_maps_remove
-};
-static const struct Nif maps_next_nif = {
-    .base.type = NIFFunctionType,
-    .nif_ptr = nif_maps_next
 };
 static const struct Nif unicode_characters_to_list_nif = {
     .base.type = NIFFunctionType,
@@ -8968,112 +8969,146 @@ static term nif_maps_values(Context *ctx, int argc, term argv[])
     return maps_project(ctx, argv[0], MapsProjectValues);
 }
 
-static term nif_maps_next(Context *ctx, int argc, term argv[])
+// How many entries erts_internal:map_next/3 returns at once. They are walked in
+// Erlang without calling C again, but are allocated for nothing if the caller
+// stops early. The first call returns fewer of them: it is enough for most maps,
+// and a caller that only wants one entry of a large map stops there.
+#ifndef MAP_NEXT_FIRST_CHUNK
+#define MAP_NEXT_FIRST_CHUNK 8
+#endif
+#ifndef MAP_NEXT_CHUNK
+#define MAP_NEXT_CHUNK 32
+#endif
+
+// Entries as {K0, V0, {K1, V1, ... Next}}, where every element is an iterator
+struct MapEntriesChain
+{
+    Heap *heap;
+    term first;
+    // Where the iterator that follows the last entry goes
+    term *next;
+};
+
+static void map_entries_chain_init(struct MapEntriesChain *chain, Heap *heap)
+{
+    chain->heap = heap;
+    chain->first = NONE_ATOM;
+    chain->next = &chain->first;
+}
+
+static void map_entries_chain_append(term key, term value, void *arg)
+{
+    struct MapEntriesChain *chain = arg;
+    term entry = term_alloc_tuple(3, chain->heap);
+    term_put_tuple_element(entry, 0, key);
+    term_put_tuple_element(entry, 1, value);
+    term_put_tuple_element(entry, 2, NONE_ATOM);
+    *chain->next = entry;
+    chain->next = term_to_term_ptr(entry) + 3;
+}
+
+// The iterator is [Keys | Map], from maps:iterator/2. It does not tell the first
+// call from the next ones.
+static term map_next_ordered(Context *ctx, term argv[])
+{
+    size_t count = 0;
+    term keys = argv[0];
+    while (count < MAP_NEXT_FIRST_CHUNK && term_is_nonempty_list(keys)) {
+        keys = term_get_list_tail(keys);
+        count++;
+    }
+    VALIDATE_VALUE(keys, term_is_list);
+
+    size_t heap_size = count * TUPLE_SIZE(3) + CONS_SIZE;
+    if (UNLIKELY(memory_ensure_free_with_roots(ctx, heap_size, 2, argv, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
+        RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+    }
+    keys = argv[0];
+    term map = argv[1];
+
+    struct MapEntriesChain chain;
+    map_entries_chain_init(&chain, &ctx->heap);
+    for (size_t i = 0; i < count; i++) {
+        term key = term_get_list_head(keys);
+        term value = term_get_map_assoc(map, key, ctx->global);
+        if (UNLIKELY(term_is_invalid_term(value))) {
+            RAISE_ERROR(BADARG_ATOM);
+        }
+        map_entries_chain_append(key, value, &chain);
+        keys = term_get_list_tail(keys);
+    }
+    if (!term_is_nil(keys)) {
+        *chain.next = term_list_prepend(keys, map, &ctx->heap);
+    }
+    return chain.first;
+}
+
+static term nif_erts_internal_map_next(Context *ctx, int argc, term argv[])
 {
     UNUSED(argc);
 
-    if (argv[0] == NONE_ATOM) {
-        return NONE_ATOM;
-    }
-
-    term iterator = argv[0];
-
-    // An already-materialized {K, V, Iterator} triple is itself an iterator
-    // and next/1 returns it unchanged (maps:next/1's first clause in OTP,
-    // and part of the documented iterator() type). AtomVM raised badarg.
-    if (term_is_tuple(iterator) && term_get_tuple_arity(iterator) == 3) {
-        return iterator;
-    }
-
-    VALIDATE_VALUE(iterator, term_is_nonempty_list);
-
-    term post = term_get_list_head(iterator);
-    term map = term_get_list_tail(iterator);
+    term path = argv[0];
+    term map = argv[1];
     VALIDATE_VALUE(map, term_is_map);
-
-    // A hash-map cursor's post is a 1-tuple {Stack}; accept it before the
-    // generic integer/list validation below rejects it.
-    bool is_walk_cursor = term_is_tuple(post) && term_get_tuple_arity(post) == 1;
-    if (UNLIKELY(!term_is_integer(post) && !term_is_list(post) && !is_walk_cursor)) {
+    if (UNLIKELY(argv[2] != ITERATOR_ATOM)) {
         RAISE_ERROR(BADARG_ATOM);
     }
-
-    // Tree-backed maps: iterate with a lazy in-order cursor. The cursor is a
-    // 1-tuple {Stack} of {Node, Index} frames; an integer post (from
-    // maps:iterator/1) starts one. Materialising the whole [K0,V0,..] list on
-    // the first step instead cost 4*size words before the caller saw a single
-    // entry, which callers that take only a few entries never got back.
-    if (term_is_map_hash(map) && (term_is_integer(post) || is_walk_cursor)) {
-        bool first = term_is_integer(post);
-        if (first && term_get_map_size(map) == 0) {
-            return NONE_ATOM;
-        }
-        size_t reserve = termmap_champ_cursor_reserve(term_get_map_hash_root(map), first)
-            + TUPLE_SIZE(3) + CONS_SIZE;
-        if (UNLIKELY(memory_ensure_free_with_roots(ctx, reserve, 1, &iterator, MEMORY_CAN_SHRINK)
-                != MEMORY_GC_OK)) {
-            RAISE_ERROR(OUT_OF_MEMORY_ATOM);
-        }
-        // Re-read through the rooted iterator: a GC above may have moved both.
-        map = term_get_list_tail(iterator);
-        post = term_get_list_head(iterator);
-        term cursor = first ? termmap_champ_cursor_first(term_get_map_hash_root(map), &ctx->heap)
-                            : term_get_tuple_element(post, 0);
-        term key;
-        term value;
-        term next_cursor;
-        if (!termmap_champ_cursor_next(cursor, &key, &value, &next_cursor, &ctx->heap)) {
-            return NONE_ATOM;
-        }
-        term wrapper = term_alloc_tuple(1, &ctx->heap);
-        term_put_tuple_element(wrapper, 0, next_cursor);
-        term next_iterator = term_list_prepend(wrapper, map, &ctx->heap);
-        term ret = term_alloc_tuple(3, &ctx->heap);
-        term_put_tuple_element(ret, 0, key);
-        term_put_tuple_element(ret, 1, value);
-        term_put_tuple_element(ret, 2, next_iterator);
-        return ret;
+    if (term_is_list(path)) {
+        return map_next_ordered(ctx, argv);
     }
+    VALIDATE_VALUE(path, term_is_int64);
 
-    int pos;
-    if (term_is_integer(post)) {
-        int size = term_get_map_size(map);
-        pos = term_to_int(post);
-        if (pos >= size) {
-            return NONE_ATOM;
+    // The position of an entry in a flat map, or a path in the trie which is
+    // negated to tell it from a position: a map that is backed by a trie is flat
+    // once encoded and decoded, and the entries are then in another order.
+    avm_int64_t pos = term_to_int64(path);
+    size_t size = term_get_map_size(map);
+    size_t count = pos == 0 ? MAP_NEXT_FIRST_CHUNK : MAP_NEXT_CHUNK;
+    bool is_hash = term_is_map_hash(map);
+    if (!is_hash) {
+        if (UNLIKELY(pos < 0 || pos > (avm_int64_t) size)) {
+            RAISE_ERROR(BADARG_ATOM);
         }
-    } else if (term_is_nil(post)) {
+        size -= (size_t) pos;
+    }
+    if (size == 0) {
         return NONE_ATOM;
-    } else {
-        pos = term_find_map_pos(map, term_get_list_head(post), ctx->global);
-        if (pos == TERM_MAP_NOT_FOUND) {
-            return NONE_ATOM;
-        }
+    }
+    if (count > size) {
+        count = size;
     }
 
-    if (UNLIKELY(memory_ensure_free_with_roots(ctx, 6, 1, &iterator, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
+    size_t heap_size = count * TUPLE_SIZE(3) + CONS_SIZE + (is_hash ? BOXED_INT64_SIZE : 0);
+    if (UNLIKELY(memory_ensure_free_with_roots(ctx, heap_size, 2, argv, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
         RAISE_ERROR(OUT_OF_MEMORY_ATOM);
     }
+    map = argv[1];
 
-    // recompute all the terms we need (after possible GC)
-    map = term_get_list_tail(iterator);
-    post = term_get_list_head(iterator);
-    term key = term_get_map_key(map, pos);
-    term value = term_get_map_value(map, pos);
-    term next_pos;
-    if (term_is_integer(post)) {
-        next_pos = term_from_int(pos + 1);
+    struct MapEntriesChain chain;
+    map_entries_chain_init(&chain, &ctx->heap);
+    bool has_more;
+    if (is_hash) {
+        // Unsigned as the caller may have given any integer
+        avm_int64_t champ_path = (avm_int64_t) (0 - (avm_uint64_t) pos);
+        if (UNLIKELY(!termmap_champ_foreach_from(
+                term_get_map_hash_root(map), &champ_path, count, map_entries_chain_append, &chain))) {
+            RAISE_ERROR(BADARG_ATOM);
+        }
+        has_more = champ_path >= 0;
+        pos = -champ_path;
     } else {
-        next_pos = term_get_list_tail(post);
+        for (size_t i = 0; i < count; i++) {
+            int entry = (int) pos + (int) i;
+            map_entries_chain_append(term_get_map_key(map, entry), term_get_map_value(map, entry), &chain);
+        }
+        has_more = count < size;
+        pos += (avm_int64_t) count;
     }
-
-    term next_iterator = term_list_prepend(next_pos, map, &ctx->heap);
-    term ret = term_alloc_tuple(3, &ctx->heap);
-    term_put_tuple_element(ret, 0, key);
-    term_put_tuple_element(ret, 1, value);
-    term_put_tuple_element(ret, 2, next_iterator);
-
-    return ret;
+    if (has_more) {
+        term next_path = term_make_maybe_boxed_int64(pos, &ctx->heap);
+        *chain.next = term_list_prepend(next_path, map, &ctx->heap);
+    }
+    return chain.first;
 }
 
 static bool encoding_from_atom(term encoding_atom, enum CharDataEncoding *encoding)

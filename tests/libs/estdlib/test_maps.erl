@@ -41,6 +41,11 @@ test() ->
     ok = test_large_map_as_key(),
     ok = test_large_map_exact_update(),
     ok = test_iterator(),
+    ok = test_next(),
+    ok = test_used_iterators(),
+    ok = test_invalid_iterators(),
+    ok = test_iteration_error_in_fun(),
+    ok = test_iteration_gc(),
     HasIterator2 =
         case erlang:system_info(machine) of
             "BEAM" ->
@@ -53,7 +58,9 @@ test() ->
             ok = test_iterator_2_undefined(),
             ok = test_iterator_2_ordered(),
             ok = test_iterator_2_reversed(),
-            ok = test_iterator_2_f();
+            ok = test_iterator_2_f(),
+            ok = test_iterator_2_large(),
+            ok = test_iterator_2_badarg();
         false ->
             ok
     end,
@@ -266,6 +273,266 @@ test_iterator() ->
     EmptyIterator = maps:iterator(EmptyMap),
     none = maps:next(EmptyIterator),
 
+    ok.
+
+%% maps:next/1 returns several associations at once, and the number of
+%% associations depends on the map: use sizes around what it may be, as well as
+%% flat and hash maps, on AtomVM and on BEAM.
+iteration_sizes() ->
+    [0, 1, 2, 3, 7, 8, 9, 30, 32, 33, 39, 40, 41, 128, 129, 1000].
+
+iteration_map(N) ->
+    maps:from_list([{I, {value, [I]}} || I <- lists:seq(1, N)]).
+
+walk(Iterator) ->
+    case maps:next(Iterator) of
+        {K, V, Next} -> [{K, V} | walk(Next)];
+        none -> []
+    end.
+
+%% The associations that remain after having taken the first ones
+skip(0, Iterator) ->
+    Iterator;
+skip(N, Iterator) ->
+    case maps:next(Iterator) of
+        {_K, _V, Next} -> skip(N - 1, Next);
+        none -> none
+    end.
+
+test_next() ->
+    lists:foreach(
+        fun(N) ->
+            Map = iteration_map(N),
+            Iterator = maps:iterator(Map),
+            [_Path | Map] = Iterator,
+            Entries = walk(Iterator),
+            ?ASSERT_EQUALS(length(Entries), N),
+            ?ASSERT_EQUALS(lists:sort(Entries), lists:sort(maps:to_list(Map))),
+            ?ASSERT_EQUALS(Entries, maps:to_list(Iterator)),
+            check_next(Iterator, Entries)
+        end,
+        iteration_sizes()
+    ),
+    none = maps:next(id(none)),
+    {a, b, none} = maps:next(id({a, b, none})),
+    lists:foreach(
+        fun(Garbage) ->
+            ?ASSERT_ERROR(maps:next(Garbage), badarg)
+        end,
+        [
+            foo,
+            0,
+            [],
+            {},
+            {a, b},
+            {a, b, c, d},
+            #{a => 1},
+            <<>>,
+            self(),
+            [0],
+            [0 | foo],
+            [foo | #{a => 1}],
+            [{a} | #{a => 1}],
+            [{[]} | iteration_map(1000)],
+            [[missing] | #{a => 1}],
+            [[missing] | iteration_map(1000)],
+            [2 | #{a => 1}],
+            [-1 | #{a => 1}]
+        ]
+    ),
+    ok.
+
+%% Every iterator met on the way gives the same associations when used again,
+%% including when it was kept in the meantime, or copied. How many associations
+%% are returned at once may vary.
+check_next(Iterator, Entries) ->
+    Iterators = check_next_1(Iterator, Entries, []),
+    put(iterators, Iterators),
+    self() ! {iterators, get(iterators)},
+    receive
+        {iterators, Received} -> ok
+    end,
+    lists:foreach(
+        fun({Kept, First}) -> ?ASSERT_EQUALS(first(Kept), First) end,
+        erase(iterators) ++ Received
+    ).
+
+check_next_1(Iterator, Entries, Acc) ->
+    First = first(Iterator),
+    ?ASSERT_EQUALS(first(Iterator), First),
+    Next = maps:next(Iterator),
+    %% What is returned is an iterator as well
+    Next = maps:next(Next),
+    case {Next, Entries} of
+        {none, []} ->
+            [{Iterator, First} | Acc];
+        {{K, V, NextIterator}, [{K, V} | T]} when length(Acc) < 100 ->
+            check_next_1(NextIterator, T, [{Iterator, First} | Acc]);
+        {{K, V, NextIterator}, [{K, V} | T]} ->
+            check_next_1(NextIterator, T, Acc)
+    end.
+
+first(Iterator) ->
+    case maps:next(Iterator) of
+        {K, V, _Next} -> {K, V};
+        none -> none
+    end.
+
+%% Functions that accept an iterator go on with the associations that remain.
+test_used_iterators() ->
+    lists:foreach(
+        fun({N, Steps}) ->
+            lists:foreach(
+                fun(Step) ->
+                    Iterator = skip(Step, maps:iterator(iteration_map(N))),
+                    check_remaining(Iterator, N - Step),
+                    check_remaining(maps:next(Iterator), N - Step)
+                end,
+                Steps
+            )
+        end,
+        [
+            {0, [0]},
+            {1, [0, 1]},
+            {9, [0, 1, 7, 8, 9]},
+            {100, [0, 1, 7, 8, 9, 31, 32, 33, 40, 41, 99, 100]},
+            {1000, [0, 1, 7, 8, 9, 31, 32, 33, 40, 41, 500, 999, 1000]}
+        ]
+    ).
+
+check_remaining(Iterator, Expected) ->
+    Entries = maps:to_list(Iterator),
+    ?ASSERT_EQUALS(length(Entries), Expected),
+    ?ASSERT_EQUALS(Entries, walk(Iterator)),
+    ?ASSERT_EQUALS(
+        maps:fold(fun(K, V, Acc) -> [{K, V} | Acc] end, [], Iterator), lists:reverse(Entries)
+    ),
+    ?ASSERT_EQUALS(
+        maps:map(fun(K, _V) -> K + 1 end, Iterator),
+        maps:from_list([{K, K + 1} || {K, _V} <- Entries])
+    ),
+    ?ASSERT_EQUALS(
+        maps:filter(fun(K, _V) -> K rem 3 =:= 0 end, Iterator),
+        maps:from_list([{K, V} || {K, V} <- Entries, K rem 3 =:= 0])
+    ),
+    ok = maps:foreach(fun(K, V) -> self() ! {foreach, K, V} end, Iterator),
+    lists:foreach(
+        fun({K, V}) ->
+            receive
+                {foreach, K1, V1} -> ?ASSERT_EQUALS({K1, V1}, {K, V})
+            after 0 -> error({missing, K})
+            end
+        end,
+        Entries
+    ),
+    receive
+        {foreach, _, _} = Unexpected -> error(Unexpected)
+    after 0 -> ok
+    end.
+
+test_invalid_iterators() ->
+    Fold = fun(K, _V, Acc) -> [K | Acc] end,
+    True = fun(_K, _V) -> true end,
+    lists:foreach(
+        fun(Invalid) ->
+            ?ASSERT_ERROR(maps:fold(Fold, [], Invalid), {badmap, Invalid}),
+            ?ASSERT_ERROR(maps:map(True, Invalid), {badmap, Invalid}),
+            ?ASSERT_ERROR(maps:filter(True, Invalid), {badmap, Invalid}),
+            ?ASSERT_ERROR(maps:foreach(True, Invalid), {badmap, Invalid}),
+            ?ASSERT_ERROR(maps:to_list(Invalid), {badmap, Invalid})
+        end,
+        [
+            foo,
+            [],
+            {a, b},
+            [0 | foo],
+            [foo | #{a => 1}],
+            [2 | #{a => 1}],
+            [[missing] | #{a => 1}],
+            %% Only the iterator that follows is invalid
+            {a, b, foo},
+            {a, b, {c, d, [foo | #{a => 1}]}}
+        ]
+    ).
+
+%% An error raised by the function is not taken for an invalid iterator.
+test_iteration_error_in_fun() ->
+    lists:foreach(
+        fun(MapOrIterator) ->
+            Badarg = fun(_K, _V) -> error(badarg) end,
+            ?ASSERT_ERROR(
+                maps:fold(fun(_K, _V, _A) -> error(badarg) end, 0, MapOrIterator), badarg
+            ),
+            ?ASSERT_ERROR(maps:map(Badarg, MapOrIterator), badarg),
+            ?ASSERT_ERROR(maps:filter(Badarg, MapOrIterator), badarg),
+            ?ASSERT_ERROR(maps:foreach(Badarg, MapOrIterator), badarg)
+        end,
+        [#{a => 1}, maps:iterator(#{a => 1}), maps:next(maps:iterator(#{a => 1, b => 2}))]
+    ).
+
+%% Iterate in processes whose heap is always nearly full, so that getting the
+%% next associations collects garbage. Other terms must not be affected.
+test_iteration_gc() ->
+    HeapOptions =
+        case erlang:system_info(machine) of
+            "BEAM" -> [{fullsweep_after, 0}];
+            "ATOM" -> [{fullsweep_after, 0}, {atomvm_heap_growth, minimum}]
+        end,
+    lists:foreach(
+        fun(N) ->
+            {Pid, Ref} = spawn_opt(fun() -> iteration_gc(N) end, [monitor | HeapOptions]),
+            receive
+                {'DOWN', Ref, process, Pid, Reason} -> ?ASSERT_EQUALS(Reason, normal)
+            end
+        end,
+        [3, 30, 1000]
+    ).
+
+iteration_gc(N) ->
+    Map = iteration_map(N),
+    Live = {live, [N, <<N:32>>], #{N => {N}}},
+    Entries = lists:sort(maps:to_list(Map)),
+    ?ASSERT_EQUALS(lists:sort(walk(maps:iterator(Map))), Entries),
+    ?ASSERT_EQUALS(walk(maps:iterator(Map, ordered)), Entries),
+    ?ASSERT_EQUALS(
+        lists:sort(
+            maps:fold(
+                fun(K, V, Acc) ->
+                    %% Some garbage
+                    K = length(lists:seq(1, K rem 50)) + (K div 50) * 50,
+                    [{K, V} | Acc]
+                end,
+                [],
+                Map
+            )
+        ),
+        Entries
+    ),
+    ?ASSERT_EQUALS(maps:map(fun(_K, V) -> V end, Map), Map),
+    ?ASSERT_EQUALS(maps:filter(fun(_K, _V) -> true end, maps:iterator(Map)), Map),
+    ?ASSERT_EQUALS(Map, iteration_map(N)),
+    ?ASSERT_EQUALS(Live, {live, [N, <<N:32>>], #{N => {N}}}).
+
+test_iterator_2_large() ->
+    lists:foreach(
+        fun(N) ->
+            Map = iteration_map(N),
+            Ordered = lists:sort(maps:to_list(Map)),
+            Reversed = lists:reverse(Ordered),
+            ?ASSERT_EQUALS(walk(maps:iterator(Map, ordered)), Ordered),
+            ?ASSERT_EQUALS(walk(maps:iterator(Map, reversed)), Reversed),
+            ?ASSERT_EQUALS(walk(maps:iterator(Map, fun(A, B) -> A >= B end)), Reversed),
+            ?ASSERT_EQUALS(maps:to_list(maps:iterator(Map, ordered)), Ordered),
+            ?ASSERT_EQUALS(lists:sort(walk(maps:iterator(Map, undefined))), Ordered),
+            check_next(maps:iterator(Map, ordered), Ordered),
+            check_remaining(skip(N div 2, maps:iterator(Map, reversed)), N - N div 2)
+        end,
+        iteration_sizes()
+    ).
+
+test_iterator_2_badarg() ->
+    ?ASSERT_ERROR(maps:iterator(#{a => 1}, id(foo)), badarg),
+    ?ASSERT_ERROR(maps:iterator(#{a => 1}, fun(_) -> true end), badarg),
     ok.
 
 test_iterator_2_undefined() ->
@@ -738,7 +1005,55 @@ test_comprehension() ->
         [{a, 1}, {b, 2}]
     ),
 
+    lists:foreach(
+        fun(N) ->
+            Map = iteration_map(N),
+            check_comprehension(Map, maps:to_list(maps:iterator(Map))),
+            check_comprehension(maps:iterator(Map, ordered), lists:sort(maps:to_list(Map))),
+            %% Iterators that were already used, whatever is left
+            lists:foreach(
+                fun(Step) ->
+                    Iterator = skip(Step, maps:iterator(Map)),
+                    check_comprehension(Iterator, maps:to_list(Iterator)),
+                    check_comprehension(maps:next(Iterator), maps:to_list(Iterator))
+                end,
+                [Step || Step <- [0, 1, 7, 8, 9, 40, 41, 100, N], Step =< N]
+            )
+        end,
+        iteration_sizes()
+    ),
+
+    %% Nested generators, the inner one being started again each time
+    ?ASSERT_EQUALS(
+        lists:sort([{A, B} || A := _ <- iteration_map(10), B := _ <- iteration_map(10)]),
+        [{A, B} || A <- lists:seq(1, 10), B <- lists:seq(1, 10)]
+    ),
+
+    %% These are not generators
+    lists:foreach(
+        fun(Garbage) ->
+            ?ASSERT_ERROR([K || K := _ <- Garbage], {bad_generator, Garbage})
+        end,
+        [
+            id(foo),
+            id([]),
+            id([0 | foo]),
+            id([foo | #{a => 1}]),
+            id([2 | #{a => 1}]),
+            id({a, b}),
+            id({a, b, foo}),
+            id({a, b, {c, d, [foo | #{a => 1}]}})
+        ]
+    ),
     ok.
+
+check_comprehension(Generator, Entries) ->
+    ?ASSERT_EQUALS([{K, V} || K := V <- Generator], Entries),
+    ?ASSERT_EQUALS([K || K := _ <- Generator, K rem 2 =:= 0], [
+        K
+     || {K, _} <- Entries, K rem 2 =:= 0
+    ]),
+    ?ASSERT_EQUALS(#{K => V || K := V <- Generator}, maps:from_list(Entries)).
 -else.
 test_comprehension() ->
     ok.
