@@ -55,6 +55,7 @@
     asr/3,
     asr/4,
     b/2,
+    bl/2,
     blx/2,
     bx/2,
     push/1,
@@ -566,6 +567,13 @@ b(Cond, Offset) when is_integer(Offset) ->
     true = (Imm24 >= -(1 bsl 23)) andalso (Imm24 < (1 bsl 23)),
     Instr = (CondNum bsl 28) bor (2#1010 bsl 24) bor (Imm24 band 16#FFFFFF),
     <<Instr:32/little>>.
+
+%% BL{cond} offset - branch with link
+%% Encoding: cond[31:28] 1011 imm24[23:0], otherwise as B
+-spec bl(cc(), integer()) -> binary().
+bl(Cond, Offset) when is_integer(Offset) ->
+    <<Instr:32/little>> = b(Cond, Offset),
+    <<(Instr bor (1 bsl 24)):32/little>>.
 
 %% BLX{cond} Rm - branch with link and exchange
 %% Encoding: cond[31:28] 0001 0010 1111 1111 1111 0011 Rm[3:0]

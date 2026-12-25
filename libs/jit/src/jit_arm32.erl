@@ -79,6 +79,7 @@
     get_cp_module/1,
     get_cp_offset/1,
     get_module_atom_index/2,
+    get_module_literal/2,
     and_/3,
     or_/3,
     add/3,
@@ -194,8 +195,10 @@
     pending_x = #{} ::
         #{non_neg_integer() => {non_neg_integer(), non_neg_integer(), non_neg_integer()}},
     cond_depth = 0 :: non_neg_integer(),
+    %% Shared per-module callable stubs (see stub_ref/3): Key => label ref.
+    stubs = #{} :: #{term() => reference()},
     %% Blocks deferred to the module tail (jit:flush_deferred_stubs/2):
-    %% the cold arms outlined out of the fast paths.
+    %% the cold arms outlined out of the fast paths, and the bodies of stubs.
     deferred_stubs = [] :: [{reference(), fun((state()) -> state())}]
 }).
 
@@ -285,6 +288,11 @@
 -define(MODULE_NATIVE_CODE(ModuleReg), {ModuleReg, 16#40}).
 -define(MODULE_LOCAL_ATOMS_TABLE(ModuleReg), {ModuleReg, 16#70}).
 -define(MODULE_IMPORTED_FUNCS(ModuleReg), {ModuleReg, 16#4C}).
+%% module->literals_table, sizeof(struct LiteralEntry) and
+%% literal_entry->cached_term (see _Static_assert in jit.c).
+-define(MODULE_LITERALS_TABLE(ModuleReg), {ModuleReg, 16#5C}).
+-define(LITERAL_ENTRY_SIZE, 12).
+-define(LITERAL_ENTRY_CACHED_TERM, 8).
 %% struct ModuleFunction: base.type, then the resolved target and its native
 %% entry point. ModuleNativeFunction is enum FunctionType's value 7.
 -define(MODULE_FUNCTION_TYPE(FuncReg), {FuncReg, 0}).
@@ -424,6 +432,35 @@ add_deferred_stub(#state{deferred_stubs = DS} = State, BodyFun) ->
     Ref = make_ref(),
     {State#state{deferred_stubs = [{Ref, BodyFun} | DS]}, Ref}.
 
+%%-----------------------------------------------------------------------------
+%% @doc Get-or-register the per-module callable stub for Key. Unlike the blocks
+%% of add_deferred_stub/2, the body is emitted once for all the sites, which
+%% reach it with `bl' (bl_to_label/2) and save lr, as it holds the address the
+%% code of the module returns to.
+%% @end
+%%-----------------------------------------------------------------------------
+-spec stub_ref(state(), term(), fun((state()) -> state())) -> {state(), reference()}.
+stub_ref(#state{stubs = Stubs} = State0, Key, BodyFun) ->
+    case Stubs of
+        #{Key := Ref} ->
+            {State0, Ref};
+        _ ->
+            {State1, Ref} = add_deferred_stub(State0, BodyFun),
+            {State1#state{stubs = Stubs#{Key => Ref}}, Ref}
+    end.
+
+%% @private Emit a bl to a (possibly not yet emitted) label; patched like
+%% any other branch when the label is added.
+-spec bl_to_label(state(), reference()) -> state().
+bl_to_label(
+    #state{stream_module = StreamModule, stream = Stream0, branches = Branches} = State, Label
+) ->
+    Offset = StreamModule:offset(Stream0),
+    Stream1 = StreamModule:append(Stream0, jit_arm32_asm:bl(al, 0)),
+    BrEntry = {Offset, branch_link},
+    Branches1 = maps:update_with(Label, fun(L) -> [BrEntry | L] end, [BrEntry], Branches),
+    State#state{stream = Stream1, branches = Branches1}.
+
 -spec take_deferred_stubs(state()) -> {[{reference(), fun((state()) -> state())}], state()}.
 take_deferred_stubs(#state{deferred_stubs = DS} = State) ->
     {lists:reverse(DS), State#state{deferred_stubs = []}}.
@@ -552,6 +589,8 @@ patch_branch(StreamModule, Stream, Offset, Type, LabelOffset) ->
             branch ->
                 % ARM32 b has +/-32MB range, always fits
                 jit_arm32_asm:b(al, Rel);
+            branch_link ->
+                jit_arm32_asm:bl(al, Rel);
             {cond_branch, CC} ->
                 % ARM32 conditional branch also has +/-32MB range
                 jit_arm32_asm:b(CC, Rel);
@@ -3596,6 +3635,79 @@ get_module_atom_index(
         },
         Reg
     }.
+
+%% @doc Load a literal of the module into a fresh register, i.e.
+%% jit_state->module->literals_table[Index].cached_term. A literal is built the
+%% first time it is used and its entry is 0 until then: this is the cold arm, at
+%% the module tail, where the primitive is called. Neither arm changes any other
+%% register, so what is cached in registers remains so.
+%%
+%% module_load_literal reads cached_term with an acquire load; a plain one is
+%% enough here. The term is published with a release store, once the literal it
+%% points to is written, never to be changed nor moved. Generated code only gets
+%% to the literal through the pointer it has just loaded, and the architecture
+%% orders a load after the one its address depends on. A load that misses the
+%% store reads 0, and the primitive takes a lock.
+-spec get_module_literal(state(), non_neg_integer()) -> {state(), arm32_register()}.
+get_module_literal(
+    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State0, Index
+) ->
+    Reg = first_avail(jit_regs:available_regs(Regs0)),
+    Offset = Index * ?LITERAL_ENTRY_SIZE + ?LITERAL_ENTRY_CACHED_TERM,
+    %% The ldr immediate reaches an offset of 4095. What is above goes in rotated
+    %% immediates, 8 bits each.
+    AddHigh = <<
+        <<(jit_arm32_asm:add(al, Reg, Reg, High))/binary>>
+     || High <- [Offset band 16#FF000, Offset band 16#FF00000], High =/= 0
+    >>,
+    Code = <<
+        (jit_arm32_asm:ldr(al, Reg, ?JITSTATE_MODULE(?JITSTATE_REG)))/binary,
+        (jit_arm32_asm:ldr(al, Reg, ?MODULE_LITERALS_TABLE(Reg)))/binary,
+        AddHigh/binary,
+        (jit_arm32_asm:ldr(al, Reg, {Reg, Offset band 16#FFF}))/binary
+    >>,
+    Regs1 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs0, Reg), reg_bit(Reg)),
+    {State1, StubRef} = stub_ref(
+        State0#state{stream = StreamModule:append(Stream0, Code), regs = Regs1},
+        {module_literal, Reg},
+        fun(BSt) -> emit_module_literal_stub_body(BSt, Reg) end
+    ),
+    ColdRef = make_ref(),
+    #state{stream = Stream2, deferred_stubs = DS} =
+        State2 = jump_to_label_cond(State1, {Reg, '==', 0}, ColdRef),
+    JoinOffset = StreamModule:offset(Stream2),
+    ColdArm = fun(BSt) ->
+        emit_module_literal_cold_arm(BSt, Index, Reg, StubRef, JoinOffset)
+    end,
+    {State2#state{deferred_stubs = [{ColdRef, ColdArm} | DS]}, Reg}.
+
+%% @private The cold arm of a site: Reg = index in, literal out. lr is saved, and
+%% ip with it to keep the stack aligned.
+emit_module_literal_cold_arm(
+    #state{stream_module = StreamModule, stream = Stream0} = State0,
+    Index,
+    Reg,
+    StubRef,
+    JoinOffset
+) ->
+    Saved = [?IP_REG, lr],
+    Stream1 = StreamModule:append(Stream0, jit_arm32_asm:push(Saved)),
+    State1 = mov_immediate(State0#state{stream = Stream1}, Reg, Index),
+    #state{stream = Stream2} = State2 = bl_to_label(State1, StubRef),
+    Stream3 = StreamModule:append(Stream2, jit_arm32_asm:pop(Saved)),
+    Rel = JoinOffset - StreamModule:offset(Stream3),
+    Stream4 = StreamModule:append(Stream3, jit_arm32_asm:b(al, Rel)),
+    flush_literal_pool(State2#state{stream = Stream4}).
+
+%% @private What the cold arms of a module that load to Reg share: a call to the
+%% primitive that preserves every other register, lr included. All of them count
+%% as used, so that call_primitive/3 saves them.
+emit_module_literal_stub_body(#state{regs = Regs0} = State0, Reg) ->
+    Regs1 = jit_regs:set_masks(Regs0, 0, ?AVAILABLE_REGS_MASK),
+    {#state{stream_module = StreamModule, stream = Stream1} = State1, Reg} = call_primitive(
+        State0#state{regs = Regs1}, ?PRIM_MODULE_LOAD_LITERAL, [ctx, jit_state, {free, Reg}]
+    ),
+    State1#state{stream = StreamModule:append(Stream1, jit_arm32_asm:bx(al, lr))}.
 
 %% @doc Perform an AND of a register with an immediate.
 %% ARM data-processing immediates are a byte rotated by an even amount, and BIC

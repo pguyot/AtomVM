@@ -33,3 +33,17 @@
 -define(PUT_MAP_EXACT_ONE_GUARD_OPCODES,
     <<155, 16#15, 16#03, 16#04, 16#30, 16#17, 16#20, 16#13, 16#23>>
 ).
+
+%% Two loads of a literal to a y register, that are given the same register.
+-define(LOAD_LITERALS_OPCODES,
+    <<64, 16#47, 16#10, 16#04, 64, 16#47, 16#20, 16#14>>
+).
+%% {y, 0} = Literal1#{Literal2 => Literal3}: the first ones are in registers when
+%% the others are loaded.
+-define(LOAD_LIVE_LITERALS_OPCODES,
+    <<154, 16#05, 16#47, 16#10, 16#04, 16#00, 16#17, 16#20, 16#47, 16#20, 16#47, 16#30>>
+).
+%% Literal 2000 to {y, 0}: the offset is more than what a load can encode.
+-define(LOAD_FAR_LITERAL_OPCODES,
+    <<64, 16#47, 16#E8, 16#D0, 16#04>>
+).

@@ -254,6 +254,7 @@ struct Test tests[] = {
     TEST_CASE(test_put_map_exact_shared_keys),
     TEST_CASE(test_put_map_gc),
     TEST_CASE(test_live_regs_gc),
+    TEST_CASE(test_literal_load),
     TEST_CASE_ATOMVM_ONLY(test_update_record_inplace, 0),
     TEST_CASE(test_update_record_rebuild),
     TEST_CASE(test_system_flag),

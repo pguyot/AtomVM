@@ -97,6 +97,7 @@
     get_cp_base/1,
     get_module_catch_labels_base/1,
     get_module_atom_index/2,
+    get_module_literal/2,
     move_imported_bif_to_native_register/2,
     move_imported_gcbif_to_native_register/3,
     and_/3,
@@ -394,6 +395,11 @@
 -define(MODULE_FUN_TABLE, 16#30).
 % module->local_atoms_to_global_table (see _Static_assert in jit.c).
 -define(MODULE_LOCAL_ATOMS_TABLE(ModuleReg), {ModuleReg, 16#D8}).
+% module->literals_table, sizeof(struct LiteralEntry) and
+% literal_entry->cached_term (see _Static_assert in jit.c).
+-define(MODULE_LITERALS_TABLE(ModuleReg), {ModuleReg, 16#B0}).
+-define(LITERAL_ENTRY_SIZE, 24).
+-define(LITERAL_ENTRY_CACHED_TERM, 16).
 % global->atom_table, atom_table->index_to_node, HNode->sort_key (see
 % _Static_assert in jit.c); used by the inline atom-vs-atom compare-stub
 % fast path. atom_table is the second field of GlobalContext on purpose, so
@@ -4230,6 +4236,97 @@ get_module_atom_index(
         },
         Reg
     }.
+
+%% @doc Load a literal of the module into a fresh register, i.e.
+%% jit_state->module->literals_table[Index].cached_term. A literal is built the
+%% first time it is used and its entry is 0 until then: this is the cold arm, at
+%% the module tail, where the primitive is called. Neither arm changes any other
+%% register, so what is cached in registers remains so.
+%%
+%% module_load_literal reads cached_term with an acquire load; a plain one is
+%% enough here. The term is published with a release store, once the literal it
+%% points to is written, never to be changed nor moved. Generated code only gets
+%% to the literal through the pointer it has just loaded, and the architecture
+%% orders a load after the one its address depends on. A load that misses the
+%% store reads 0, and the primitive takes a lock.
+-spec get_module_literal(state(), non_neg_integer()) -> {state(), aarch64_register()}.
+get_module_literal(
+    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State0, Index
+) ->
+    Reg = first_avail(jit_regs:available_regs(Regs0)),
+    Offset = Index * ?LITERAL_ENTRY_SIZE + ?LITERAL_ENTRY_CACHED_TERM,
+    %% The scaled ldr immediate reaches an offset of 32760
+    {AddHigh, Low} =
+        case Offset =< 32760 of
+            true ->
+                {<<>>, Offset};
+            false ->
+                {jit_aarch64_asm:add(Reg, Reg, Offset bsr 12, {lsl, 12}), Offset band 16#FFF}
+        end,
+    Code = <<
+        (jit_aarch64_asm:ldr(Reg, ?JITSTATE_MODULE))/binary,
+        (jit_aarch64_asm:ldr(Reg, ?MODULE_LITERALS_TABLE(Reg)))/binary,
+        AddHigh/binary,
+        (jit_aarch64_asm:ldr(Reg, {Reg, Low}))/binary
+    >>,
+    Regs1 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs0, Reg), reg_bit(Reg)),
+    {State1, StubRef} = stub_ref(
+        State0#state{stream = StreamModule:append(Stream0, Code), regs = Regs1},
+        {module_literal, Reg},
+        fun(BSt) -> emit_module_literal_stub_body(BSt, Reg) end
+    ),
+    ColdRef = make_ref(),
+    #state{stream = Stream2, deferred_stubs = DS} =
+        State2 = jump_to_label_cond(State1, {Reg, '==', 0}, ColdRef),
+    JoinOffset = StreamModule:offset(Stream2),
+    ColdArm = fun(BSt) ->
+        emit_module_literal_cold_arm(BSt, Index, Reg, StubRef, JoinOffset)
+    end,
+    {State2#state{deferred_stubs = [{ColdRef, ColdArm} | DS]}, Reg}.
+
+%% @private The cold arm of a site: Reg = index in, literal out. Like any call,
+%% the one to the stub changes lr.
+emit_module_literal_cold_arm(
+    #state{stream_module = StreamModule, stream = Stream0} = State0,
+    Index,
+    Reg,
+    StubRef,
+    JoinOffset
+) ->
+    Stream1 = StreamModule:append(Stream0, jit_aarch64_asm:mov(Reg, Index)),
+    #state{stream = Stream2} = State1 = bl_to_label(State0#state{stream = Stream1}, StubRef),
+    Stream3 = StreamModule:append(
+        Stream2, jit_aarch64_asm:ldr(?LR_REG, ?JITSTATE_DISPATCHER_RET)
+    ),
+    Rel = JoinOffset - StreamModule:offset(Stream3),
+    State1#state{stream = StreamModule:append(Stream3, jit_aarch64_asm:b(Rel))}.
+
+%% @private What the cold arms of a module that load to Reg share: a call to the
+%% primitive that preserves every other register. All of them count as used, so
+%% that call_primitive/3 saves them, except the one saved here with lr, which it
+%% can use to set the arguments.
+emit_module_literal_stub_body(
+    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State0, Reg
+) ->
+    Scratch =
+        case Reg of
+            r15 -> r14;
+            _ -> r15
+        end,
+    Stream1 = StreamModule:append(
+        Stream0, jit_aarch64_asm:stp(Scratch, ?LR_REG, {sp, -16}, '!')
+    ),
+    Regs1 = jit_regs:set_masks(Regs0, 0, avail_mask(State0) band (bnot reg_bit(Scratch))),
+    {#state{stream = Stream2} = State1, Reg} = call_primitive(
+        State0#state{stream = Stream1, regs = Regs1},
+        ?PRIM_MODULE_LOAD_LITERAL,
+        [ctx, jit_state, {free, Reg}]
+    ),
+    Return = <<
+        (jit_aarch64_asm:ldp(Scratch, ?LR_REG, {sp}, 16))/binary,
+        (jit_aarch64_asm:ret())/binary
+    >>,
+    State1#state{stream = StreamModule:append(Stream2, Return)}.
 
 %% @private
 -spec op_imm(state(), atom(), aarch64_register(), aarch64_register(), integer()) -> state().

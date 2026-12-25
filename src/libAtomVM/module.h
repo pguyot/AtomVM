@@ -104,7 +104,8 @@ struct LiteralEntry
     // Deserialized literal, cached in the module's literal pool
     // (Module.literal_fragments). term_invalid_term() until first loaded.
     // Published with a release store under Module.mutex and read with an
-    // acquire load on the lock-free fast path of module_load_literal.
+    // acquire load on the lock-free fast path of module_load_literal, or by
+    // generated code (get_module_literal/2 of the JIT backends).
     term cached_term;
 };
 

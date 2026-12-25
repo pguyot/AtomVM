@@ -235,6 +235,10 @@ _Static_assert(offsetof(Module, native_code) == 0x78, "module->native_code is 0x
 _Static_assert(offsetof(Module, fun_table) == 0x30, "module->fun_table is 0x30 in jit/src/jit_{aarch64,x86_64}.erl");
 // Offset for inlining atom-term resolution (module-local atom id -> term).
 _Static_assert(offsetof(Module, local_atoms_to_global_table) == 0xD8, "module->local_atoms_to_global_table is 0xD8 in jit/src/jit_{aarch64,x86_64,riscv64}.erl");
+// Offsets for the inline literal load fast path.
+_Static_assert(offsetof(Module, literals_table) == 0xB0, "module->literals_table is 0xB0 in jit/src/jit_{aarch64,x86_64}.erl");
+_Static_assert(sizeof(struct LiteralEntry) == 24, "sizeof(struct LiteralEntry) is 24 in jit/src/jit_{aarch64,x86_64}.erl");
+_Static_assert(offsetof(struct LiteralEntry, cached_term) == 0x10, "literal_entry->cached_term is 0x10 in jit/src/jit_{aarch64,x86_64}.erl");
 // Offset for the inline atom-vs-atom compare-stub fast path (64-bit desktop
 // layout: SMP + AVM_TASK_DRIVER_ENABLED, the only configuration that builds
 // the aarch64 backend): ctx->global->atom_table->index_to_node[idx]->sort_key.
@@ -293,6 +297,10 @@ _Static_assert(offsetof(JITState, cp_base) == 0x14,
 #endif
 // Offset for inlining atom-term resolution (module-local atom id -> term).
 _Static_assert(offsetof(Module, local_atoms_to_global_table) == 0x70, "module->local_atoms_to_global_table is 0x70 in jit/src/jit_{riscv32,arm32,armv6m,xtensa,wasm32}.erl");
+// Offsets for the inline literal load fast path.
+_Static_assert(offsetof(Module, literals_table) == 0x5C, "module->literals_table is 0x5C in jit/src/jit_arm32.erl");
+_Static_assert(sizeof(struct LiteralEntry) == 12, "sizeof(struct LiteralEntry) is 12 in jit/src/jit_arm32.erl");
+_Static_assert(offsetof(struct LiteralEntry, cached_term) == 0x8, "literal_entry->cached_term is 0x8 in jit/src/jit_arm32.erl");
 // Offsets for the inline resolved call_ext fast path.
 _Static_assert(offsetof(Module, imported_funcs) == 0x4C, "module->imported_funcs is 0x4C in jit/src/jit_{arm32,riscv32}.erl");
 _Static_assert(offsetof(struct ModuleFunction, target) == 0x4, "module_function->target is 0x4 in jit/src/jit_{arm32,riscv32}.erl");

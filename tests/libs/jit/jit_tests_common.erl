@@ -876,7 +876,7 @@ compile_chunk(
 %% handler of the final OP_INT_CALL_END (label 2) and what is outlined after it.
 %% The jump table before and the tables of labels and lines after are left out.
 %%
-%% Literal 1 is a tuple; no other literal, atom or import can be used.
+%% Literal N is the tuple {literal, "N"}; no atom or import can be used.
 -spec compile_opcodes(module(), binary()) -> binary().
 compile_opcodes(Backend, Opcodes) ->
     CodeChunk =
@@ -885,7 +885,7 @@ compile_opcodes(Backend, Opcodes) ->
         Backend,
         CodeChunk,
         fun(_) -> undefined end,
-        fun(1) -> {literal, "1"} end,
+        fun(Index) -> {literal, integer_to_list(Index)} end,
         fun(_) -> any end,
         fun(_) -> undefined end,
         fun(_) -> false end

@@ -290,6 +290,14 @@ b_test_() ->
         ?_assertAsmEqual(<<16#DAFFFFFE:32/little>>, "ble .+0", jit_arm32_asm:b(le, 0))
     ].
 
+bl_test_() ->
+    [
+        ?_assertAsmEqual(<<16#EBFFFFFE:32/little>>, "bl .+0", jit_arm32_asm:bl(al, 0)),
+        ?_assertAsmEqual(<<16#EB000002:32/little>>, "bl .+16", jit_arm32_asm:bl(al, 16)),
+        ?_assertAsmEqual(<<16#EBFFFFF8:32/little>>, "bl .-24", jit_arm32_asm:bl(al, -24)),
+        ?_assertAsmEqual(<<16#0B000002:32/little>>, "bleq .+16", jit_arm32_asm:bl(eq, 16))
+    ].
+
 blx_test_() ->
     [
         %% BLX (branch with link and exchange)

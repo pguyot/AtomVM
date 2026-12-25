@@ -95,6 +95,7 @@
     get_module_index/1,
     get_module_catch_labels_base/1,
     get_module_atom_index/2,
+    get_module_literal/2,
     get_list_head_tail/4,
     and_/3,
     or_/3,
@@ -320,6 +321,11 @@
 -define(ATOM_TABLE_INDEX_TO_NODE, 16#20).
 -define(HNODE_SORT_KEY, 16#10).
 -define(MODULE_LOCAL_ATOMS_TABLE(ModuleReg), {16#D8, ModuleReg}).
+% module->literals_table, sizeof(struct LiteralEntry) and
+% literal_entry->cached_term (see _Static_assert in jit.c).
+-define(MODULE_LITERALS_TABLE(ModuleReg), {16#B0, ModuleReg}).
+-define(LITERAL_ENTRY_SIZE, 24).
+-define(LITERAL_ENTRY_CACHED_TERM, 16).
 % Offsets for inlining the imported-BIF pointer resolution at gc_bif call sites.
 % Kept in sync with src/libAtomVM/jit.c via _Static_assert.
 -define(MODULE_IMPORTED_FUNCS, 16#90).
@@ -4007,6 +4013,88 @@ get_module_atom_index(
         },
         Reg
     }.
+
+%% @doc Load a literal of the module into a fresh register, i.e.
+%% jit_state->module->literals_table[Index].cached_term. A literal is built the
+%% first time it is used and its entry is 0 until then: this is the cold arm, at
+%% the module tail, where the primitive is called. Neither arm changes any other
+%% register, so what is cached in registers remains so.
+%%
+%% module_load_literal reads cached_term with an acquire load, which is what any
+%% load is on this architecture. The term is published with a release store, once
+%% the literal it points to is written, never to be changed nor moved. A load
+%% that misses the store reads 0, and the primitive takes a lock.
+-spec get_module_literal(state(), non_neg_integer()) -> {state(), x86_64_register()}.
+get_module_literal(#state{} = StateP, Index) ->
+    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} =
+        State0 = pending_clear_all(StateP),
+    Reg = first_avail(jit_regs:available_regs(Regs0)),
+    Offset = Index * ?LITERAL_ENTRY_SIZE + ?LITERAL_ENTRY_CACHED_TERM,
+    Code = <<
+        (jit_x86_64_asm:movq(?JITSTATE_MODULE, Reg))/binary,
+        (jit_x86_64_asm:movq(?MODULE_LITERALS_TABLE(Reg), Reg))/binary,
+        (jit_x86_64_asm:movq({Offset, Reg}, Reg))/binary,
+        (jit_x86_64_asm:testq(Reg, Reg))/binary
+    >>,
+    Regs1 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs0, Reg), reg_bit(Reg)),
+    {State1, StubRef} = stub_ref(
+        State0#state{regs = Regs1},
+        {module_literal, Reg},
+        fun(BSt) -> emit_module_literal_stub_body(BSt, Reg) end
+    ),
+    #state{branches = Branches, deferred_stubs = DS} = State1,
+    ColdRef = make_ref(),
+    {RelocOffset, Jz} = jit_x86_64_asm:jz_rel32(2),
+    BranchOffset = StreamModule:offset(Stream0) + byte_size(Code) + RelocOffset,
+    Stream1 = StreamModule:append(Stream0, <<Code/binary, Jz/binary>>),
+    JoinOffset = StreamModule:offset(Stream1),
+    ColdArm = fun(BSt) ->
+        emit_module_literal_cold_arm(BSt, Index, Reg, StubRef, JoinOffset)
+    end,
+    {
+        State1#state{
+            stream = Stream1,
+            branches = Branches#{ColdRef => [{BranchOffset, 32}]},
+            deferred_stubs = [{ColdRef, ColdArm} | DS]
+        },
+        Reg
+    }.
+
+%% @private The cold arm of a site: Reg = index in, literal out.
+emit_module_literal_cold_arm(
+    #state{stream_module = StreamModule, stream = Stream0} = State0,
+    Index,
+    Reg,
+    StubRef,
+    JoinOffset
+) ->
+    Stream1 = StreamModule:append(Stream0, jit_x86_64_asm:movl(Index, Reg)),
+    #state{stream = Stream2} = State1 = call_to_label(State0#state{stream = Stream1}, StubRef),
+    Rel = JoinOffset - StreamModule:offset(Stream2),
+    State1#state{stream = StreamModule:append(Stream2, jit_x86_64_asm:jmp(Rel))}.
+
+%% @private What the cold arms of a module that load to Reg share: a call to the
+%% primitive that preserves every other register. All of them count as used, so
+%% that call_primitive/3 saves them, except the one pushed here: call_primitive/3
+%% aligns the stack from where it is in the code of a function, and the return
+%% address of this stub is one word more.
+emit_module_literal_stub_body(
+    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State0, Reg
+) ->
+    Pushed =
+        case Reg of
+            r11 -> r10;
+            _ -> r11
+        end,
+    Stream1 = StreamModule:append(Stream0, jit_x86_64_asm:pushq(Pushed)),
+    Regs1 = jit_regs:set_masks(Regs0, 0, ?AVAILABLE_REGS_MASK band (bnot reg_bit(Pushed))),
+    {#state{stream = Stream2} = State1, Reg} = call_primitive(
+        State0#state{stream = Stream1, regs = Regs1},
+        ?PRIM_MODULE_LOAD_LITERAL,
+        [ctx, jit_state, {free, Reg}]
+    ),
+    Return = <<(jit_x86_64_asm:popq(Pushed))/binary, (jit_x86_64_asm:retq())/binary>>,
+    State1#state{stream = StreamModule:append(Stream2, Return)}.
 
 and_(
     #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State,

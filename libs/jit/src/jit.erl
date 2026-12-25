@@ -10153,11 +10153,22 @@ get_module_atom_term(MMod, MSt0, AtomIndex) ->
     {MSt3, Reg}.
 
 decode_compact_term_module_literal(LiteralIndex, MMod, MSt0, Rest) ->
-    {MSt1, Reg} = MMod:call_primitive(
-        MSt0, ?PRIM_MODULE_LOAD_LITERAL, [ctx, jit_state, LiteralIndex]
-    ),
+    {MSt1, Reg} = get_module_literal(MMod, MSt0, LiteralIndex),
     ?TRACE("(module_load_literal(~p) => ~p)", [LiteralIndex, Reg]),
     {MSt1, Reg, Rest}.
+
+%% Load a literal of the module, returning {State, Reg}. A literal is built once
+%% per module and only read from then on, so a backend can export
+%% get_module_literal/2 to do this without calling the primitive.
+get_module_literal(MMod, MSt0, LiteralIndex) ->
+    case erlang:function_exported(MMod, get_module_literal, 2) of
+        true ->
+            MMod:get_module_literal(MSt0, LiteralIndex);
+        false ->
+            MMod:call_primitive(MSt0, ?PRIM_MODULE_LOAD_LITERAL, [
+                ctx, jit_state, LiteralIndex
+            ])
+    end.
 
 decode_compact_term_integer(Value, _MMod, MSt, Rest) when
     Value >= (?INT32_MIN bsr 4) andalso Value =< (?INT32_MAX bsr 4)
