@@ -2229,7 +2229,7 @@ stack_frame_hot_path_test_() ->
             )
         end}
      || {Backend, Arch, Range, Dump} <- [
-            {jit_aarch64, aarch64, {16#3c, 16#6c}, stack_frame_hot_path_aarch64()},
+            {jit_aarch64, aarch64, {16#44, 16#6c}, stack_frame_hot_path_aarch64()},
             {jit_arm32, arm32, {16#38, 16#78}, stack_frame_hot_path_arm32()},
             {jit_x86_64, x86_64, {16#39, 16#77}, stack_frame_hot_path_x86_64()}
         ]
@@ -2239,16 +2239,14 @@ stack_frame_hot_path_aarch64() ->
     <<
         "   0:	cb1602e7 	sub	x7, x23, x22\n"
         "   4:	f10040ff 	cmp	x7, #0x10\n"
-        "   8:	540006ab 	b.lt	0xdc\n"
+        "   8:	540002eb 	b.lt	0x64\n"
         "   c:	d10042f7 	sub	x23, x23, #0x10\n"
-        "  10:	f94072a7 	ldr	x7, [x21, #224]\n"
-        "  14:	f90006e7 	str	x7, [x23, #8]\n"
-        "  18:	f94006a7 	ldr	x7, [x21, #8]\n"
-        "  1c:	f94000e7 	ldr	x7, [x7]\n"
-        "  20:	b50007a7 	cbnz	x7, 0x114\n"
-        "  24:	f94006e7 	ldr	x7, [x23, #8]\n"
-        "  28:	f90072a7 	str	x7, [x21, #224]\n"
-        "  2c:	910042f7 	add	x23, x23, #0x10"
+        "  10:	f90006fe 	str	x30, [x23, #8]\n"
+        "  14:	f94006a7 	ldr	x7, [x21, #8]\n"
+        "  18:	f94000e7 	ldr	x7, [x7]\n"
+        "  1c:	b5000427 	cbnz	x7, 0xa0\n"
+        "  20:	f94006fe 	ldr	x30, [x23, #8]\n"
+        "  24:	910042f7 	add	x23, x23, #0x10"
     >>.
 
 stack_frame_hot_path_arm32() ->
@@ -2311,19 +2309,19 @@ type_test_of_literal_test_() ->
     ].
 
 type_test_of_literal_dump_test() ->
-    Code = function_code(jit_aarch64, type_test_of_literal_body(?OP_IS_MAP), {16#54, 16#7c}),
+    Code = function_code(jit_aarch64, type_test_of_literal_body(?OP_IS_MAP), {16#58, 16#80}),
     Dump =
         <<
             "   0:	f9400267 	ldr	x7, [x19]\n"
             "   4:	f94058e7 	ldr	x7, [x7, #176]\n"
             "   8:	f94008e7 	ldr	x7, [x7, #16]\n"
-            "   c:	b40011e7 	cbz	x7, 0x248\n"
-            "  10:	3707fd67 	tbnz	w7, #0, 0xffffffffffffffbc\n"
+            "   c:	b4000e27 	cbz	x7, 0x1d0\n"
+            "  10:	3707fd47 	tbnz	w7, #0, 0xffffffffffffffb8\n"
             "  14:	927ef4e7 	and	x7, x7, #0xfffffffffffffffc\n"
             "  18:	f94000e7 	ldr	x7, [x7]\n"
             "  1c:	924014f0 	and	x16, x7, #0x3f\n"
             "  20:	f100b21f 	cmp	x16, #0x2c\n"
-            "  24:	54fffcc1 	b.ne	0xffffffffffffffbc"
+            "  24:	54fffca1 	b.ne	0xffffffffffffffb8"
         >>,
     ?assertStream(aarch64, Dump, Code).
 

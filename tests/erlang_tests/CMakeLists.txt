@@ -611,6 +611,8 @@ compile_erlang(test_refc_binaries)
 compile_erlang(test_sub_binaries)
 compile_erlang(test_throw_call_ext_last)
 compile_erlang(test_trap_call_ext_last)
+compile_erlang(test_return_address)
+compile_erlang(test_return_address_other)
 compile_erlang(test_trap_fun_apply)
 compile_erlang(call_return_peer DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/call_return_peer.hrl)
 compile_erlang(call_return_peer_emulated DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/call_return_peer.hrl)
@@ -1229,6 +1231,8 @@ set(erlang_test_beams
     test_sub_binaries.beam
     test_throw_call_ext_last.beam
     test_trap_call_ext_last.beam
+    test_return_address.beam
+    test_return_address_other.beam
     test_trap_fun_apply.beam
     call_return_peer.beam
     test_call_return.beam
