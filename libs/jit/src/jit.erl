@@ -10614,7 +10614,15 @@ emit_pass_bs_append(Kind, MMod, MSt0, Size, Extra, Unit, Live, Src, Dest, Fail) 
     %% A garbage collection may have moved the source, so everything is
     %% recomputed from the (reloaded) source term.
     {MSt14, TotalBits} = term_bit_size(Src1, MMod, MSt13),
-    MSt15 = MMod:add(MSt14, TotalBits, SizeBits),
+    %% Growing the source in place changes its size, so the offset of what is
+    %% appended has to be kept from before. It is kept in ctx->bs_offset rather
+    %% than in a register that would have to survive the call.
+    MSt15a =
+        case Kind of
+            private_append -> MMod:set_bs_offset(MSt14, TotalBits);
+            legacy_append -> MSt14
+        end,
+    MSt15 = MMod:add(MSt15a, TotalBits, SizeBits),
     MSt16 = free_if_reg_registers(MMod, MSt15, SizeBits),
     {MSt17, ByteSize} = MMod:copy_to_native_register(MSt16, TotalBits),
     MSt18 = MMod:add(MSt17, ByteSize, 7),
@@ -10628,7 +10636,7 @@ emit_pass_bs_append(Kind, MMod, MSt0, Size, Extra, Unit, Live, Src, Dest, Fail) 
                     ctx, Src1, {free, ByteSize2}
                 ]),
                 MSt21 = raise_out_of_memory_if_invalid(Bin, MMod, MSt20),
-                {MSt22, Bits} = term_bit_size(Src1, MMod, MSt21),
+                {MSt22, Bits} = MMod:get_bs_offset(MSt21),
                 {MSt22, Bin, Bits};
             legacy_append ->
                 {MSt20, Bin} = MMod:call_primitive(MSt19, ?PRIM_TERM_CREATE_EMPTY_BINARY, [

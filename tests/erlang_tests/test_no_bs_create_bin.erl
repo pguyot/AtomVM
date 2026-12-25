@@ -133,7 +133,23 @@ test_bin_comprehension() ->
     <<1, 2, 3>> = bin_comprehension([1, 2, 3]),
     <<>> = bin_comprehension([]),
     <<42>> = bin_comprehension([42]),
-    ok.
+    ok = test_bin_comprehension_in_place(id([1, 63, 64, 65, 66, 128, 1000])).
+
+%% From 64 bytes, the accumulator of bs_private_append is a reference-counted
+%% binary that is grown in place: what is appended goes after the size it had
+%% before.
+test_bin_comprehension_in_place([]) ->
+    ok;
+test_bin_comprehension_in_place([Len | T]) ->
+    List = [X band 16#FF || X <- lists:seq(1, Len)],
+    Bytes = list_to_binary(List),
+    Bytes = bin_comprehension(List),
+    Bytes = build_from_list(List),
+    Words = list_to_binary([[0, X] || X <- List]),
+    Words = word_comprehension(List),
+    Pairs = list_to_binary([[X, X] || X <- List]),
+    Pairs = pair_comprehension(List),
+    test_bin_comprehension_in_place(T).
 
 %% bs_append / bs_private_append / bs_put_binary with a non-byte-aligned
 %% source. These opcodes are bit-granular: a partial bitstring keeps its
@@ -266,3 +282,9 @@ build_from_list([H | T], Acc) ->
 
 bin_comprehension(List) ->
     <<<<X:8>> || X <- List>>.
+
+word_comprehension(List) ->
+    <<<<X:16>> || X <- List>>.
+
+pair_comprehension(List) ->
+    <<<<X:8, X:8>> || X <- List>>.
