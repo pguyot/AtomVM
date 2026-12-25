@@ -70,9 +70,9 @@ The initial size of the allocated block for the stack and heap in AtomVM is 8 wo
 
 AtomVM aims at minimizing memory footprint and several heap growth strategies are available. The heap is grown or shrunk when an allocation is required and the current execution context allows for a garbage collection (that will move data structures), allows for shrinking or forces shrinking (typically in the case of a call to [`erlang:garbage_collect/0,1`](./apidocs/erlang/estdlib/erlang.md#garbage_collect1)).
 
-Each strategy is set at the process level.
+Each strategy is set at the process level. The default strategy is bounded free, except on Unix (Linux, macOS, FreeBSD and DragonFly BSD) where it is fibonacci, as these systems have more memory.
 
-Default strategy is bounded free (`{atomvm_heap_growth, bounded_free}`). In this strategy, when more memory is required, the allocator keeps the free amount between fixed boundaries (currently 16 and 32 terms). If no allocation is required but free space is larger than boundary, a garbage collection is triggered. After copying data to a new heap, if the free space is larger than the maximum, the heap is shrunk within the boundaries.
+With bounded free strategy (`{atomvm_heap_growth, bounded_free}`), when more memory is required, the allocator keeps the free amount between fixed boundaries (currently 16 and 32 terms). If no allocation is required but free space is larger than boundary, a garbage collection is triggered. After copying data to a new heap, if the free space is larger than the maximum, the heap is shrunk within the boundaries.
 
 With minimum strategy (`{atomvm_heap_growth, minimum}`), when an allocation can happen, it is always adjusted to have the free space at 0.
 
