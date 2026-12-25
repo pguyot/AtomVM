@@ -7167,50 +7167,40 @@ op_is_ge(
 op_is_ge(MMod, MSt0, Label, Arg1, {typed, Arg2, {t_integer, _Range}}) when is_integer(Arg1) ->
     % Arg1 is integer literal (already tagged by decode_compact_term), Arg2 is typed integer
     % If Arg2 is boxed (bignum), the comparison result depends on the sign
-    {MSt1, Arg2Reg} = MMod:move_to_native_register(MSt0, Arg2),
-    % Check if Arg2 is a small integer (tagged with 0xF)
-    MSt2 = MMod:if_block(MSt1, {Arg2Reg, '&', ?TERM_IMMED_TAG_MASK, '!=', ?TERM_INTEGER_TAG}, fun(
-        BSt0
-    ) ->
-        {BSt1, BoxedReg} = MMod:and_(BSt0, Arg2Reg, bnot (?TERM_PRIMARY_MASK)),
-        BSt2 = MMod:move_array_element(BSt1, BoxedReg, 0, BoxedReg),
-        {BSt3, TagReg} = MMod:and_(BSt2, {free, BoxedReg}, ?TERM_BOXED_TAG_MASK),
-        BSt4 = cond_jump_to_label(
-            {{free, TagReg}, '==', ?TERM_BOXED_POSITIVE_INTEGER}, Label, MMod, BSt3
-        ),
-        % Negative bignum falls through here: set Arg2Reg to Arg1 so
-        % the subsequent Arg1 < Arg2Reg comparison is false (no jump)
-        MMod:move_to_native_register(BSt4, Arg1, Arg2Reg)
-    end),
-    % If we're here, Arg2 is a small integer - do inline comparison
-    % is_ge tests Arg1 >= Arg2, jump to Label if Arg1 < Arg2
-    % Arg1 is already tagged, use it directly
-    cond_jump_to_label({Arg1, '<', {free, Arg2Reg}}, Label, MMod, MSt2);
+    compare_integer_with_literal(MMod, MSt0, Label, Arg2, '==', fun(BSt0, Op) ->
+        % Arg1 is already tagged, use it directly
+        cond_jump_to_label({Arg1, '<', Op}, Label, MMod, BSt0)
+    end);
 op_is_ge(MMod, MSt0, Label, {typed, Arg1, {t_integer, _Range}}, Arg2) when is_integer(Arg2) ->
     % Arg1 is typed integer, Arg2 is integer literal (already tagged by decode_compact_term)
     % If Arg1 is boxed (bignum), the comparison result depends on the sign
-    {MSt1, Arg1Reg} = MMod:move_to_native_register(MSt0, Arg1),
-    % Check if Arg1 is a small integer (tagged with 0xF)
-    MSt2 = MMod:if_block(MSt1, {Arg1Reg, '&', ?TERM_IMMED_TAG_MASK, '!=', ?TERM_INTEGER_TAG}, fun(
-        BSt0
-    ) ->
-        {BSt1, BoxedReg} = MMod:and_(BSt0, Arg1Reg, bnot (?TERM_PRIMARY_MASK)),
-        BSt2 = MMod:move_array_element(BSt1, BoxedReg, 0, BoxedReg),
-        {BSt3, TagReg} = MMod:and_(BSt2, {free, BoxedReg}, ?TERM_BOXED_TAG_MASK),
-        BSt4 = cond_jump_to_label(
-            {{free, TagReg}, '!=', ?TERM_BOXED_POSITIVE_INTEGER}, Label, MMod, BSt3
-        ),
-        % Positive bignum falls through here: set Arg1Reg to Arg2 so
-        % the subsequent Arg1Reg < Arg2 comparison is false (no jump)
-        MMod:move_to_native_register(BSt4, Arg2, Arg1Reg)
-    end),
-    % If we're here, Arg1 is a small integer - do inline comparison
-    % is_ge tests Arg1 >= Arg2, jump to Label if Arg1 < Arg2
-    % Arg2 is already tagged, use it directly
-    cond_jump_to_label({{free, Arg1Reg}, '<', Arg2}, Label, MMod, MSt2);
+    compare_integer_with_literal(MMod, MSt0, Label, Arg1, '!=', fun(BSt0, Op) ->
+        % Arg2 is already tagged, use it directly
+        cond_jump_to_label({Op, '<', Arg2}, Label, MMod, BSt0)
+    end);
 % Fallback: use term_compare
 op_is_ge(MMod, MSt0, Label, Arg1, Arg2) ->
     op_is_ge_default(MMod, MSt0, Label, Arg1, Arg2).
+
+%% Arg is an integer: a large one is less or greater than any literal depending on
+%% its sign only, and jumps to Label if it is positive (JumpIfPositive is '==') or
+%% negative ('!='). Compare emits the comparison of a small one.
+compare_integer_with_literal(MMod, MSt0, Label, Arg, JumpIfPositive, Compare) ->
+    {MSt1, Op, Own} = test_operand(MMod, MSt0, Arg),
+    MSt2 = MMod:if_else_block(
+        MSt1,
+        {Op, '&', ?TERM_IMMED_TAG_MASK, '!=', ?TERM_INTEGER_TAG},
+        fun(BSt0) ->
+            {BSt1, BoxedReg} = untagged_copy(MMod, BSt0, Op),
+            BSt2 = MMod:move_array_element(BSt1, BoxedReg, 0, BoxedReg),
+            {BSt3, TagReg} = MMod:and_(BSt2, {free, BoxedReg}, ?TERM_BOXED_TAG_MASK),
+            cond_jump_to_label(
+                {{free, TagReg}, JumpIfPositive, ?TERM_BOXED_POSITIVE_INTEGER}, Label, MMod, BSt3
+            )
+        end,
+        fun(BSt0) -> Compare(BSt0, Op) end
+    ),
+    release_test_operand(MMod, MSt2, Op, Own).
 
 op_is_ge_default(MMod, MSt0, Label, Arg1, Arg2) ->
     %% is_ge jumps to Label when Arg1 < Arg2 (i.e. NOT >=).
@@ -8341,6 +8331,13 @@ test_operand(MMod, MSt0, Value0) ->
             {MSt1, Reg} = MMod:move_to_native_register(MSt0, Value0),
             {MSt1, Reg, owned}
     end.
+
+%% The pointer of a boxed term or of a list that test_operand/3 returned, in
+%% another register: the operand is still used after that.
+untagged_copy(MMod, MSt, Op) when is_atom(Op) ->
+    MMod:and_(MSt, Op, ?TERM_PRIMARY_CLEAR_MASK);
+untagged_copy(MMod, MSt, Op) ->
+    boxed_ptr_to_native_register(MMod, MSt, Op).
 
 %% Same as test_operand/3 for the second operand of a condition, which can be an
 %% immediate.
