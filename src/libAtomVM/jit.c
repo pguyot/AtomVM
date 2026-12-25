@@ -408,15 +408,6 @@ _Static_assert(sizeof(avm_float_t) == 0x8, "sizeof(avm_float_t) is 0x8 for doubl
 #define JIT_CONTINUATION_FOR_LABEL(mod, label) module_get_native_entry_point(mod, label)
 #endif
 
-#define PROCESS_MAYBE_TRAP_RETURN_VALUE(return_value, offset) \
-    if (term_is_invalid_term(return_value)) {                 \
-        if (UNLIKELY(!context_get_flags(ctx, Trap))) {        \
-            return jit_handle_error(ctx, jit_state, offset);  \
-        } else {                                              \
-            return jit_schedule_wait_cp(ctx, jit_state);      \
-        }                                                     \
-    }
-
 #define PROCESS_MAYBE_TRAP_RETURN_VALUE_LAST(return_value, offset)              \
     if (term_is_invalid_term(return_value)) {                                   \
         if (UNLIKELY(!context_get_flags(ctx, Trap))) {                          \
@@ -1898,7 +1889,7 @@ static Context *jit_call_fun(Context *ctx, JITState *jit_state, int offset, term
         atom_index_t function_name = term_to_atom_index(index_or_function);
         term return_value;
         if (maybe_call_native(ctx, module_name, function_name, fun_arity, &return_value)) {
-            PROCESS_MAYBE_TRAP_RETURN_VALUE(return_value, offset);
+            PROCESS_MAYBE_TRAP_RETURN_VALUE_LAST(return_value, offset);
             ctx->x[0] = return_value;
             if (ctx->heap.root->next) {
                 if (UNLIKELY(memory_ensure_free_with_roots(ctx, 0, 1, ctx->x, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
@@ -2793,7 +2784,7 @@ static Context *jit_apply(Context *ctx, JITState *jit_state, int offset, term mo
     switch (apply_resolve_cached(ctx, jit_state->caches, module_name, function_name, arity, &native, &target_module, &target_label)) {
         case ApplyResolvedNative: {
             term native_return = native_call_invoke(ctx, native, arity);
-            PROCESS_MAYBE_TRAP_RETURN_VALUE(native_return, offset);
+            PROCESS_MAYBE_TRAP_RETURN_VALUE_LAST(native_return, offset);
             ctx->x[0] = native_return;
             if (ctx->heap.root->next) {
                 if (UNLIKELY(memory_ensure_free_with_roots(ctx, 0, 1, ctx->x, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {

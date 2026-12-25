@@ -611,6 +611,7 @@ compile_erlang(test_refc_binaries)
 compile_erlang(test_sub_binaries)
 compile_erlang(test_throw_call_ext_last)
 compile_erlang(test_trap_call_ext_last)
+compile_erlang(test_trap_fun_apply)
 compile_erlang(bs_append_extra_words)
 compile_erlang(test_bs_create_bin_oversize)
 compile_erlang(test_shift_int_min_amount)
@@ -1214,6 +1215,7 @@ set(erlang_test_beams
     test_sub_binaries.beam
     test_throw_call_ext_last.beam
     test_trap_call_ext_last.beam
+    test_trap_fun_apply.beam
     test_function_exported.beam
     test_list_to_tuple.beam
 

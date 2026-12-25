@@ -486,6 +486,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed functions that end with a call to `process_info/2` on another process, `demonitor/2` with
   `flush` or another native function that waits for a signal: after an earlier call in the same
   function, the result was returned to that call instead of to the caller of the function
+- Fixed a crash of native code calling `process_info/2` on another process, or another native
+  function that waits for a signal, through a fun or `apply`
 
 ## [0.7.0-beta.0] - 2026-09-28
 
