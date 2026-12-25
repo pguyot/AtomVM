@@ -2056,10 +2056,27 @@ static uintptr_t jit_return_direct(Context *ctx, JITState *jit_state)
     return jit_direct_continuation(ctx, jit_state, result);
 }
 
+// With JIT_CALL_EXT_RESUME_OFFSET, cp is not set for a call that is not a tail
+// call, unless generated code branches to the called function by itself. Set it
+// from the offset to resume at, for a process that waits or for a function that
+// returns there, and get an offset of the call, for errors.
+static inline int jit_direct_set_cp(Context *ctx, JITState *jit_state, int offset)
+{
+#ifdef JIT_CALL_EXT_RESUME_OFFSET
+    ctx->cp = make_cp(jit_state->module, offset);
+    return offset - JIT_CALL_EXT_RESUME_OFFSET;
+#else
+    UNUSED(ctx);
+    UNUSED(jit_state);
+    return offset;
+#endif
+}
+
 // OP_CALL_EXT/OP_CALL_EXT_ONLY/OP_CALL_EXT_LAST direct dispatch: same
 // contract as call_fun_direct.
 static NOINLINE Context *jit_direct_nif_error(Context *ctx, JITState *jit_state, int offset, int index, int arity)
 {
+    offset = jit_direct_set_cp(ctx, jit_state, offset);
     PROCESS_MAYBE_TRAP_RETURN_VALUE_LAST_MFA(
         term_invalid_term(), offset, jit_state->module, index, arity);
     UNREACHABLE();
@@ -2221,6 +2238,7 @@ static JIT_INLINE_IN_SHIM uintptr_t jit_call_ext_direct(Context *ctx, JITState *
         if (type == UnresolvedFunctionCall) {
             func = NULL;
         }
+        offset = jit_direct_set_cp(ctx, jit_state, offset);
     } else {
         return jit_call_ext_last_direct(ctx, jit_state, offset, arity, index, n_words);
     }

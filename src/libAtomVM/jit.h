@@ -98,6 +98,10 @@ typedef struct Module Module;
 #define JIT_ARCH_TARGET JIT_ARCH_AARCH64
 #define JIT_JUMPTABLE_ENTRY_SIZE 4
 #define JIT_JUMPTABLE_OFFSET 0
+// Calls of functions of other modules that are not tail calls give the offset
+// where they resume to call_ext_direct, instead of the offset of the call, and
+// leave it to set cp. The call includes the code this number of bytes before.
+#define JIT_CALL_EXT_RESUME_OFFSET 4
 // Pinned-register convention: generated code keeps jit_state in x19, the
 // primitives table in x20 and ctx in x21 (callee-saved; seeded once per
 // C->native crossing by the dispatch loop). Primitives take neither a
@@ -429,7 +433,7 @@ enum TrapAndLoadResult
 #define JIT_PUT_MAP_EXACT_ERROR ((term) 1)
 #define JIT_PUT_MAP_EXACT_KEY_NOT_FOUND ((term) 3)
 
-#define JIT_FORMAT_VERSION 13
+#define JIT_FORMAT_VERSION 14
 
 #define JIT_VARIANT_PIC 1
 #define JIT_VARIANT_FLOAT32 2

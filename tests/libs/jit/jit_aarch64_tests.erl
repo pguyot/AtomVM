@@ -2017,6 +2017,126 @@ call_ext_test() ->
     >>,
     ?assertStream(aarch64, Dump, Stream).
 
+%% Only the path that branches to a resolved native function sets cp. The other
+%% one, that NIFs take, gives the offset where the call resumes (0x98) to the
+%% primitive, which sets cp when it needs it.
+call_ext_with_cp_direct_test() ->
+    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State1 = call_ext_with_cp_direct(State0),
+    Dump = <<
+        "   0:	f9400267 	ldr	x7, [x19]\n"
+        "   4:	f94048e7 	ldr	x7, [x7, #144]\n"
+        "   8:	f9400ce8 	ldr	x8, [x7, #24]\n"
+        "   c:	88dffd09 	ldar	w9, [x8]\n"
+        "  10:	71001d3f 	cmp	w9, #0x7\n"
+        "  14:	540001a1 	b.ne	0x48\n"
+        "  18:	f9401667 	ldr	x7, [x19, #40]\n"
+        "  1c:	d2804c10 	mov	x16, #0x260\n"
+        "  20:	aa1000e7 	orr	x7, x7, x16\n"
+        "  24:	f90072a7 	str	x7, [x21, #224]\n"
+        "  28:	f900067f 	str	xzr, [x19, #8]\n"
+        "  2c:	f940050a 	ldr	x10, [x8, #8]\n"
+        "  30:	f9400908 	ldr	x8, [x8, #16]\n"
+        "  34:	f900026a 	str	x10, [x19]\n"
+        "  38:	b9400149 	ldr	w9, [x10]\n"
+        "  3c:	d3689d29 	lsl	x9, x9, #24\n"
+        "  40:	f9001669 	str	x9, [x19, #40]\n"
+        "  44:	d61f0100 	br	x8\n"
+        "  48:	d2801300 	mov	x0, #0x98\n"
+        "  4c:	b9001278 	str	w24, [x19, #16]\n"
+        "  50:	f9418a90 	ldr	x16, [x20, #784]\n"
+        "  54:	d2800041 	mov	x1, #0x2\n"
+        "  58:	d2800062 	mov	x2, #0x3\n"
+        "  5c:	92800023 	mov	x3, #0xfffffffffffffffe\n"
+        "  60:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  64:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  68:	d63f0200 	blr	x16\n"
+        "  6c:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  70:	37000060 	tbnz	w0, #0, 0x7c\n"
+        "  74:	aa0003e0 	mov	x0, x0\n"
+        "  78:	d65f03c0 	ret\n"
+        "  7c:	f9400eb6 	ldr	x22, [x21, #24]\n"
+        "  80:	f9402ab7 	ldr	x23, [x21, #80]\n"
+        "  84:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+        "  88:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+        "  8c:	37080060 	tbnz	w0, #1, 0x98\n"
+        "  90:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
+        "  94:	d61f0000 	br	x0"
+    >>,
+    ?assertStream(aarch64, Dump, ?BACKEND:stream(State1)).
+
+%% The offset where the call resumes takes one or two instructions in each of the
+%% two paths, and what is reserved for them depends on where the call is.
+call_ext_with_cp_direct_far_test_() ->
+    [
+        {integer_to_list(Start), fun() ->
+            State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+            State1 = lists:foldl(
+                fun(_, AccState) -> ?BACKEND:debugger(AccState) end,
+                State0,
+                lists:seq(1, Start div 4)
+            ),
+            Start = ?BACKEND:offset(State1),
+            State2 = call_ext_with_cp_direct(State1),
+            Resume = ?BACKEND:offset(State2),
+            <<_:Start/binary, Code/binary>> = ?BACKEND:stream(State2),
+            ?assertMatch({_, _}, binary:match(Code, jit_aarch64_asm:mov(r16, Resume bsl 2))),
+            ?assertMatch({_, _}, binary:match(Code, jit_aarch64_asm:mov(r0, Resume)))
+        end}
+     || Start <- [14332, 14336, 16380, 16384, 63484, 63488, 65532, 65536, 262140]
+    ].
+
+%% The import is too far in the table for the path that branches to a resolved
+%% function: the primitive sets cp for all functions.
+call_ext_with_cp_direct_far_import_test() ->
+    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State1 = call_ext_with_cp_direct(State0, 4096),
+    Resume = ?BACKEND:offset(State1),
+    MovResume = jit_aarch64_asm:mov(r0, Resume),
+    ?assertMatch(<<MovResume:4/binary, _/binary>>, ?BACKEND:stream(State1)).
+
+%% The register of the argument that gives the offset is used.
+call_ext_with_cp_direct_used_register_test() ->
+    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    {State1, Regs} = lists:foldl(
+        fun(Value, {AccState0, AccRegs}) ->
+            {AccState1, Reg} = ?BACKEND:move_to_native_register(AccState0, Value),
+            {AccState1, [Reg | AccRegs]}
+        end,
+        {State0, []},
+        lists:seq(1, length(?BACKEND:available_regs(State0)))
+    ),
+    State2 = ?BACKEND:free_native_registers(State1, Regs -- [r0]),
+    ?assertEqual([r0], ?BACKEND:used_regs(State2)),
+    Start = ?BACKEND:offset(State2),
+    State3 = ?BACKEND:call_ext_with_cp_direct(State2, ?PRIM_CALL_EXT_DIRECT, 3, [
+        ctx, jit_state, offset, 2, 3, -2
+    ]),
+    ?assertEqual([r0], ?BACKEND:used_regs(State3)),
+    %% After the path that branches to a resolved function
+    <<_:(Start + 16#48)/binary, Code:28/binary, _/binary>> = ?BACKEND:stream(State3),
+    ?assertEqual(16#e8, ?BACKEND:offset(State3)),
+    Dump = <<
+        "   0:	d2801d07 	mov	x7, #0xe8\n"
+        "   4:	b9001278 	str	w24, [x19, #16]\n"
+        "   8:	f9418a90 	ldr	x16, [x20, #784]\n"
+        "   c:	f81f0fe0 	str	x0, [sp, #-16]!\n"
+        "  10:	aa0703e0 	mov	x0, x7\n"
+        "  14:	d2800041 	mov	x1, #0x2\n"
+        "  18:	d2800062 	mov	x2, #0x3"
+    >>,
+    ?assertStream(aarch64, Dump, Code).
+
+call_ext_with_cp_direct(State) ->
+    call_ext_with_cp_direct(State, 3).
+
+call_ext_with_cp_direct(State0, Index) ->
+    State1 = ?BACKEND:call_ext_with_cp_direct(State0, ?PRIM_CALL_EXT_DIRECT, Index, [
+        ctx, jit_state, offset, 2, Index, -2
+    ]),
+    ?BACKEND:assert_all_native_free(State1),
+    State1.
+
 call_fun_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State0),

@@ -5781,28 +5781,33 @@ emit_call_fun_fast_path(State0, FunReg, ArgsCount, T0, T1, T2, T3, T4, T5, T6) -
     true = NWords * 4 =:= byte_size(Code),
     State0#state{stream = StreamModule:append(Stream0, Code)}.
 
-%% OP_CALL_EXT with an inline already-resolved fast path. Sets cp like
-%% call_primitive_with_cp_direct, then — when the import at Index has
-%% already been resolved and upgraded to a native target
-%% (ModuleNativeFunction) — switches jit_state to the target module and
-%% branches straight to its native entry point, skipping the C round trip
+%% OP_CALL_EXT with an inline already-resolved fast path: when the import at
+%% Index has already been resolved and upgraded to a native target
+%% (ModuleNativeFunction), set cp, switch jit_state to the target module and
+%% branch straight to its native entry point, skipping the C round trip
 %% that costs ~3x a BEAM call. Everything else (first call, BIFs, NIFs,
 %% emulated targets) falls through to the usual resolving primitive.
+%%
+%% Most of what takes the second path is NIFs, which return here and do not
+%% use cp: it is not set. The primitive gets the offset to resume at instead of
+%% the one of the call (the `offset' argument), to set cp when it needs it, and
+%% to find the line of the call, whose last instruction is just before (see
+%% JIT_CALL_EXT_RESUME_OFFSET in jit.h).
 -spec call_ext_with_cp_direct(state(), non_neg_integer(), non_neg_integer(), [arg()]) -> state().
-call_ext_with_cp_direct(State0, Primitive, Index, Args) ->
-    {State1, RewriteOffset, RewriteSize} = set_cp(State0),
+call_ext_with_cp_direct(State0, Primitive, Index, [ctx, jit_state, offset | Args]) ->
     %% The fast path branches away without a C call: deferred vm-register
     %% stores must be committed first (the callee reads ctx->x[]).
-    #state{regs = Regs1} = State2 = pending_clear_all(State1),
+    #state{regs = Regs1} = State1 = pending_clear_all(State0),
     Avail = mask_to_list(jit_regs:available_regs(Regs1)),
-    State4 =
+    {State2, CpRewrite} =
         case length(Avail) >= 4 andalso Index * 8 =< 32760 of
             true ->
                 [T0, T1, T2, T3 | _] = Avail,
-                emit_call_ext_fast_path(State2, Index, T0, T1, T2, T3);
+                emit_call_ext_fast_path(State1, Index, T0, T1, T2, T3);
             false ->
-                State2
+                {State1, none}
         end,
+    {State4, ResumeReg, ResumeOffset, ResumeSize} = reserve_resume_offset(State2),
     %% jit_call_ext_direct's jit_direct_continuation check (and the NIF's own
     %% trap protocol, e.g. demonitor([flush])'s invalid_term + Trap-flag
     %% return) reads remaining_reductions from memory: flush the pinned
@@ -5817,7 +5822,9 @@ call_ext_with_cp_direct(State0, Primitive, Index, Args) ->
     State4b = State4#state{stream = StreamModule4:append(Stream4, IPreFlush)},
     %% Only x0 is live after the call: reload a single home register.
     {State5, ResultReg} = call_primitive(
-        State4b#state{post_call_xregs = x0}, Primitive, Args
+        State4b#state{post_call_xregs = x0},
+        Primitive,
+        [ctx, jit_state, {free, ResumeReg} | Args]
     ),
     #state{stream_module = StreamModule, stream = Stream5} = State5,
     %% An untagged result is another Context and this one may already be
@@ -5839,15 +5846,58 @@ call_ext_with_cp_direct(State0, Primitive, Index, Args) ->
         Stream5, <<I1/binary, I2/binary, I3/binary, RL/binary, I4/binary, I5/binary, I6/binary>>
     ),
     State6 = free_native_register(State5#state{stream = Stream6}, ResultReg),
-    rewrite_cp_offset(State6, RewriteOffset, RewriteSize).
+    State7 = rewrite_resume_offset(State6, ResumeReg, ResumeOffset, ResumeSize),
+    case CpRewrite of
+        {RewriteOffset, RewriteSize} -> rewrite_cp_offset(State7, RewriteOffset, RewriteSize);
+        none -> State7
+    end.
 
 %% @private
-%% The 14-instruction inline resolved call_ext; every branch to the slow
-%% path targets the first instruction after this block.
+%% Load the offset at which the current call resumes, once it is known, in a
+%% register: the one of the first argument of a primitive after ctx and jit_state,
+%% both pinned, unless it is used. Two instructions are reserved when one may not
+%% be enough, as set_cp/1 does.
+reserve_resume_offset(
+    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State0
+) ->
+    Offset = StreamModule:offset(Stream0),
+    Nop = jit_aarch64_asm:nop(),
+    Slot =
+        if
+            Offset >= 65536 - ?SET_CP_MAX_SEQUENCE -> <<Nop/binary, Nop/binary>>;
+            true -> Nop
+        end,
+    Avail = jit_regs:available_regs(Regs0),
+    Reg =
+        case Avail band reg_bit(r0) of
+            0 -> first_avail(Avail);
+            _ -> r0
+        end,
+    Regs1 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs0, Reg), reg_bit(Reg)),
+    State1 = State0#state{stream = StreamModule:append(Stream0, Slot), regs = Regs1},
+    {State1, Reg, Offset, byte_size(Slot)}.
+
+%% @private
+rewrite_resume_offset(
+    #state{stream_module = StreamModule, stream = Stream0, offset = CodeOffset} = State0,
+    Reg,
+    RewriteOffset,
+    RewriteSize
+) ->
+    MoveInstr = jit_aarch64_asm:mov(Reg, StreamModule:offset(Stream0) - CodeOffset),
+    %% Hard check, as in rewrite_cp_offset/3
+    true = byte_size(MoveInstr) =< RewriteSize,
+    Stream1 = StreamModule:replace(Stream0, RewriteOffset, MoveInstr),
+    State0#state{stream = Stream1, regs = jit_regs:invalidate_all(State0#state.regs)}.
+
+%% @private
+%% The inline resolved call_ext: 14 instructions, plus the ones that set cp.
+%% The branch to the slow path targets the first instruction after this block.
+%% Returns the location to rewrite with rewrite_cp_offset/3.
 emit_call_ext_fast_path(State0, Index, T0, T1, T2, T3) ->
     #state{stream_module = StreamModule, stream = Stream0} = State0,
-    Slow = fun(Idx) -> (14 - Idx) * 4 end,
-    Code = <<
+    {CpCode, CpRewriteDelta, CpRewriteSize} = set_cp_code(State0, T0),
+    Check = <<
         % 0-2: func = jit_state->module->imported_funcs[Index]
         (jit_aarch64_asm:ldr(T0, ?JITSTATE_MODULE))/binary,
         (jit_aarch64_asm:ldr(T0, {T0, ?MODULE_IMPORTED_FUNCS}))/binary,
@@ -5858,7 +5908,9 @@ emit_call_ext_fast_path(State0, Index, T0, T1, T2, T3) ->
         % upgraded type implies seeing the entry_point written before it.
         (jit_aarch64_asm:ldar_w(T2, T1))/binary,
         (jit_aarch64_asm:cmp_w(T2, 7))/binary,
-        (jit_aarch64_asm:bcc(ne, Slow(5)))/binary,
+        (jit_aarch64_asm:bcc(ne, (14 - 5) * 4 + byte_size(CpCode)))/binary
+    >>,
+    Call = <<
         % 6: clear any stale continuation, like the *_direct C wrappers
         (jit_aarch64_asm:str(xzr, ?JITSTATE_CONTINUATION))/binary,
         % 7-8: target Module* and native entry point
@@ -5872,8 +5924,11 @@ emit_call_ext_fast_path(State0, Index, T0, T1, T2, T3) ->
         % 13: branch to the callee's native entry
         (jit_aarch64_asm:br(T1))/binary
     >>,
-    56 = byte_size(Code),
-    State0#state{stream = StreamModule:append(Stream0, Code)}.
+    56 = byte_size(Check) + byte_size(Call),
+    CpRewriteOffset = StreamModule:offset(Stream0) + byte_size(Check) + CpRewriteDelta,
+    %% cp_base is still the one of this module when cp is set
+    Stream1 = StreamModule:append(Stream0, <<Check/binary, CpCode/binary, Call/binary>>),
+    {State0#state{stream = Stream1}, {CpRewriteOffset, CpRewriteSize}}.
 
 %% OP_CALL_EXT_LAST/OP_CALL_EXT_ONLY with the same inline resolved fast
 %% path as call_ext_with_cp_direct. Tail position: no cp is set here; for
@@ -5997,6 +6052,19 @@ call_primitive_direct(State0, Primitive, Args) ->
 set_cp(#state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State0) ->
     Avail = jit_regs:available_regs(Regs0),
     Reg = first_avail(Avail),
+    {Code, RewriteDelta, RewriteSize} = set_cp_code(State0, Reg),
+    MOVOffset = StreamModule:offset(Stream0) + RewriteDelta,
+    Stream1 = StreamModule:append(Stream0, Code),
+    %% Reg was free but may cache stale contents; it now holds a transient
+    %% cp value.
+    Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
+    {State0#state{stream = Stream1, regs = Regs1}, MOVOffset, RewriteSize}.
+
+%% @private
+%% Code that sets cp, with the location (in this code) and the size of what
+%% rewrite_cp_offset/3 rewrites. Clobbers Reg.
+-spec set_cp_code(state(), aarch64_register()) -> {binary(), non_neg_integer(), 4 | 8}.
+set_cp_code(#state{stream_module = StreamModule, stream = Stream0}, Reg) ->
     Offset = StreamModule:offset(Stream0),
     % cp = jit_state->cp_base (module_index << 24) | (return offset << 2);
     % the offset mov is rewritten once the return point is known.
@@ -6018,15 +6086,9 @@ set_cp(#state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = St
             I3 = <<>>,
             RewriteSize = 4
     end,
-    MOVOffset = Offset + byte_size(I1),
     I4 = jit_aarch64_asm:orr(Reg, Reg, ?IP0_REG),
     I5 = jit_aarch64_asm:str(Reg, ?CP),
-    Code = <<I1/binary, I2/binary, I3/binary, I4/binary, I5/binary>>,
-    Stream1 = StreamModule:append(Stream0, Code),
-    %% Reg was free but may cache stale contents; it now holds a transient
-    %% cp value.
-    Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
-    {State0#state{stream = Stream1, regs = Regs1}, MOVOffset, RewriteSize}.
+    {<<I1/binary, I2/binary, I3/binary, I4/binary, I5/binary>>, byte_size(I1), RewriteSize}.
 
 %% @private
 -spec rewrite_cp_offset(state(), non_neg_integer(), 4 | 8) -> state().
