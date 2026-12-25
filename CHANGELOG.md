@@ -225,6 +225,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The JIT compares the value of a field before it copies a record, and not after, when the
   compiler expects the field to have it already: such an update allocates nothing if the value
   is the same word
+- The JIT compares terms with the atoms of a module as it does with the atoms known by the VM: an
+  exact comparison is one comparison of words. Native code is 1.8% to 5.3% smaller
 
 ### Removed
 - Removed support for BEAM files compiled by OTP 26 with the `no_init_yregs`, `no_make_fun3`,

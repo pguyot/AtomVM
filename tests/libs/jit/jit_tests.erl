@@ -2532,3 +2532,86 @@ update_record_copy_x86_64() ->
         "  36:	49 83 cb 02          	or     $0x2,%r11\n"
         "  3a:	0f 1f 40 00          	nopl   0x0(%rax)"
     >>.
+
+%% is_eq_exact {f,1} {x,0} {atom,1} and is_ne_exact {f,1} {x,1} {atom,1}: the type of
+%% the registers is not known, but an atom is only equal to the same word.
+exact_compare_atom_dump_test_() ->
+    Body = <<?OP_IS_EQ_EXACT, 21, 3, 16#12, ?OP_IS_NOT_EQ_EXACT, 21, 16#13, 16#12, 19>>,
+    [
+        {atom_to_list(Backend), fun() ->
+            ?assertStream(
+                Arch,
+                Dump,
+                function_code(
+                    Backend, Body, <<-2:32/signed, 16#30, "foo", 16#10, "f">>, <<>>, Range
+                )
+            )
+        end}
+     || {Backend, Arch, Range, Dump} <- [
+            {jit_aarch64, aarch64, {16#3c, 16#74}, exact_compare_atom_aarch64()},
+            {jit_arm32, arm32, {16#38, 16#78}, exact_compare_atom_arm32()},
+            {jit_x86_64, x86_64, {16#39, 16#81}, exact_compare_atom_x86_64()}
+        ]
+    ].
+
+exact_compare_atom_aarch64() ->
+    <<
+        "   0:	f9400267 	ldr	x7, [x19]\n"
+        "   4:	f9406ce7 	ldr	x7, [x7, #216]\n"
+        "   8:	b94004e7 	ldr	w7, [x7, #4]\n"
+        "   c:	d37ae4e7 	lsl	x7, x7, #6\n"
+        "  10:	91002ce7 	add	x7, x7, #0xb\n"
+        "  14:	eb07033f 	cmp	x25, x7\n"
+        "  18:	54fffde1 	b.ne	0xffffffffffffffd4\n"
+        "  1c:	f9400267 	ldr	x7, [x19]\n"
+        "  20:	f9406ce7 	ldr	x7, [x7, #216]\n"
+        "  24:	b94004e7 	ldr	w7, [x7, #4]\n"
+        "  28:	d37ae4e7 	lsl	x7, x7, #6\n"
+        "  2c:	91002ce7 	add	x7, x7, #0xb\n"
+        "  30:	eb07035f 	cmp	x26, x7\n"
+        "  34:	54fffd00 	b.eq	0xffffffffffffffd4"
+    >>.
+
+exact_compare_atom_arm32() ->
+    <<
+        "   0:	e59a6000 	ldr	r6, [sl]\n"
+        "   4:	e5966070 	ldr	r6, [r6, #112]	@ 0x70\n"
+        "   8:	e5966004 	ldr	r6, [r6, #4]\n"
+        "   c:	e1a06306 	lsl	r6, r6, #6\n"
+        "  10:	e286600b 	add	r6, r6, #11\n"
+        "  14:	e597502c 	ldr	r5, [r7, #44]	@ 0x2c\n"
+        "  18:	e1550006 	cmp	r5, r6\n"
+        "  1c:	1affffed 	bne	0xffffffd8\n"
+        "  20:	e59a6000 	ldr	r6, [sl]\n"
+        "  24:	e5966070 	ldr	r6, [r6, #112]	@ 0x70\n"
+        "  28:	e5966004 	ldr	r6, [r6, #4]\n"
+        "  2c:	e1a06306 	lsl	r6, r6, #6\n"
+        "  30:	e286600b 	add	r6, r6, #11\n"
+        "  34:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+        "  38:	e1550006 	cmp	r5, r6\n"
+        "  3c:	0affffe5 	beq	0xffffffd8"
+    >>.
+
+exact_compare_atom_x86_64() ->
+    <<
+        "   0:	49 8b 45 00          	mov    0x0(%r13),%rax\n"
+        "   4:	48 8b 80 d8 00 00 00 	mov    0xd8(%rax),%rax\n"
+        "   b:	48 83 c0 04          	add    $0x4,%rax\n"
+        "   f:	8b 00                	mov    (%rax),%eax\n"
+        "  11:	48 c1 e0 06          	shl    $0x6,%rax\n"
+        "  15:	48 83 c0 0b          	add    $0xb,%rax\n"
+        "  19:	4d 8b 5e 58          	mov    0x58(%r14),%r11\n"
+        "  1d:	49 39 c3             	cmp    %rax,%r11\n"
+        "  20:	74 02                	je     0x24\n"
+        "  22:	eb b7                	jmp    0xffffffffffffffdb\n"
+        "  24:	49 8b 45 00          	mov    0x0(%r13),%rax\n"
+        "  28:	48 8b 80 d8 00 00 00 	mov    0xd8(%rax),%rax\n"
+        "  2f:	48 83 c0 04          	add    $0x4,%rax\n"
+        "  33:	8b 00                	mov    (%rax),%eax\n"
+        "  35:	48 c1 e0 06          	shl    $0x6,%rax\n"
+        "  39:	48 83 c0 0b          	add    $0xb,%rax\n"
+        "  3d:	4d 8b 5e 60          	mov    0x60(%r14),%r11\n"
+        "  41:	49 39 c3             	cmp    %rax,%r11\n"
+        "  44:	75 02                	jne    0x48\n"
+        "  46:	eb 93                	jmp    0xffffffffffffffdb"
+    >>.

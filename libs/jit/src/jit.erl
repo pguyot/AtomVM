@@ -746,8 +746,8 @@ emit_pass(
     {FailLabel, Rest1} = decode_label(Rest0),
     {Bif, Rest2} = decode_literal(Rest1),
     {BifModule, BifFunName, 2} = ImportResolver(Bif),
-    {MSt1, Arg1, Rest3} = decode_typed_compact_term(Rest2, MMod, MSt0, State0),
-    {MSt2, Arg2, Rest4} = decode_typed_compact_term(Rest3, MMod, MSt1, State0),
+    {MSt1, Arg1, Rest3} = decode_exact_operand(Rest2, MMod, MSt0, State0),
+    {MSt2, Arg2, Rest4} = decode_exact_operand(Rest3, MMod, MSt1, State0),
     {MSt3, Dest, Rest5} = decode_dest(Rest4, MMod, MSt2),
     ?TRACE("OP_BIF2 ~p, ~p (~p:~p/2), ~p, ~p, ~p\n", [
         FailLabel, Bif, BifModule, BifFunName, Arg1, Arg2, Dest
@@ -1068,8 +1068,8 @@ emit_pass(<<?OP_IS_NOT_EQUAL, Rest0/binary>>, MMod, MSt0, State0) ->
 emit_pass(<<?OP_IS_EQ_EXACT, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
     {Label, Rest1} = decode_label(Rest0),
-    {MSt1, Arg1, Rest2} = decode_typed_compact_term(Rest1, MMod, MSt0, State0),
-    {MSt2, Arg2, Rest3} = decode_typed_compact_term(Rest2, MMod, MSt1, State0),
+    {MSt1, Arg1, Rest2} = decode_exact_operand(Rest1, MMod, MSt0, State0),
+    {MSt2, Arg2, Rest3} = decode_exact_operand(Rest2, MMod, MSt1, State0),
     ?TRACE("OP_IS_EQ_EXACT ~p, ~p, ~p\n", [Label, Arg1, Arg2]),
     MSt5 = op_is_eq_exact(MMod, MSt2, Label, Arg1, Arg2),
     ?ASSERT_ALL_NATIVE_FREE(MSt5),
@@ -1078,8 +1078,8 @@ emit_pass(<<?OP_IS_EQ_EXACT, Rest0/binary>>, MMod, MSt0, State0) ->
 emit_pass(<<?OP_IS_NOT_EQ_EXACT, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
     {Label, Rest1} = decode_label(Rest0),
-    {MSt1, Arg1, Rest2} = decode_typed_compact_term(Rest1, MMod, MSt0, State0),
-    {MSt2, Arg2, Rest3} = decode_typed_compact_term(Rest2, MMod, MSt1, State0),
+    {MSt1, Arg1, Rest2} = decode_exact_operand(Rest1, MMod, MSt0, State0),
+    {MSt2, Arg2, Rest3} = decode_exact_operand(Rest2, MMod, MSt1, State0),
     ?TRACE("OP_IS_NOT_EQ_EXACT ~p, ~p, ~p\n", [Label, Arg1, Arg2]),
     MSt5 = op_is_not_eq_exact(MMod, MSt2, Label, Arg1, Arg2),
     ?ASSERT_ALL_NATIVE_FREE(MSt5),
@@ -4737,15 +4737,15 @@ op_bif2(MMod, MSt0, FailLabel, _Module, _Function, Bif, Arg1, Arg2, Dest) ->
 %% erlang:'=:='/2 (or '=/=') as a value, one operand provably immediate:
 %% Dest := EqAtom when the tagged words are equal, NeAtom otherwise.
 op_bif2_exact_eq_immediate(MMod, MSt0, Arg1, Arg2, Dest, EqAtom, NeAtom) ->
-    {MSt1, Reg1} = MMod:move_to_native_register(MSt0, unwrap_typed(Arg1)),
-    {MSt2, Reg2} = MMod:move_to_native_register(MSt1, unwrap_typed(Arg2)),
+    {MSt1, Op1, Own1} = test_operand(MMod, MSt0, unwrap_typed(Arg1)),
+    {MSt2, Op2, Own2} = second_test_operand(MMod, MSt1, unwrap_typed(Arg2)),
     MSt3 = MMod:if_else_block(
         MSt2,
-        {{free, Reg1}, '==', Reg2},
+        {test_operand_arg(Op1, Own1), '==', Op2},
         fun(BSt) -> MMod:move_to_vm_register(BSt, EqAtom, Dest) end,
         fun(BSt) -> MMod:move_to_vm_register(BSt, NeAtom, Dest) end
     ),
-    MSt4 = MMod:free_native_registers(MSt3, [Reg2]),
+    MSt4 = release_test_operand(MMod, MSt3, Op2, Own2),
     MMod:free_native_registers(MSt4, [Dest]).
 
 op_bif2_default(MMod, MSt0, FailLabel, Bif, Arg1, Arg2, Dest) ->
@@ -7361,8 +7361,9 @@ op_is_exact_eq_immediate(MMod, MSt0, Label, Arg1, Arg2, JumpCond) ->
     ),
     release_test_operand(MMod, MSt3, Op2, Own2).
 
-%% A decoded operand whose static type proves it is a non-boxed immediate.
+%% A decoded operand that is an immediate, or whose static type proves it is one.
 is_immediate_typed({typed, _Arg, Type}) -> is_immediate_type(Type);
+is_immediate_typed(Arg) when is_integer(Arg) -> true;
 is_immediate_typed(_) -> false.
 
 %% Types whose every inhabitant is a non-boxed immediate term. `t_atom' (all
@@ -10075,6 +10076,22 @@ decode_typed_compact_term(<<?COMPACT_EXTENDED_TYPED_REGISTER, Rest0/binary>>, MM
     {MSt1, {typed, Dest, Type}, Rest2};
 decode_typed_compact_term(Other, MMod, MSt, State) ->
     decode_compact_term(Other, MMod, MSt, State).
+
+%% Decode an operand of an exact comparison. Type information is for registers:
+%% an atom that is loaded from the table of the module is in a native register,
+%% like any other term, unless it is given its type here.
+decode_exact_operand(<<_:4, ?COMPACT_ATOM:4, _/binary>> = Bin, MMod, MSt, State) ->
+    decode_atom_operand(Bin, MMod, MSt, State);
+decode_exact_operand(<<_:4, ?COMPACT_LARGE_ATOM:4, _/binary>> = Bin, MMod, MSt, State) ->
+    decode_atom_operand(Bin, MMod, MSt, State);
+decode_exact_operand(Other, MMod, MSt, State) ->
+    decode_typed_compact_term(Other, MMod, MSt, State).
+
+decode_atom_operand(Bin, MMod, MSt0, State) ->
+    case decode_compact_term(Bin, MMod, MSt0, State) of
+        {MSt1, Atom, Rest} when is_integer(Atom) -> {MSt1, Atom, Rest};
+        {MSt1, Reg, Rest} -> {MSt1, {typed, Reg, t_atom}, Rest}
+    end.
 
 skip_compact_term(<<_:4, ?COMPACT_INTEGER:4, _Rest/binary>> = Bin) ->
     {_Value, Rest} = decode_value64(Bin),
