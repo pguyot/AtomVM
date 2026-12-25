@@ -1019,6 +1019,13 @@ static Context *jit_call_ext0(Context *ctx, JITState *jit_state, int offset, int
                 } else {
                     // CALL_EXT_NO_DEALLOC (CALL_EXT_ONLY) or n_words >= 0
                     // (CALL_EXT_LAST) use the regular error path.
+                    if (n_words >= 0 && context_get_flags(ctx, Trap)) {
+                        // The process resumes in the caller of this function,
+                        // so deallocate before returning to it. Errors need
+                        // the frame.
+                        ctx->cp = load_cp(ctx->e + n_words);
+                        ctx->e += (n_words + CP_SIZE_IN_TERMS);
+                    }
                     PROCESS_MAYBE_TRAP_RETURN_VALUE_LAST(return_value, offset);
                 }
             }
@@ -2104,8 +2111,12 @@ static JIT_INLINE_IN_SHIM uintptr_t jit_call_nif_direct(Context *ctx, JITState *
 
 // Error or trap of a NIF tail call: the generic path's handling for
 // call_ext_only and call_ext_last, which has no MFA to add.
-static NOINLINE Context *jit_direct_nif_last_error(Context *ctx, JITState *jit_state, int offset)
+static NOINLINE Context *jit_direct_nif_last_error(Context *ctx, JITState *jit_state, int offset, int n_words)
 {
+    if (n_words >= 0 && context_get_flags(ctx, Trap)) {
+        ctx->cp = load_cp(ctx->e + n_words);
+        ctx->e += (n_words + CP_SIZE_IN_TERMS);
+    }
     PROCESS_MAYBE_TRAP_RETURN_VALUE_LAST(term_invalid_term(), offset);
     UNREACHABLE();
 }
@@ -2119,7 +2130,7 @@ static inline __attribute__((always_inline)) uintptr_t jit_call_nif_last_direct(
     term result = EXPORTED_FUNCTION_TO_NIF(func)->nif_ptr(ctx, arity, ctx->x);
     ctx->nif_call_arity = 0;
     if (UNLIKELY(term_is_invalid_term(result))) {
-        Context *failed = jit_direct_nif_last_error(ctx, jit_state, offset);
+        Context *failed = jit_direct_nif_last_error(ctx, jit_state, offset, n_words);
         return jit_direct_continuation(ctx, jit_state, failed);
     }
     ctx->x[0] = result;

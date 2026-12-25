@@ -483,6 +483,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   entries, or `none`
 - Fixed `maps:next/1` crashing the VM, or returning an entry that does not exist, instead of
   raising `badarg` when given some invalid iterators
+- Fixed functions that end with a call to `process_info/2` on another process, `demonitor/2` with
+  `flush` or another native function that waits for a signal: after an earlier call in the same
+  function, the result was returned to that call instead of to the caller of the function
 
 ## [0.7.0-beta.0] - 2026-09-28
 

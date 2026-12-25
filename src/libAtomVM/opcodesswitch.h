@@ -2388,6 +2388,13 @@ schedule_in:
                         ctx->nif_call_arity = arity;
                         term return_value = nif->nif_ptr(ctx, arity, x_regs);
                         ctx->nif_call_arity = 0;
+                        if (UNLIKELY(term_is_invalid_term(return_value) && context_get_flags(ctx, Trap))) {
+                            // The process resumes in the caller of this
+                            // function, so deallocate before returning to it.
+                            // Errors need the frame.
+                            ctx->cp = load_cp(ctx->e + n_words);
+                            ctx->e += (n_words + CP_SIZE_IN_TERMS);
+                        }
                         PROCESS_MAYBE_TRAP_RETURN_VALUE_LAST(return_value);
                         x_regs[0] = return_value;
 
