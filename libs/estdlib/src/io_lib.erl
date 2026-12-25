@@ -311,10 +311,10 @@ format_spw(#format{control = s, mod = Mod}, L) when is_list(L) ->
 format_spw(#format{control = p} = Format, L) when is_list(L) ->
     case test_string_class(L) of
         latin1_printable -> write_string(L, $");
-        _ -> [$[, lists:join($,, [format_spw(Format, E) || E <- L]), $]]
+        _ -> format_list(Format, L)
     end;
 format_spw(#format{control = w} = Format, L) when is_list(L) ->
-    [$[, lists:join($,, [format_spw(Format, E) || E <- L]), $]];
+    format_list(Format, L);
 format_spw(#format{control = s}, _) ->
     error(badarg);
 format_spw(_Format, T) when is_bitstring(T) ->
@@ -374,6 +374,21 @@ format_spw(Format, T) ->
         false ->
             error(function_clause, [Format, T])
     end.
+
+%% @private
+format_list(_Format, []) ->
+    "[]";
+format_list(Format, [H | T]) ->
+    [$[, format_spw(Format, H) | format_list_tail(Format, T)].
+
+%% @private
+%% The tail of an improper list is printed after a bar.
+format_list_tail(_Format, []) ->
+    "]";
+format_list_tail(Format, [H | T]) ->
+    [$,, format_spw(Format, H) | format_list_tail(Format, T)];
+format_list_tail(Format, T) ->
+    [$|, format_spw(Format, T), $]].
 
 -define(RESERVED_KEYWORDS, [
     'after',

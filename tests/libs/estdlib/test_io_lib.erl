@@ -29,6 +29,7 @@
 test() ->
     ok = test_format(),
     ok = test_latin1_char_list(),
+    ok = test_improper_lists(),
     ok = test_write(),
     ok = test_write_atom(),
     ok = test_write_atom_as_latin1(),
@@ -278,6 +279,45 @@ test_format() ->
     ?ASSERT_MATCH(?FLT(io_lib:format("~.16+", [-31])), "-16#1f"),
     ?ASSERT_MATCH(?FLT(io_lib:format("~i~n", [foo])), "\n"),
 
+    ok.
+
+%% The tail of a list that is not a list itself is printed after a bar.
+test_improper_lists() ->
+    lists:foreach(
+        fun({Term, P, W}) ->
+            ?ASSERT_EQUALS(?FLT(io_lib:format("~p", [Term])), P),
+            ?ASSERT_EQUALS(?FLT(io_lib:format("~tp", [Term])), P),
+            ?ASSERT_EQUALS(?FLT(io_lib:format("~w", [Term])), W),
+            ?ASSERT_EQUALS(?FLT(io_lib:write(Term)), W)
+        end,
+        id([
+            {[a | none], "[a|none]", "[a|none]"},
+            {[a, b | c], "[a,b|c]", "[a,b|c]"},
+            {[[] | a], "[[]|a]", "[[]|a]"},
+            % printable characters are not a string without a proper tail
+            {[97, 98 | foo], "[97,98|foo]", "[97,98|foo]"},
+            {[97 | 98], "[97|98]", "[97|98]"},
+            {["ab" | <<"cd">>], "[\"ab\"|<<\"cd\">>]", "[[97,98]|<<99,100>>]"},
+            % the tail can be any other term
+            {[1, 2 | <<1:1>>], "[1,2|<<1:1>>]", "[1,2|<<1:1>>]"},
+            {[a | {b, c}], "[a|{b,c}]", "[a|{b,c}]"},
+            % nested
+            {[[a | b] | c], "[[a|b]|c]", "[[a|b]|c]"},
+            {[a, [b | c]], "[a,[b|c]]", "[a,[b|c]]"},
+            {{[a | b]}, "{[a|b]}", "{[a|b]}"}
+        ])
+    ),
+    lists:foreach(
+        fun({Term, Str}) ->
+            ?ASSERT_EQUALS(?FLT(io_lib:format("~p", [Term])), Str),
+            ?ASSERT_EQUALS(?FLT(io_lib:format("~w", [Term])), Str)
+        end,
+        id([
+            {[a | #{b => c}], "[a|#{b => c}]"},
+            {#{[a | b] => [c | d]}, "#{[a|b] => [c|d]}"}
+        ])
+    ),
+    ?ASSERT_EQUALS(?FLT(io_lib:format("|~10w|", [id([a | b])])), "|     [a|b]|"),
     ok.
 
 test_latin1_char_list() ->

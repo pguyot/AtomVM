@@ -261,6 +261,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed `atomvm:read_priv/2` returning a binary that extends past its pack entry, reading other
   entries or memory after the pack, when the entry's recorded size is corrupt; it now raises
   `invalid_avm`. A resource that is genuinely absent still returns `undefined`
+- Fixed `io:format/2`, `io_lib:format/2` and `io_lib:write/1` crashing on improper lists
 - Fixed `gen_server` returning an error instead of `ignore` when `init/1` returns `ignore`
 - Fixed `gen_server` start when `init/1` stops, crashes or returns a bad value: like OTP, the
   server now exits with that reason, which a linked caller receives, and the start returns
