@@ -284,6 +284,10 @@
     %% to continue at, only there; `saved' is the same, and ctx->cp has it too on
     %% every path to this point. `live' is right wherever `saved' is.
     lr = dead :: dead | live | saved,
+    %% Offset of the last branch to the code that returns to an address that is
+    %% not that of an instruction, for the returns that follow (see
+    %% return_to_caller/1).
+    return_branch = undefined :: undefined | non_neg_integer(),
     %% Shared per-module callable stubs (see stub_ref/3): Key => label ref,
     %% and the not-yet-emitted bodies flushed by jit:flush_deferred_stubs/2.
     stubs = #{} :: #{term() => reference()},
@@ -794,6 +798,11 @@ patch_branch(StreamModule, Stream, Offset, Type, LabelOffset) ->
     StreamModule:replace(Stream, Offset, NewInstr).
 
 %% @private
+%% Load PC + Rel, which is known, in Reg.
+adr_near(Reg, Rel) when Rel >= -1048576 andalso Rel =< 1048572 -> jit_aarch64_asm:adr(Reg, Rel);
+adr_near(Reg, Rel) -> adr_far(Reg, Rel).
+
+%% @private
 %% @doc Materialize PC + Rel into Reg with a fixed-size two-instruction
 %% sequence (adr + add/sub lsl #12), covering ±16MB. Placeholder sites that
 %% are patched later must always emit this form so the patch fits in place.
@@ -1092,9 +1101,16 @@ add_deferred_stub(#state{deferred_stubs = DS} = State, BodyFun) ->
 take_deferred_stubs(#state{deferred_stubs = DS} = State) ->
     {lists:reverse(DS), State#state{deferred_stubs = []}}.
 
-%% @private Emit a bl to a (possibly not yet emitted) label; patched like
-%% any other branch when the label is added.
--spec bl_to_label(state(), reference()) -> state().
+%% @private Emit a bl to a known offset or to a (possibly not yet emitted) label;
+%% patched like any other branch when the label is added.
+-spec bl_to_label(state(), integer() | reference() | {offset, non_neg_integer()}) -> state().
+bl_to_label(
+    #state{stream_module = StreamModule, stream = Stream0} = State, {offset, TargetOffset}
+) ->
+    I = jit_aarch64_asm:bl(TargetOffset - StreamModule:offset(Stream0)),
+    State#state{stream = StreamModule:append(Stream0, I)};
+bl_to_label(#state{labels = Labels} = State, Label) when is_map_key(Label, Labels) ->
+    bl_to_label(State, {offset, map_get(Label, Labels)});
 bl_to_label(
     #state{stream_module = StreamModule, stream = Stream0, branches = Branches} = State, Label
 ) ->
@@ -1454,7 +1470,7 @@ emit_compare_stub_body(#state{stream_module = StreamModule, stream = Stream0} = 
         %% reached by the address-dependency chain ctx -> global ->
         %% atom_table -> index_to_node[idx] -> sort_key (same idiom, and
         %% same soundness argument, as the plain-load chain in
-        %% emit_return_to_other_module_stub: each load's address depends
+        %% emit_return_to_encoded_stub: each load's address depends
         %% on the previous load's value, and an atom_index already held in a live term
         %% cannot have been published more recently than whatever channel
         %% delivered that term to this scheduler -- no acquire needed, and
@@ -1944,48 +1960,47 @@ emit_backedge_recon(#state{stream_module = StreamModule, regs = Regs} = State, B
     State#state{stream = Stream1}.
 
 %%-----------------------------------------------------------------------------
-%% @doc Continue at the address that lr has, i.e. return from the function. If
-%% it is in this module, which is in general the case, the address is computed
-%% from the offset; the rest of the work is shared by all functions, at the end
-%% of the module.
+%% @doc Return from the function. In general lr has the address of an instruction
+%% of this module, because the function was called by call_or_schedule_next/2.
+%% Otherwise it has a module and an offset, with bit 63 set: see CP_ENCODED in
+%% module.h.
+%%
+%% The code for this other case is shared by all functions, at the end of the
+%% module, which can be out of the range of tbnz (32 KiB). A tbnz to a branch to
+%% it, after a return that comes before, is as small as can be.
 %% @end
 %% @param State current backend state
 %% @return Updated backend state
 %%-----------------------------------------------------------------------------
 -spec return_to_caller(state()) -> state().
 return_to_caller(#state{} = StateP) ->
-    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} =
+    #state{stream_module = StreamModule, stream = Stream0, return_branch = ReturnBranch} =
         State0 = pending_clear_all(StateP),
-    [OffsetReg, Reg | _] = mask_to_list(jit_regs:available_regs(Regs0)),
-    %% What precedes the offset is equal to cp_base if and only if the address is
-    %% in this module.
-    I1 = jit_aarch64_asm:ldr(Reg, ?JITSTATE_CPBASE),
-    I2 = jit_aarch64_asm:eor(OffsetReg, ?LR_REG, Reg),
-    I3 = jit_aarch64_asm:lsr(Reg, OffsetReg, 24),
-    Regs1 = jit_regs:invalidate_reg(jit_regs:invalidate_reg(Regs0, OffsetReg), Reg),
-    {State1, StubRef} = stub_ref(
-        State0#state{
-            stream = StreamModule:append(Stream0, <<I1/binary, I2/binary, I3/binary>>),
-            regs = Regs1
-        },
-        return_to_other_module,
-        fun emit_return_to_other_module_stub/1
-    ),
-    #state{stream = Stream2} = State2 = jump_to_label_cond(State1, {Reg, '!=', 0}, StubRef),
-    I4 = code_start_code(State2, Reg),
-    I5 = jit_aarch64_asm:lsr(OffsetReg, OffsetReg, 2),
-    I6 = jit_aarch64_asm:add(Reg, Reg, OffsetReg),
-    I7 = jit_aarch64_asm:br(Reg),
-    Stream3 = StreamModule:append(Stream2, <<I4/binary, I5/binary, I6/binary, I7/binary>>),
-    State2#state{stream = Stream3, regs = jit_regs:unreachable(State2#state.regs)}.
+    Offset = StreamModule:offset(Stream0),
+    Ret = jit_aarch64_asm:ret(),
+    case ReturnBranch of
+        _ when is_integer(ReturnBranch) andalso ReturnBranch - Offset >= -32768 ->
+            Test = jit_aarch64_asm:tbnz(?LR_REG, 63, ReturnBranch - Offset),
+            Stream1 = StreamModule:append(Stream0, <<Test/binary, Ret/binary>>),
+            State0#state{stream = Stream1, regs = jit_regs:unreachable(State0#state.regs)};
+        _ ->
+            Test = jit_aarch64_asm:tbnz(?LR_REG, 63, 8),
+            Stream1 = StreamModule:append(Stream0, <<Test/binary, Ret/binary>>),
+            {State1, StubRef} = stub_ref(
+                State0#state{stream = Stream1, return_branch = Offset + 8},
+                return_to_encoded,
+                fun emit_return_to_encoded_stub/1
+            ),
+            jump_to_label(State1, StubRef)
+    end.
 
 %% @private
-%% Return to another module: find it from the continuation
+%% Return to the module and offset that lr has: find the module
 %% (ctx->global->modules_by_index[index], offsets pinned by _Static_asserts in
 %% jit.c), and when it has native code, make it the current one and branch to
 %% it. That is what the primitive does, which is left with the modules that are
 %% emulated.
-emit_return_to_other_module_stub(State) ->
+emit_return_to_encoded_stub(State) ->
     #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} =
         State0 = set_frame_state(State, frameless),
     [Reg, ModReg, TargetReg | _] = mask_to_list(jit_regs:available_regs(Regs0)),
@@ -1998,8 +2013,7 @@ emit_return_to_other_module_stub(State) ->
         (jit_aarch64_asm:br(TargetReg))/binary
     >>,
     Code = <<
-        % the module index is between the offset and the bit that says that this
-        % is not a native address (see CP_ENCODED in module.h)
+        % the module index is between the offset and bit 63
         (jit_aarch64_asm:ubfx(Reg, ?LR_REG, 24, 39))/binary,
         (jit_aarch64_asm:ldr(ModReg, {?CTX_REG, 0}))/binary,
         (jit_aarch64_asm:ldr(ModReg, {ModReg, 0}))/binary,
@@ -2012,12 +2026,23 @@ emit_return_to_other_module_stub(State) ->
     call_primitive_direct(State1, ?PRIM_RETURN_DIRECT, [ctx, jit_state]).
 
 %% @private
+%% Make lr independent of the current module, before a function of another module
+%% is called that will return there: replace the address of an instruction of
+%% this one by the module and the offset. This is cp_encode() in module.h.
+encode_lr_code(State, Offset, Temp1, Temp2) ->
+    Encode = <<
+        (code_start_code(State, Offset + 4, Temp1))/binary,
+        (jit_aarch64_asm:sub(Temp1, ?LR_REG, Temp1))/binary,
+        (jit_aarch64_asm:ldr(Temp2, ?JITSTATE_CPBASE))/binary,
+        (jit_aarch64_asm:add(?LR_REG, Temp2, Temp1, {lsl, 2}))/binary
+    >>,
+    <<(jit_aarch64_asm:tbnz(?LR_REG, 63, 4 + byte_size(Encode)))/binary, Encode/binary>>.
+
+%% @private
 %% Load the address of the start of the code of the module, which offsets are
-%% relative to.
-code_start_code(
-    #state{stream_module = StreamModule, stream = Stream, offset = CodeOffset}, Reg
-) ->
-    case CodeOffset - StreamModule:offset(Stream) of
+%% relative to, with code that is to be at Offset.
+code_start_code(#state{offset = CodeOffset}, Offset, Reg) ->
+    case CodeOffset - Offset of
         Rel when Rel >= -1048576 ->
             jit_aarch64_asm:adr(Reg, Rel);
         Rel ->
@@ -4154,13 +4179,7 @@ set_continuation_to_label(
     case Labels of
         #{Label := LabelOffset} ->
             Rel = LabelOffset - Offset,
-            I1 =
-                if
-                    Rel >= -1048576 andalso Rel =< 1048572 ->
-                        jit_aarch64_asm:adr(Temp, Rel);
-                    true ->
-                        adr_far(Temp, Rel)
-                end,
+            I1 = adr_near(Temp, Rel),
             I2 = jit_aarch64_asm:str(Temp, ?JITSTATE_CONTINUATION),
             Code = <<I1/binary, I2/binary>>,
             Stream1 = StreamModule:append(Stream0, Code),
@@ -5562,19 +5581,67 @@ decrement_reductions_and_maybe_schedule_next(
     State2#state{stream = Stream4, regs = jit_regs:invalidate_all(State1#state.regs)}.
 
 %%-----------------------------------------------------------------------------
-%% @doc Emit a call to a label with automatic scheduling. Decrements reductions
-%% and calls the label if reductions remain, otherwise schedules the next
-%% process. Sets the continuation pointer before the call.
+%% @doc Emit a call to a label with automatic scheduling: a call instruction,
+%% that gives the called function the address to return to. If there are no
+%% reductions left, the process is scheduled out instead, to resume in the called
+%% function with the same address.
 %% @end
 %% @param State current backend state
 %% @param Label label to call
 %% @return Updated backend state
 %%-----------------------------------------------------------------------------
 -spec call_or_schedule_next(state(), non_neg_integer()) -> state().
-call_or_schedule_next(State0, Label) ->
-    {State1, RewriteOffset, RewriteSize} = set_cp(State0),
-    State2 = call_only_or_schedule_next(State1, Label),
-    rewrite_cp_offset(State2, RewriteOffset, RewriteSize).
+call_or_schedule_next(StateP, Label) ->
+    %% The called function reads the x registers of its label: see
+    %% call_only_or_schedule_next/2.
+    #state{loop_entries = LoopEntries} = State0 = pending_filter_label(StateP, Label),
+    {State1, Target} =
+        case LoopEntries of
+            #{Label := {HotOffset, Bindings}} ->
+                {emit_backedge_recon(State0, Bindings), {offset, HotOffset}};
+            _ ->
+                {State0, Label}
+        end,
+    #state{stream_module = StreamModule, stream = Stream1} = State1,
+    I1 = jit_aarch64_asm:subs(?REDUCTIONS_REG, ?REDUCTIONS_REG, 1),
+    BranchOffset = StreamModule:offset(Stream1) + byte_size(I1),
+    I2 = jit_aarch64_asm:bcc(ne, 8),
+    OutRef = make_ref(),
+    State2 = fuse_cond_branch_forward(
+        State1#state{stream = StreamModule:append(Stream1, <<I1/binary, I2/binary>>)},
+        ne,
+        OutRef,
+        BranchOffset
+    ),
+    #state{stream = Stream3, regs = Regs, deferred_stubs = DS} =
+        State3 = bl_to_label(State2, Target),
+    ReturnOffset = StreamModule:offset(Stream3),
+    Out = fun(BSt) -> emit_call_scheduled_out(BSt, Label, ReturnOffset) end,
+    %% The called function clobbers all registers
+    State3#state{
+        regs = jit_regs:invalidate_all(Regs), lr = dead, deferred_stubs = [{OutRef, Out} | DS]
+    }.
+
+%% @private
+%% Schedule the process out before the call that returns at ReturnOffset.
+emit_call_scheduled_out(State0, Label, ReturnOffset) ->
+    #state{stream_module = StreamModule, stream = Stream0} =
+        State1 = set_frame_state(State0, frameless),
+    I1 = adr_near(?LR_REG, ReturnOffset - StreamModule:offset(Stream0)),
+    {State2, Ref} = stub_ref(
+        State1#state{stream = StreamModule:append(Stream0, I1)},
+        {schedule_next, Label},
+        fun(BSt0) ->
+            BSt1 = set_continuation_to_label(set_frame_state(BSt0, frameless), Label),
+            {BSt2, NextRef} = stub_ref(BSt1, schedule_next, fun(BSt) ->
+                call_primitive_last(
+                    set_frame_state(BSt, frameless), ?PRIM_SCHEDULE_NEXT_CP, [ctx, jit_state]
+                )
+            end),
+            jump_to_label(BSt2, NextRef)
+        end
+    ),
+    jump_to_label(State2, Ref).
 
 %%-----------------------------------------------------------------------------
 %% @doc Emit a tail call to a label with automatic scheduling. Decrements
@@ -5997,7 +6064,8 @@ emit_call_ext_fast_path(State0, Index, T0, T1, T2, T3) ->
 %% OP_CALL_EXT_LAST/OP_CALL_EXT_ONLY with the same inline resolved fast
 %% path as call_ext_with_cp_direct. Tail position: no cp is set here; for
 %% CALL_EXT_LAST (NWords >= 0) the fast path also pops the frame
-%% (lr = e[NWords], e += NWords + 1), like the primitive does with ctx->cp.
+%% (lr = e[NWords], e += NWords + 1), like the primitive does with ctx->cp. What
+%% lr has must not depend on this module, which the called function does not know.
 -spec call_ext_last_direct(state(), non_neg_integer(), non_neg_integer(), integer(), [arg()]) ->
     state().
 call_ext_last_direct(State0, Primitive, Index, NWords, Args) ->
@@ -6016,41 +6084,42 @@ call_ext_last_direct(State0, Primitive, Index, NWords, Args) ->
 %% @private
 emit_call_ext_last_fast_path(State0, Index, NWords, T0, T1, T2, T3) ->
     #state{stream_module = StreamModule, stream = Stream0} = State0,
-    N =
-        case NWords >= 0 of
-            true -> 15;
-            false -> 13
-        end,
-    Slow = fun(Idx) -> (N - Idx) * 4 end,
     FramePop =
         case NWords >= 0 of
             true ->
                 <<
-                    % 6-7: lr = e[NWords]; e += NWords + CP_SIZE_IN_TERMS
+                    % lr = e[NWords]; e += NWords + CP_SIZE_IN_TERMS
                     (jit_aarch64_asm:ldr(?LR_REG, {?E_REG, NWords * 8}))/binary,
                     (jit_aarch64_asm:add(?E_REG, ?E_REG, (NWords + 1) * 8))/binary
                 >>;
             false ->
                 <<>>
         end,
-    Code = <<
-        % 0-2: func = jit_state->module->imported_funcs[Index]
-        (jit_aarch64_asm:ldr(T0, ?JITSTATE_MODULE))/binary,
-        (jit_aarch64_asm:ldr(T0, {T0, ?MODULE_IMPORTED_FUNCS}))/binary,
-        (jit_aarch64_asm:ldr(T1, {T0, Index * 8}))/binary,
-        % 3-5: func->type must be ModuleNativeFunction (7); acquire pairs
-        % with the in-place upgrade's release store (see jit.c).
-        (jit_aarch64_asm:ldar_w(T2, T1))/binary,
-        (jit_aarch64_asm:cmp_w(T2, 7))/binary,
-        (jit_aarch64_asm:bcc(ne, Slow(5)))/binary,
+    CheckSize = 6 * 4,
+    EncodeLR = encode_lr_code(
+        State0, StreamModule:offset(Stream0) + CheckSize + byte_size(FramePop), T0, T2
+    ),
+    Call = <<
         FramePop/binary,
+        EncodeLR/binary,
         % target Module* and native entry; make it the current module
         (jit_aarch64_asm:ldp(T3, T1, {T1, 8}))/binary,
         (set_module_code(T3, T2))/binary,
         (jit_aarch64_asm:br(T1))/binary
     >>,
-    true = N * 4 =:= byte_size(Code),
-    State0#state{stream = StreamModule:append(Stream0, Code)}.
+    Check = <<
+        % func = jit_state->module->imported_funcs[Index]
+        (jit_aarch64_asm:ldr(T0, ?JITSTATE_MODULE))/binary,
+        (jit_aarch64_asm:ldr(T0, {T0, ?MODULE_IMPORTED_FUNCS}))/binary,
+        (jit_aarch64_asm:ldr(T1, {T0, Index * 8}))/binary,
+        % func->type must be ModuleNativeFunction (7); acquire pairs
+        % with the in-place upgrade's release store (see jit.c).
+        (jit_aarch64_asm:ldar_w(T2, T1))/binary,
+        (jit_aarch64_asm:cmp_w(T2, 7))/binary,
+        (jit_aarch64_asm:bcc(ne, 4 + byte_size(Call)))/binary
+    >>,
+    CheckSize = byte_size(Check),
+    State0#state{stream = StreamModule:append(Stream0, <<Check/binary, Call/binary>>)}.
 
 %% Capability marker: the generic layer inlines exact 2-tuple (in)equality
 %% (see jit:emit_tuple2_exact_eq/7) on backends exporting this.

@@ -674,6 +674,7 @@ compile_erlang(test_crypto)
 
 compile_erlang(test_code_all_available_loaded)
 compile_erlang(test_code_load_binary DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/code_load/export_test_module_data.hrl)
+compile_erlang(test_code_load_running DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/code_load/running_module_data.hrl)
 compile_erlang(test_many_modules DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/code_load/export_test_module_data.hrl)
 compile_erlang(test_code_load_abs)
 compile_erlang(test_code_ensure_loaded)
@@ -1322,6 +1323,7 @@ set(erlang_test_beams
 
     test_code_all_available_loaded.beam
     test_code_load_binary.beam
+    test_code_load_running.beam
     test_many_modules.beam
     test_code_load_abs.beam
     test_code_ensure_loaded.beam

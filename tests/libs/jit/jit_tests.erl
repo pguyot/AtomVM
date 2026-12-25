@@ -2259,12 +2259,12 @@ stack_frame_hot_path_aarch64() ->
     <<
         "   0:	cb1602e7 	sub	x7, x23, x22\n"
         "   4:	f10040ff 	cmp	x7, #0x10\n"
-        "   8:	540002eb 	b.lt	0x64\n"
+        "   8:	5400024b 	b.lt	0x50\n"
         "   c:	d10042f7 	sub	x23, x23, #0x10\n"
         "  10:	f90006fe 	str	x30, [x23, #8]\n"
         "  14:	f94006a7 	ldr	x7, [x21, #8]\n"
         "  18:	f94000e7 	ldr	x7, [x7]\n"
-        "  1c:	b5000427 	cbnz	x7, 0xa0\n"
+        "  1c:	b5000387 	cbnz	x7, 0x8c\n"
         "  20:	f94006fe 	ldr	x30, [x23, #8]\n"
         "  24:	910042f7 	add	x23, x23, #0x10"
     >>.
@@ -2333,7 +2333,7 @@ type_test_of_literal_dump_test() ->
             "   0:	f9400267 	ldr	x7, [x19]\n"
             "   4:	f94058e7 	ldr	x7, [x7, #176]\n"
             "   8:	f94008e7 	ldr	x7, [x7, #16]\n"
-            "   c:	b4000e07 	cbz	x7, 0x1cc\n"
+            "   c:	b4000d67 	cbz	x7, 0x1b8\n"
             "  10:	3707fd47 	tbnz	w7, #0, 0xffffffffffffffb8\n"
             "  14:	f85fe0e8 	ldur	x8, [x7, #-2]\n"
             "  18:	92401510 	and	x16, x8, #0x3f\n"

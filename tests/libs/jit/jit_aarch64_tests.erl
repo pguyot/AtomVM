@@ -2875,80 +2875,284 @@ mul_test_() ->
             ]
         end}.
 
-%% The address to return to is computed from the offset for this module, and by
-%% code that all functions share for the others
+%% The code for the addresses that are not the one of an instruction is shared by
+%% all functions
 return_to_caller_test() ->
     Stream = jit_tests_common:compile_opcodes(?BACKEND, <<?OP_RETURN>>),
     Dump = <<
-        "   0:	f9401668 	ldr	x8, [x19, #40]\n"
-        "   4:	ca0803c7 	eor	x7, x30, x8\n"
-        "   8:	d358fce8 	lsr	x8, x7, #24\n"
-        "   c:	b5000188 	cbnz	x8, 0x3c\n"
-        "  10:	10ffff28 	adr	x8, 0xfffffffffffffff4\n"
-        "  14:	d342fce7 	lsr	x7, x7, #2\n"
-        "  18:	8b070108 	add	x8, x8, x7\n"
-        "  1c:	d61f0100 	br	x8\n"
-        "  20:	f9402a87 	ldr	x7, [x20, #80]\n"
-        "  24:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  28:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  2c:	b9001278 	str	w24, [x19, #16]\n"
-        "  30:	f90072be 	str	x30, [x21, #224]\n"
-        "  34:	f9401a7e 	ldr	x30, [x19, #48]\n"
-        "  38:	d61f00e0 	br	x7\n"
-        "  3c:	d358fbc7 	ubfx	x7, x30, #24, #39\n"
-        "  40:	f94002a8 	ldr	x8, [x21]\n"
-        "  44:	f9400108 	ldr	x8, [x8]\n"
-        "  48:	f8677908 	ldr	x8, [x8, x7, lsl #3]\n"
-        "  4c:	f9403d09 	ldr	x9, [x8, #120]\n"
-        "  50:	b40000e9 	cbz	x9, 0x6c\n"
-        "  54:	f9000268 	str	x8, [x19]\n"
-        "  58:	92689fc7 	and	x7, x30, #0xffffffffff000000\n"
-        "  5c:	f9001667 	str	x7, [x19, #40]\n"
-        "  60:	d3425fc7 	ubfx	x7, x30, #2, #22\n"
-        "  64:	8b070129 	add	x9, x9, x7\n"
-        "  68:	d61f0120 	br	x9\n"
-        "  6c:	b9001278 	str	w24, [x19, #16]\n"
-        "  70:	f9418e90 	ldr	x16, [x20, #792]\n"
-        "  74:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  78:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  7c:	f90072be 	str	x30, [x21, #224]\n"
-        "  80:	d63f0200 	blr	x16\n"
-        "  84:	37000060 	tbnz	w0, #0, 0x90\n"
-        "  88:	f9401a7e 	ldr	x30, [x19, #48]\n"
-        "  8c:	d65f03c0 	ret\n"
-        "  90:	f9400eb6 	ldr	x22, [x21, #24]\n"
-        "  94:	f9402ab7 	ldr	x23, [x21, #80]\n"
-        "  98:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-        "  9c:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
-        "  a0:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
-        "  a4:	f94072be 	ldr	x30, [x21, #224]\n"
-        "  a8:	d61f0000 	br	x0"
+        "   0:	b7f8005e 	tbnz	x30, #63, 0x8\n"
+        "   4:	d65f03c0 	ret\n"
+        "   8:	14000008 	b	0x28\n"
+        "   c:	f9402a87 	ldr	x7, [x20, #80]\n"
+        "  10:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  14:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  18:	b9001278 	str	w24, [x19, #16]\n"
+        "  1c:	f90072be 	str	x30, [x21, #224]\n"
+        "  20:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  24:	d61f00e0 	br	x7\n"
+        "  28:	d358fbc7 	ubfx	x7, x30, #24, #39\n"
+        "  2c:	f94002a8 	ldr	x8, [x21]\n"
+        "  30:	f9400108 	ldr	x8, [x8]\n"
+        "  34:	f8677908 	ldr	x8, [x8, x7, lsl #3]\n"
+        "  38:	f9403d09 	ldr	x9, [x8, #120]\n"
+        "  3c:	b40000e9 	cbz	x9, 0x58\n"
+        "  40:	f9000268 	str	x8, [x19]\n"
+        "  44:	92689fc7 	and	x7, x30, #0xffffffffff000000\n"
+        "  48:	f9001667 	str	x7, [x19, #40]\n"
+        "  4c:	d3425fc7 	ubfx	x7, x30, #2, #22\n"
+        "  50:	8b070129 	add	x9, x9, x7\n"
+        "  54:	d61f0120 	br	x9\n"
+        "  58:	b9001278 	str	w24, [x19, #16]\n"
+        "  5c:	f9418e90 	ldr	x16, [x20, #792]\n"
+        "  60:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  64:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  68:	f90072be 	str	x30, [x21, #224]\n"
+        "  6c:	d63f0200 	blr	x16\n"
+        "  70:	37000060 	tbnz	w0, #0, 0x7c\n"
+        "  74:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  78:	d65f03c0 	ret\n"
+        "  7c:	f9400eb6 	ldr	x22, [x21, #24]\n"
+        "  80:	f9402ab7 	ldr	x23, [x21, #80]\n"
+        "  84:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+        "  88:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+        "  8c:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
+        "  90:	f94072be 	ldr	x30, [x21, #224]\n"
+        "  94:	d61f0000 	br	x0"
     >>,
     ?assertStream(aarch64, Dump, Stream).
 
-%% The start of the code, which offsets are relative to, is beyond ADR's ±1MB
-%% range
-return_to_caller_far_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
-    % Simulate a module whose native code grew past ADR's ±1MB range
-    FillerSize = 1400000,
-    Filler = binary:copy(<<0, 0, 0, 0>>, FillerSize div 4),
-    Stream0 = jit_stream_binary:append(?BACKEND:stream(State0), Filler),
-    % element 3 of #state{} is the stream
-    State1 = ?BACKEND:set_frame_state(setelement(3, State0, Stream0), frameless),
-    State2 = ?BACKEND:return_to_caller(State1),
-    % ldr, eor, lsr and the branch for another module come first
-    <<_:(FillerSize + 16)/binary, Code/binary>> = ?BACKEND:stream(State2),
-    % The start is 1400016 bytes, or 16#155cd0, before
+%% The code that follows the test of the address branches to the end of the
+%% module; other returns use this branch as long as it is in the range of tbnz.
+return_to_caller_range_test() ->
+    State1 = ?BACKEND:return_to_caller(?BACKEND:set_frame_state(new_state(), frameless)),
+    ?assertEqual(12, ?BACKEND:offset(State1)),
+    Return = fun(Offset) ->
+        Filler = binary:copy(jit_aarch64_asm:nop(), (Offset - 12) div 4),
+        Stream = jit_stream_binary:append(?BACKEND:stream(State1), Filler),
+        % element 3 of #state{} is the stream
+        State2 = ?BACKEND:return_to_caller(setelement(3, State1, Stream)),
+        <<_:Offset/binary, Code/binary>> = ?BACKEND:stream(State2),
+        Code
+    end,
+    Ret = jit_aarch64_asm:ret(),
+    ?assertEqual(<<(jit_aarch64_asm:tbnz(r30, 63, -4))/binary, Ret/binary>>, Return(12)),
+    ?assertEqual(<<(jit_aarch64_asm:tbnz(r30, 63, -32768))/binary, Ret/binary>>, Return(32776)),
+    ?assertEqual(
+        <<
+            (jit_aarch64_asm:tbnz(r30, 63, 8))/binary,
+            Ret/binary,
+            % where the address has a relocation
+            (jit_aarch64_asm:b(0))/binary
+        >>,
+        Return(32780)
+    ).
+
+%% allocate 0 0, call 0 1, call_last 0 1 0: if there are no reductions left, the
+%% process resumes in the called function, and lr is as if it had been called.
+call_test() ->
+    Stream = jit_tests_common:compile_opcodes(
+        ?BACKEND,
+        <<?OP_ALLOCATE, 0, 0, ?OP_CALL, 0, 16#15, ?OP_CALL_LAST, 0, 16#15, 0>>
+    ),
     Dump = <<
-        "   0:	10000008 	adr	x8, 0x0\n"
-        "   4:	d1455508 	sub	x8, x8, #0x155, lsl #12\n"
-        "   8:	d1334108 	sub	x8, x8, #0xcd0\n"
-        "   c:	d342fce7 	lsr	x7, x7, #2\n"
-        "  10:	8b070108 	add	x8, x8, x7\n"
-        "  14:	d61f0100 	br	x8"
+        "   0:	cb1602e7 	sub	x7, x23, x22\n"
+        "   4:	f10020ff 	cmp	x7, #0x8\n"
+        "   8:	5400034b 	b.lt	0x70\n"
+        "   c:	d10022f7 	sub	x23, x23, #0x8\n"
+        "  10:	f90002fe 	str	x30, [x23]\n"
+        "  14:	f1000718 	subs	x24, x24, #0x1\n"
+        "  18:	540004a0 	b.eq	0xac\n"
+        "  1c:	97fffff9 	bl	0x0\n"
+        "  20:	f94002fe 	ldr	x30, [x23]\n"
+        "  24:	910022f7 	add	x23, x23, #0x8\n"
+        "  28:	f1000718 	subs	x24, x24, #0x1\n"
+        "  2c:	54fffea1 	b.ne	0x0\n"
+        "  30:	10fffe87 	adr	x7, 0x0\n"
+        "  34:	f9000667 	str	x7, [x19, #8]\n"
+        "  38:	f9400a87 	ldr	x7, [x20, #16]\n"
+        "  3c:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  40:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  44:	b9001278 	str	w24, [x19, #16]\n"
+        "  48:	f90072be 	str	x30, [x21, #224]\n"
+        "  4c:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  50:	d61f00e0 	br	x7\n"
+        "  54:	f9402a87 	ldr	x7, [x20, #80]\n"
+        "  58:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  5c:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  60:	b9001278 	str	w24, [x19, #16]\n"
+        "  64:	f90072be 	str	x30, [x21, #224]\n"
+        "  68:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  6c:	d61f00e0 	br	x7\n"
+        "  70:	f9401690 	ldr	x16, [x20, #40]\n"
+        "  74:	d2800000 	mov	x0, #0x0\n"
+        "  78:	aa0003e1 	mov	x1, x0\n"
+        "  7c:	aa0003e2 	mov	x2, x0\n"
+        "  80:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  84:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  88:	f90072be 	str	x30, [x21, #224]\n"
+        "  8c:	d63f0200 	blr	x16\n"
+        "  90:	f94072be 	ldr	x30, [x21, #224]\n"
+        "  94:	f9400eb6 	ldr	x22, [x21, #24]\n"
+        "  98:	f9402ab7 	ldr	x23, [x21, #80]\n"
+        "  9c:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+        "  a0:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+        "  a4:	360001c0 	tbz	w0, #0, 0xdc\n"
+        "  a8:	17ffffdb 	b	0x14\n"
+        "  ac:	10fffbbe 	adr	x30, 0x20\n"
+        "  b0:	14000001 	b	0xb4\n"
+        "  b4:	10fffa67 	adr	x7, 0x0\n"
+        "  b8:	f9000667 	str	x7, [x19, #8]\n"
+        "  bc:	14000001 	b	0xc0\n"
+        "  c0:	f9400a87 	ldr	x7, [x20, #16]\n"
+        "  c4:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  c8:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  cc:	b9001278 	str	w24, [x19, #16]\n"
+        "  d0:	f90072be 	str	x30, [x21, #224]\n"
+        "  d4:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  d8:	d61f00e0 	br	x7\n"
+        "  dc:	d28001a7 	mov	x7, #0xd\n"
+        "  e0:	f9401a88 	ldr	x8, [x20, #48]\n"
+        "  e4:	aa0703e0 	mov	x0, x7\n"
+        "  e8:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  ec:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  f0:	b9001278 	str	w24, [x19, #16]\n"
+        "  f4:	f90072be 	str	x30, [x21, #224]\n"
+        "  f8:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  fc:	d61f0100 	br	x8"
     >>,
-    ?assertStream(aarch64, Dump, Code).
+    ?assertStream(aarch64, Dump, Stream).
+
+%% call_ext_only 0 0 and call_ext_last 0 0 0: the address in this module that lr
+%% has does not mean anything to the function that is called.
+call_ext_last_test_() ->
+    [
+        {"call_ext_only", fun() ->
+            State0 = ?BACKEND:set_frame_state(new_state(), frameless),
+            State1 = ?BACKEND:call_ext_last_direct(State0, ?PRIM_CALL_EXT_DIRECT, 3, -1, [
+                ctx, jit_state, offset, 0, 3, -1
+            ]),
+            Dump = <<
+                "   0:	f9400267 	ldr	x7, [x19]\n"
+                "   4:	f94048e7 	ldr	x7, [x7, #144]\n"
+                "   8:	f9400ce8 	ldr	x8, [x7, #24]\n"
+                "   c:	88dffd09 	ldar	w9, [x8]\n"
+                "  10:	71001d3f 	cmp	w9, #0x7\n"
+                "  14:	540001a1 	b.ne	0x48\n"
+                "  18:	b7f800be 	tbnz	x30, #63, 0x2c\n"
+                "  1c:	10ffff27 	adr	x7, 0x0\n"
+                "  20:	cb0703c7 	sub	x7, x30, x7\n"
+                "  24:	f9401669 	ldr	x9, [x19, #40]\n"
+                "  28:	8b07093e 	add	x30, x9, x7, lsl #2\n"
+                "  2c:	a940a10a 	ldp	x10, x8, [x8, #8]\n"
+                "  30:	f900026a 	str	x10, [x19]\n"
+                "  34:	b9400149 	ldr	w9, [x10]\n"
+                "  38:	d3689d29 	lsl	x9, x9, #24\n"
+                "  3c:	b2410129 	orr	x9, x9, #0x8000000000000000\n"
+                "  40:	f9001669 	str	x9, [x19, #40]\n"
+                "  44:	d61f0100 	br	x8\n"
+                "  48:	b9001278 	str	w24, [x19, #16]\n"
+                "  4c:	f9418a90 	ldr	x16, [x20, #784]\n"
+                "  50:	d2800a20 	mov	x0, #0x51\n"
+                "  54:	d2800001 	mov	x1, #0x0\n"
+                "  58:	d2800062 	mov	x2, #0x3\n"
+                "  5c:	92800003 	mov	x3, #0xffffffffffffffff\n"
+                "  60:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  64:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  68:	f90072be 	str	x30, [x21, #224]\n"
+                "  6c:	d63f0200 	blr	x16\n"
+                "  70:	37000060 	tbnz	w0, #0, 0x7c\n"
+                "  74:	f9401a7e 	ldr	x30, [x19, #48]\n"
+                "  78:	d65f03c0 	ret\n"
+                "  7c:	f9400eb6 	ldr	x22, [x21, #24]\n"
+                "  80:	f9402ab7 	ldr	x23, [x21, #80]\n"
+                "  84:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+                "  88:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+                "  8c:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
+                "  90:	f94072be 	ldr	x30, [x21, #224]\n"
+                "  94:	d61f0000 	br	x0"
+            >>,
+            ?assertStream(aarch64, Dump, ?BACKEND:stream(State1))
+        end},
+        {"call_ext_last", fun() ->
+            State0 = ?BACKEND:set_frame_state(new_state(), framed),
+            State1 = ?BACKEND:call_ext_last_direct(State0, ?PRIM_CALL_EXT_DIRECT, 3, 1, [
+                ctx, jit_state, offset, 0, 3, 1
+            ]),
+            Dump = <<
+                "   0:	f9400267 	ldr	x7, [x19]\n"
+                "   4:	f94048e7 	ldr	x7, [x7, #144]\n"
+                "   8:	f9400ce8 	ldr	x8, [x7, #24]\n"
+                "   c:	88dffd09 	ldar	w9, [x8]\n"
+                "  10:	71001d3f 	cmp	w9, #0x7\n"
+                "  14:	540001e1 	b.ne	0x50\n"
+                "  18:	f94006fe 	ldr	x30, [x23, #8]\n"
+                "  1c:	910042f7 	add	x23, x23, #0x10\n"
+                "  20:	b7f800be 	tbnz	x30, #63, 0x34\n"
+                "  24:	10fffee7 	adr	x7, 0x0\n"
+                "  28:	cb0703c7 	sub	x7, x30, x7\n"
+                "  2c:	f9401669 	ldr	x9, [x19, #40]\n"
+                "  30:	8b07093e 	add	x30, x9, x7, lsl #2\n"
+                "  34:	a940a10a 	ldp	x10, x8, [x8, #8]\n"
+                "  38:	f900026a 	str	x10, [x19]\n"
+                "  3c:	b9400149 	ldr	w9, [x10]\n"
+                "  40:	d3689d29 	lsl	x9, x9, #24\n"
+                "  44:	b2410129 	orr	x9, x9, #0x8000000000000000\n"
+                "  48:	f9001669 	str	x9, [x19, #40]\n"
+                "  4c:	d61f0100 	br	x8\n"
+                "  50:	b9001278 	str	w24, [x19, #16]\n"
+                "  54:	f9418a90 	ldr	x16, [x20, #784]\n"
+                "  58:	d2800b00 	mov	x0, #0x58\n"
+                "  5c:	d2800001 	mov	x1, #0x0\n"
+                "  60:	d2800062 	mov	x2, #0x3\n"
+                "  64:	d2800023 	mov	x3, #0x1\n"
+                "  68:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  6c:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  70:	d63f0200 	blr	x16\n"
+                "  74:	37000060 	tbnz	w0, #0, 0x80\n"
+                "  78:	f9401a7e 	ldr	x30, [x19, #48]\n"
+                "  7c:	d65f03c0 	ret\n"
+                "  80:	f9400eb6 	ldr	x22, [x21, #24]\n"
+                "  84:	f9402ab7 	ldr	x23, [x21, #80]\n"
+                "  88:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+                "  8c:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+                "  90:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
+                "  94:	f94072be 	ldr	x30, [x21, #224]\n"
+                "  98:	d61f0000 	br	x0"
+            >>,
+            ?assertStream(aarch64, Dump, ?BACKEND:stream(State1))
+        end},
+        {"far from the start of the code", fun() ->
+            State0 = ?BACKEND:set_frame_state(new_state(), frameless),
+            % Beyond ADR's ±1MB range
+            FillerSize = 1400000,
+            Filler = binary:copy(jit_aarch64_asm:nop(), FillerSize div 4),
+            State1 = setelement(3, State0, jit_stream_binary:append(element(3, State0), Filler)),
+            State2 = ?BACKEND:call_ext_last_direct(State1, ?PRIM_CALL_EXT_DIRECT, 3, -1, [
+                ctx, jit_state, offset, 0, 3, -1
+            ]),
+            <<_:FillerSize/binary, Code:64/binary, _/binary>> = ?BACKEND:stream(State2),
+            % The start is 1400028 bytes, or 16#155cdc, before the adr
+            Dump = <<
+                "   0:	f9400267 	ldr	x7, [x19]\n"
+                "   4:	f94048e7 	ldr	x7, [x7, #144]\n"
+                "   8:	f9400ce8 	ldr	x8, [x7, #24]\n"
+                "   c:	88dffd09 	ldar	w9, [x8]\n"
+                "  10:	71001d3f 	cmp	w9, #0x7\n"
+                "  14:	540001e1 	b.ne	0x50\n"
+                "  18:	b7f800fe 	tbnz	x30, #63, 0x34\n"
+                "  1c:	10000007 	adr	x7, 0x1c\n"
+                "  20:	d14554e7 	sub	x7, x7, #0x155, lsl #12\n"
+                "  24:	d13370e7 	sub	x7, x7, #0xcdc\n"
+                "  28:	cb0703c7 	sub	x7, x30, x7\n"
+                "  2c:	f9401669 	ldr	x9, [x19, #40]\n"
+                "  30:	8b07093e 	add	x30, x9, x7, lsl #2\n"
+                "  34:	a940a10a 	ldp	x10, x8, [x8, #8]\n"
+                "  38:	f900026a 	str	x10, [x19]\n"
+                "  3c:	b9400149 	ldr	w9, [x10]"
+            >>,
+            ?assertStream(aarch64, Dump, Code)
+        end}
+    ].
 
 %% In a function with no stack frame, lr is the address to return to: it is
 %% stored before the first call and loaded after each of them. In a function that

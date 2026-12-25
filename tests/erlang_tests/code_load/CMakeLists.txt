@@ -27,12 +27,18 @@ compile_erlang(export_test_module)
 jit_precompile(export_test_module)
 generate_hrl(export_test_module_data.hrl EXPORT_TEST_MODULE_DATA export_test_module.beam)
 
+compile_erlang(running_module)
+jit_precompile(running_module)
+generate_hrl(running_module_data.hrl RUNNING_MODULE_DATA running_module.beam)
+
 pack_precompiled_archive(code_load_pack export_test_module)
 generate_hrl(code_load_pack_data.hrl CODE_LOAD_PACK_DATA code_load_pack.avm)
 
 set(code_load_deps
     export_test_module.beam
     export_test_module_data.hrl
+    running_module.beam
+    running_module_data.hrl
     code_load_pack
     code_load_pack_data.hrl
 )
