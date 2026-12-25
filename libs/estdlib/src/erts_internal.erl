@@ -30,11 +30,7 @@
 %%-----------------------------------------------------------------------------
 -module(erts_internal).
 
--export([mc_iterator/1, mc_refill/1, cmp_term/2]).
-
-%% Associations handed to the comprehension per call. Bounded because the chain
-%% is built by non-tail recursion and is materialised eagerly.
--define(MC_CHUNK, 32).
+-export([mc_iterator/1, mc_refill/1, cmp_term/2, map_next/3]).
 
 %%-----------------------------------------------------------------------------
 %% @param   MapOrIter   a map or a map iterator to iterate over
@@ -51,12 +47,14 @@
 -spec mc_iterator(MapOrIter) -> Iter when
     MapOrIter :: map() | maps:iterator(),
     Iter :: {term(), term(), maps:iterator()} | none | [].
+mc_iterator(Map) when map_size(Map) =:= 0 ->
+    none;
 mc_iterator(Map) when is_map(Map) ->
-    mc_chunk(maps:next([0 | Map]), ?MC_CHUNK);
+    erts_internal:map_next(0, Map, iterator);
 mc_iterator([Path | Map]) ->
     %% This is probably an iterator.
-    try maps:next([Path | Map]) of
-        Iter -> mc_chunk(Iter, ?MC_CHUNK)
+    try erts_internal:map_next(Path, Map, iterator) of
+        Iter -> Iter
     catch
         error:badarg -> []
     end;
@@ -72,7 +70,7 @@ is_map_iter({_, _, Iter}) ->
 is_map_iter(Iter) ->
     case Iter of
         [Path | Map] ->
-            try maps:next([Path | Map]) of
+            try erts_internal:map_next(Path, Map, iterator) of
                 _ -> true
             catch
                 error:badarg -> false
@@ -94,22 +92,33 @@ is_map_iter(Iter) ->
 %% @end
 %%-----------------------------------------------------------------------------
 -spec mc_refill(IterMap) -> Iter when
-    IterMap :: nonempty_improper_list(non_neg_integer() | list(), map()),
+    IterMap :: nonempty_improper_list(integer() | list(), map()),
     Iter :: {term(), term(), maps:iterator()} | none.
 mc_refill([Path | Map]) ->
-    mc_chunk(maps:next([Path | Map]), ?MC_CHUNK).
+    erts_internal:map_next(Path, Map, iterator).
 
-%% Chain up to `N' associations into `{K1, V1, {K2, V2, ..., Iter}}', the shape
-%% the compiler-generated loop already understands: it consumes a tuple
-%% directly and only calls back here when it reaches the plain iterator at the
-%% end of the chain. Returning one association at a time instead costs that
-%% loop an extra call plus a self tail call for every element of the map.
-mc_chunk(none, _N) ->
-    none;
-mc_chunk(Iter, 1) ->
-    Iter;
-mc_chunk({Key, Value, Iter}, N) ->
-    {Key, Value, mc_chunk(maps:next(Iter), N - 1)}.
+%%-----------------------------------------------------------------------------
+%% @param   Path    the head of a map iterator
+%% @param   Map     the tail of a map iterator
+%% @param   Type    `iterator'
+%% @returns the next associations or `none'
+%% @doc     Return the next associations of the map iterator `[Path | Map]'.
+%%
+%% Several associations are returned at once, as
+%% `{K1, V1, {K2, V2, ... NextIterator}}': the third element of every tuple is a
+%% map iterator, so `maps:next/1' only has to call this function for an iterator
+%% that is not a tuple.
+%%
+%% Erlang/OTP also accepts a list as the last argument. This is not supported.
+%% @end
+%%-----------------------------------------------------------------------------
+-spec map_next(Path, Map, Type) -> Iter when
+    Path :: integer() | list(),
+    Map :: map(),
+    Type :: iterator,
+    Iter :: {term(), term(), maps:iterator()} | none.
+map_next(_Path, _Map, _Type) ->
+    erlang:nif_error(undefined).
 
 %%-----------------------------------------------------------------------------
 %% @param   A   first term to compare

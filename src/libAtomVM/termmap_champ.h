@@ -220,23 +220,20 @@ term termmap_champ_to_kv_list(term node, term acc, Heap *heap);
 int termmap_champ_equal(term a, term b, struct GlobalContext *global, bool exact);
 
 /**
- * @brief Heap words to reserve before one termmap_champ_cursor_next step, and,
- * when \p first is true, before building the initial cursor as well.
+ * @brief Visit up to \p max entries, starting from where a previous call stopped.
+ *
+ * Entries are visited in the same order as termmap_champ_foreach. Nothing is
+ * allocated.
+ *
+ * @param path where to start: 0 for the first entry, or the value set by the
+ * previous call. Set to where to continue, or to -1 once there are no entries
+ * left. Never set to 0.
+ * @param max maximum number of entries to visit, at least 1
+ * @return false, without having visited anything, if \p path is not a path to
+ * an entry of this trie.
  */
-size_t termmap_champ_cursor_reserve(term root, bool first);
-
-/**
- * @brief Build a cursor positioned at the first entry. The cursor is an
- * ordinary term -- a list of {Node, Index} frames -- so the garbage collector,
- * term copier and hasher need no special case for it.
- */
-term termmap_champ_cursor_first(term root, Heap *heap);
-
-/**
- * @brief Produce the entry at \p cursor and the cursor following it.
- * @returns false when the traversal is exhausted, leaving the outputs untouched.
- */
-bool termmap_champ_cursor_next(term cursor, term *key, term *value, term *next_cursor, Heap *heap);
+bool termmap_champ_foreach_from(term root, avm_int64_t *path, size_t max,
+    void (*fn)(term key, term value, void *arg), void *arg);
 
 /**
  * @brief Key at walk position \p index (0-based). O(index): only the legacy

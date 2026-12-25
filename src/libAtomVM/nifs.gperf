@@ -170,6 +170,7 @@ erlang:unalias/1, &erlang_unalias_nif
 erts_debug:flat_size/1, &flat_size_nif
 erts_debug:size_shared/1, &flat_size_nif
 erts_internal:cmp_term/2, &erts_internal_cmp_term_nif
+erts_internal:map_next/3, &erts_internal_map_next_nif
 file:get_cwd/0, IF_HAVE_GETCWD_PATHMAX(&file_get_cwd_nif)
 ets:new/2, &ets_new_nif
 ets:lookup/2, &ets_lookup_nif
@@ -286,7 +287,6 @@ maps:from_keys/2, &maps_from_keys_nif
 maps:from_list/1, &maps_from_list_nif
 maps:merge/2, &maps_merge_nif
 maps:remove/2, &maps_remove_nif
-maps:next/1, &maps_next_nif
 unicode:characters_to_list/1, &unicode_characters_to_list_nif
 unicode:characters_to_list/2, &unicode_characters_to_list_nif
 unicode:characters_to_binary/1, &unicode_characters_to_binary_nif

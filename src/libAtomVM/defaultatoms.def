@@ -240,3 +240,4 @@ X(IS_EXPORTED_ATOM, "\xB", "is_exported")
 
 X(INVALID_AVM_ATOM, "\xB", "invalid_avm")
 X(BADFILE_ATOM, "\x7", "badfile")
+X(ITERATOR_ATOM, "\x8", "iterator")

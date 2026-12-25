@@ -685,6 +685,7 @@ compile_erlang(gc_safe_x_reg_write)
 compile_erlang(test_fun_to_list)
 
 compile_erlang(maps_nifs)
+compile_erlang(test_map_next)
 
 compile_erlang(test_raw_raise)
 compile_erlang(test_oom_rethrow)
@@ -1293,6 +1294,7 @@ set(erlang_test_beams
     test_fun_to_list.beam
 
     maps_nifs.beam
+    test_map_next.beam
 
     test_raw_raise.beam
     test_oom_rethrow.beam

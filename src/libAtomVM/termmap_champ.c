@@ -54,9 +54,6 @@
 // Path copy plus that chain: what a put allocates when no collision node grows.
 #define CHAMP_PUT_PATH_WORDS (CHAMP_MAX_LEVELS * CHAMP_MAX_NODE_WORDS + CHAMP_MERGE_CHAIN_WORDS)
 
-// A cursor frame is a {Node, Index} tuple in a list; one per level.
-#define CHAMP_CURSOR_FRAME_WORDS ((2 + 1) + 2)
-
 // Bulk building from a plain array keeps its index scratch on the stack up to
 // this many entries. Bigger arrays -- a large flat map, which maps:from_keys
 // and the external term format can both produce, meeting its first insert --
@@ -866,89 +863,88 @@ int termmap_champ_equal(term a, term b, GlobalContext *global, bool exact)
     return champ_equal_rec(a, b, global);
 }
 
-// ---- cursor -----------------------------------------------------------------
+// ---- resumable walk ---------------------------------------------------------
 //
-// A cursor is a list of {Node, Index} frames, innermost first. In every frame
-// but the head, Index >= entries(Node) and names the sub-node being descended;
-// in the head frame Index < entries(Node) and names the current entry.
+// In a node, index i names entry i, or sub-node i - entries: at most
+// CHAMP_WIDTH of them, but in a collision node, which has only entries and as
+// many as there are keys with the same hash. A path is the indices from the root
+// down to an entry, CHAMP_BITS each and the root's lowest, except the one of a
+// collision node which takes all the bits that are left. A path that ends on a
+// sub-node continues with zeros, that is with the first entry below it.
 
-static term champ_frame(term node, size_t index, term rest, Heap *heap)
+bool termmap_champ_foreach_from(term root, avm_int64_t *path, size_t max,
+    void (*fn)(term key, term value, void *arg), void *arg)
 {
-    term frame = term_alloc_tuple(2, heap);
-    term_put_tuple_element(frame, 0, node);
-    term_put_tuple_element(frame, 1, term_from_int((avm_int_t) index));
-    return term_list_prepend(frame, rest, heap);
-}
+    // The deepest nodes are collision nodes, below CHAMP_MAX_LEVELS others.
+    term nodes[CHAMP_MAX_LEVELS + 1];
+    size_t indices[CHAMP_MAX_LEVELS + 1];
 
-// Push frames from `node` down to the first node holding an entry.
-static term champ_enter(term node, term stack, Heap *heap)
-{
-    for (;;) {
-        size_t entries = champ_entries(node);
-        if (entries > 0) {
-            return champ_frame(node, 0, stack, heap);
-        }
-        // Canonical form: a node with no entries has at least one sub-node.
-        stack = champ_frame(node, 0, stack, heap);
-        node = champ_sub(node, 0, 0);
-    }
-}
-
-term termmap_champ_cursor_first(term root, Heap *heap)
-{
-    if (term_is_nil(root)) {
-        return term_nil();
-    }
-    return champ_enter(root, term_nil(), heap);
-}
-
-size_t termmap_champ_cursor_reserve(term root, bool first)
-{
-    UNUSED(root);
-    // One step pops back up and descends again, at most a full path each way.
-    size_t path = (CHAMP_MAX_LEVELS + 2) * CHAMP_CURSOR_FRAME_WORDS;
-    return first ? 2 * path : path;
-}
-
-bool termmap_champ_cursor_next(term cursor, term *key, term *value, term *next_cursor, Heap *heap)
-{
-    if (term_is_nil(cursor)) {
+    if (UNLIKELY(term_is_nil(root) || *path < 0)) {
         return false;
     }
-    term frame = term_get_list_head(cursor);
-    term node = term_get_tuple_element(frame, 0);
-    size_t index = (size_t) term_to_int(term_get_tuple_element(frame, 1));
-    *key = champ_entry_key(node, index);
-    *value = champ_entry_value(node, index);
 
-    term rest = term_get_list_tail(cursor);
-    size_t entries = champ_entries(node);
-    size_t next = index + 1;
-    if (next < entries) {
-        *next_cursor = champ_frame(node, next, rest, heap);
-        return true;
-    }
-    // Entries exhausted: descend into this node's sub-nodes, and when those run
-    // out, climb to the parent's next sub-node.
-    size_t child = 0;
+    avm_uint64_t remaining = (avm_uint64_t) *path;
+    size_t level = 0;
+    term node = root;
     for (;;) {
-        size_t nodes = champ_nodes(node);
-        if (child < nodes) {
-            term parent_stack = champ_frame(node, entries + child, rest, heap);
-            *next_cursor = champ_enter(champ_sub(node, entries, child), parent_stack, heap);
-            return true;
+        size_t entries = champ_entries(node);
+        avm_uint64_t index;
+        if (UNLIKELY(champ_is_collision(node))) {
+            index = remaining;
+            remaining = 0;
+        } else {
+            index = remaining & CHAMP_MASK;
+            remaining >>= CHAMP_BITS;
         }
-        if (term_is_nil(rest)) {
-            *next_cursor = term_nil();
-            return true;
+        if (UNLIKELY(index >= entries + champ_nodes(node))) {
+            return false;
         }
-        term up = term_get_list_head(rest);
-        node = term_get_tuple_element(up, 0);
-        size_t up_index = (size_t) term_to_int(term_get_tuple_element(up, 1));
-        rest = term_get_list_tail(rest);
-        entries = champ_entries(node);
-        child = up_index - entries + 1;
+        nodes[level] = node;
+        indices[level] = (size_t) index;
+        if (index < entries) {
+            break;
+        }
+        node = champ_sub(node, entries, (size_t) index - entries);
+        level++;
     }
+    if (UNLIKELY(remaining != 0)) {
+        return false;
+    }
+
+    size_t count = 0;
+    for (;;) {
+        node = nodes[level];
+        size_t entries = champ_entries(node);
+        size_t index = indices[level];
+        while (index < entries && count < max) {
+            fn(champ_entry_key(node, index), champ_entry_value(node, index), arg);
+            index++;
+            count++;
+        }
+        if (index == entries + champ_nodes(node)) {
+            if (level == 0) {
+                *path = -1;
+                return true;
+            }
+            level--;
+            indices[level]++;
+            continue;
+        }
+        indices[level] = index;
+        if (count == max) {
+            break;
+        }
+        level++;
+        nodes[level] = champ_sub(node, entries, index - entries);
+        indices[level] = 0;
+    }
+
+    avm_uint64_t next_path = 0;
+    for (size_t i = 0; i <= level; i++) {
+        next_path |= ((avm_uint64_t) indices[i]) << (i * CHAMP_BITS);
+    }
+    *path = (avm_int64_t) next_path;
+    return true;
 }
 
 // ---- bulk build -------------------------------------------------------------
