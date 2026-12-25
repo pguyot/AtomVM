@@ -4899,3 +4899,142 @@ large_operand_extra_test_() ->
             )
         end}
     ].
+
+%% A single-key map update is one call: the primitive trims the extended
+%% registers, makes room, collecting if needed, and updates. Hence what is around
+%% it: what is cached is written back before and is not trusted after.
+put_map_one_test_() ->
+    [
+        {"M#{K => V}", fun() ->
+            Stream = jit_tests_common:compile_opcodes(?BACKEND, ?PUT_MAP_ASSOC_ONE_OPCODES),
+            Dump = <<
+                "   0:	276e      	movs	r7, #110	@ 0x6e\n"
+                "   2:	00bf      	lsls	r7, r7, #2\n"
+                "   4:	59d7      	ldr	r7, [r2, r7]\n"
+                "   6:	b405      	push	{r0, r2}\n"
+                "   8:	b082      	sub	sp, #8\n"
+                "   a:	2603      	movs	r6, #3\n"
+                "   c:	9601      	str	r6, [sp, #4]\n"
+                "   e:	6b46      	ldr	r6, [r0, #52]	@ 0x34\n"
+                "  10:	9600      	str	r6, [sp, #0]\n"
+                "  12:	9904      	ldr	r1, [sp, #16]\n"
+                "  14:	6ac2      	ldr	r2, [r0, #44]	@ 0x2c\n"
+                "  16:	6b03      	ldr	r3, [r0, #48]	@ 0x30\n"
+                "  18:	47b8      	blx	r7\n"
+                "  1a:	4607      	mov	r7, r0\n"
+                "  1c:	b002      	add	sp, #8\n"
+                "  1e:	bc05      	pop	{r0, r2}\n"
+                "  20:	2f00      	cmp	r7, #0\n"
+                "  22:	d105      	bne.n	0x30\n"
+                "  24:	6997      	ldr	r7, [r2, #24]\n"
+                "  26:	225e      	movs	r2, #94	@ 0x5e\n"
+                "  28:	9e05      	ldr	r6, [sp, #20]\n"
+                "  2a:	9705      	str	r7, [sp, #20]\n"
+                "  2c:	46b6      	mov	lr, r6\n"
+                "  2e:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
+                "  30:	6a86      	ldr	r6, [r0, #40]	@ 0x28\n"
+                "  32:	6037      	str	r7, [r6, #0]\n"
+                "  34:	6a97      	ldr	r7, [r2, #40]	@ 0x28\n"
+                "  36:	9e05      	ldr	r6, [sp, #20]\n"
+                "  38:	9705      	str	r7, [sp, #20]\n"
+                "  3a:	46b6      	mov	lr, r6\n"
+                "  3c:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
+                "  3e:	46c0      	nop			@ (mov r8, r8)"
+            >>,
+            ?assertStream(arm, Dump, Stream)
+        end},
+        {"M#{K := V}", fun() ->
+            Stream = jit_tests_common:compile_opcodes(?BACKEND, ?PUT_MAP_EXACT_ONE_OPCODES),
+            Dump = <<
+                "   0:	276f      	movs	r7, #111	@ 0x6f\n"
+                "   2:	00bf      	lsls	r7, r7, #2\n"
+                "   4:	59d7      	ldr	r7, [r2, r7]\n"
+                "   6:	b405      	push	{r0, r2}\n"
+                "   8:	b082      	sub	sp, #8\n"
+                "   a:	2603      	movs	r6, #3\n"
+                "   c:	9601      	str	r6, [sp, #4]\n"
+                "   e:	6b46      	ldr	r6, [r0, #52]	@ 0x34\n"
+                "  10:	9600      	str	r6, [sp, #0]\n"
+                "  12:	9904      	ldr	r1, [sp, #16]\n"
+                "  14:	6ac2      	ldr	r2, [r0, #44]	@ 0x2c\n"
+                "  16:	6b03      	ldr	r3, [r0, #48]	@ 0x30\n"
+                "  18:	47b8      	blx	r7\n"
+                "  1a:	4607      	mov	r7, r0\n"
+                "  1c:	b002      	add	sp, #8\n"
+                "  1e:	bc05      	pop	{r0, r2}\n"
+                "  20:	2601      	movs	r6, #1\n"
+                "  22:	4237      	tst	r7, r6\n"
+                "  24:	d00f      	beq.n	0x46\n"
+                "  26:	2f03      	cmp	r7, #3\n"
+                "  28:	d107      	bne.n	0x3a\n"
+                "  2a:	6817      	ldr	r7, [r2, #0]\n"
+                "  2c:	2264      	movs	r2, #100	@ 0x64\n"
+                "  2e:	23ff      	movs	r3, #255	@ 0xff\n"
+                "  30:	330c      	adds	r3, #12\n"
+                "  32:	9e05      	ldr	r6, [sp, #20]\n"
+                "  34:	9705      	str	r7, [sp, #20]\n"
+                "  36:	46b6      	mov	lr, r6\n"
+                "  38:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
+                "  3a:	6997      	ldr	r7, [r2, #24]\n"
+                "  3c:	2274      	movs	r2, #116	@ 0x74\n"
+                "  3e:	9e05      	ldr	r6, [sp, #20]\n"
+                "  40:	9705      	str	r7, [sp, #20]\n"
+                "  42:	46b6      	mov	lr, r6\n"
+                "  44:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
+                "  46:	6a86      	ldr	r6, [r0, #40]	@ 0x28\n"
+                "  48:	6037      	str	r7, [r6, #0]\n"
+                "  4a:	46c0      	nop			@ (mov r8, r8)\n"
+                "  4c:	6a97      	ldr	r7, [r2, #40]	@ 0x28\n"
+                "  4e:	9e05      	ldr	r6, [sp, #20]\n"
+                "  50:	9705      	str	r7, [sp, #20]\n"
+                "  52:	46b6      	mov	lr, r6\n"
+                "  54:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
+                "  56:	46c0      	nop			@ (mov r8, r8)"
+            >>,
+            ?assertStream(arm, Dump, Stream)
+        end},
+        {"M#{K := V} in a guard", fun() ->
+            Stream = jit_tests_common:compile_opcodes(
+                ?BACKEND, ?PUT_MAP_EXACT_ONE_GUARD_OPCODES
+            ),
+            Dump = <<
+                "   0:	276f      	movs	r7, #111	@ 0x6f\n"
+                "   2:	00bf      	lsls	r7, r7, #2\n"
+                "   4:	59d7      	ldr	r7, [r2, r7]\n"
+                "   6:	b405      	push	{r0, r2}\n"
+                "   8:	b082      	sub	sp, #8\n"
+                "   a:	2603      	movs	r6, #3\n"
+                "   c:	9601      	str	r6, [sp, #4]\n"
+                "   e:	6b46      	ldr	r6, [r0, #52]	@ 0x34\n"
+                "  10:	9600      	str	r6, [sp, #0]\n"
+                "  12:	9904      	ldr	r1, [sp, #16]\n"
+                "  14:	6ac2      	ldr	r2, [r0, #44]	@ 0x2c\n"
+                "  16:	6b03      	ldr	r3, [r0, #48]	@ 0x30\n"
+                "  18:	47b8      	blx	r7\n"
+                "  1a:	4607      	mov	r7, r0\n"
+                "  1c:	b002      	add	sp, #8\n"
+                "  1e:	bc05      	pop	{r0, r2}\n"
+                "  20:	2601      	movs	r6, #1\n"
+                "  22:	4237      	tst	r7, r6\n"
+                "  24:	d008      	beq.n	0x38\n"
+                "  26:	2f03      	cmp	r7, #3\n"
+                "  28:	d100      	bne.n	0x2c\n"
+                "  2a:	e7e9      	b.n	0x0\n"
+                "  2c:	6997      	ldr	r7, [r2, #24]\n"
+                "  2e:	2266      	movs	r2, #102	@ 0x66\n"
+                "  30:	9e05      	ldr	r6, [sp, #20]\n"
+                "  32:	9705      	str	r7, [sp, #20]\n"
+                "  34:	46b6      	mov	lr, r6\n"
+                "  36:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
+                "  38:	6a86      	ldr	r6, [r0, #40]	@ 0x28\n"
+                "  3a:	6037      	str	r7, [r6, #0]\n"
+                "  3c:	6a97      	ldr	r7, [r2, #40]	@ 0x28\n"
+                "  3e:	9e05      	ldr	r6, [sp, #20]\n"
+                "  40:	9705      	str	r7, [sp, #20]\n"
+                "  42:	46b6      	mov	lr, r6\n"
+                "  44:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
+                "  46:	46c0      	nop			@ (mov r8, r8)"
+            >>,
+            ?assertStream(arm, Dump, Stream)
+        end}
+    ].

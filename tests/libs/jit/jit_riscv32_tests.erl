@@ -4184,3 +4184,116 @@ large_operand_extra_test_() ->
             )
         end}
     ].
+
+%% A single-key map update is one call: the primitive trims the extended
+%% registers, makes room, collecting if needed, and updates. Hence what is around
+%% it: what is cached is written back before and is not trusted after.
+put_map_one_test_() ->
+    [
+        {"M#{K => V}", fun() ->
+            Stream = jit_tests_common:compile_opcodes(?BACKEND, ?PUT_MAP_ASSOC_ONE_OPCODES),
+            Dump = <<
+                "   0:	06e00f93          	li	t6,110\n"
+                "   4:	0f8a                	slli	t6,t6,0x2\n"
+                "   6:	9fce                	add	t6,t6,s3\n"
+                "   8:	000faf83          	lw	t6,0(t6)\n"
+                "   c:	1141                	addi	sp,sp,-16\n"
+                "   e:	c006                	sw	ra,0(sp)\n"
+                "  10:	54c8                	lw	a0,44(s1)\n"
+                "  12:	588c                	lw	a1,48(s1)\n"
+                "  14:	58d0                	lw	a2,52(s1)\n"
+                "  16:	468d                	li	a3,3\n"
+                "  18:	0344a423          	sw	s4,40(s1)\n"
+                "  1c:	9f82                	jalr	t6\n"
+                "  1e:	8faa                	mv	t6,a0\n"
+                "  20:	4082                	lw	ra,0(sp)\n"
+                "  22:	0141                	addi	sp,sp,16\n"
+                "  24:	0284aa03          	lw	s4,40(s1)\n"
+                "  28:	000f9963          	bnez	t6,0x3a\n"
+                "  2c:	0189af83          	lw	t6,24(s3)\n"
+                "  30:	05c00513          	li	a0,92\n"
+                "  34:	0344a423          	sw	s4,40(s1)\n"
+                "  38:	8f82                	jr	t6\n"
+                "  3a:	01fa2023          	sw	t6,0(s4)\n"
+                "  3e:	0289af83          	lw	t6,40(s3)\n"
+                "  42:	0344a423          	sw	s4,40(s1)\n"
+                "  46:	8f82                	jr	t6"
+            >>,
+            ?assertStream(riscv32, Dump, Stream)
+        end},
+        {"M#{K := V}", fun() ->
+            Stream = jit_tests_common:compile_opcodes(?BACKEND, ?PUT_MAP_EXACT_ONE_OPCODES),
+            Dump = <<
+                "   0:	06f00f93          	li	t6,111\n"
+                "   4:	0f8a                	slli	t6,t6,0x2\n"
+                "   6:	9fce                	add	t6,t6,s3\n"
+                "   8:	000faf83          	lw	t6,0(t6)\n"
+                "   c:	1141                	addi	sp,sp,-16\n"
+                "   e:	c006                	sw	ra,0(sp)\n"
+                "  10:	54c8                	lw	a0,44(s1)\n"
+                "  12:	588c                	lw	a1,48(s1)\n"
+                "  14:	58d0                	lw	a2,52(s1)\n"
+                "  16:	468d                	li	a3,3\n"
+                "  18:	0344a423          	sw	s4,40(s1)\n"
+                "  1c:	9f82                	jalr	t6\n"
+                "  1e:	8faa                	mv	t6,a0\n"
+                "  20:	4082                	lw	ra,0(sp)\n"
+                "  22:	0141                	addi	sp,sp,16\n"
+                "  24:	0284aa03          	lw	s4,40(s1)\n"
+                "  28:	001fff13          	andi	t5,t6,1\n"
+                "  2c:	020f0563          	beqz	t5,0x56\n"
+                "  30:	4f0d                	li	t5,3\n"
+                "  32:	01ef9b63          	bne	t6,t5,0x48\n"
+                "  36:	0009af83          	lw	t6,0(s3)\n"
+                "  3a:	06600513          	li	a0,102\n"
+                "  3e:	10b00593          	li	a1,267\n"
+                "  42:	0344a423          	sw	s4,40(s1)\n"
+                "  46:	8f82                	jr	t6\n"
+                "  48:	0189af83          	lw	t6,24(s3)\n"
+                "  4c:	07800513          	li	a0,120\n"
+                "  50:	0344a423          	sw	s4,40(s1)\n"
+                "  54:	8f82                	jr	t6\n"
+                "  56:	01fa2023          	sw	t6,0(s4)\n"
+                "  5a:	0289af83          	lw	t6,40(s3)\n"
+                "  5e:	0344a423          	sw	s4,40(s1)\n"
+                "  62:	8f82                	jr	t6"
+            >>,
+            ?assertStream(riscv32, Dump, Stream)
+        end},
+        {"M#{K := V} in a guard", fun() ->
+            Stream = jit_tests_common:compile_opcodes(
+                ?BACKEND, ?PUT_MAP_EXACT_ONE_GUARD_OPCODES
+            ),
+            Dump = <<
+                "   0:	06f00f93          	li	t6,111\n"
+                "   4:	0f8a                	slli	t6,t6,0x2\n"
+                "   6:	9fce                	add	t6,t6,s3\n"
+                "   8:	000faf83          	lw	t6,0(t6)\n"
+                "   c:	1141                	addi	sp,sp,-16\n"
+                "   e:	c006                	sw	ra,0(sp)\n"
+                "  10:	54c8                	lw	a0,44(s1)\n"
+                "  12:	588c                	lw	a1,48(s1)\n"
+                "  14:	58d0                	lw	a2,52(s1)\n"
+                "  16:	468d                	li	a3,3\n"
+                "  18:	0344a423          	sw	s4,40(s1)\n"
+                "  1c:	9f82                	jalr	t6\n"
+                "  1e:	8faa                	mv	t6,a0\n"
+                "  20:	4082                	lw	ra,0(sp)\n"
+                "  22:	0141                	addi	sp,sp,16\n"
+                "  24:	0284aa03          	lw	s4,40(s1)\n"
+                "  28:	001fff13          	andi	t5,t6,1\n"
+                "  2c:	000f0c63          	beqz	t5,0x44\n"
+                "  30:	4f0d                	li	t5,3\n"
+                "  32:	fdef87e3          	beq	t6,t5,0x0\n"
+                "  36:	0189af83          	lw	t6,24(s3)\n"
+                "  3a:	06600513          	li	a0,102\n"
+                "  3e:	0344a423          	sw	s4,40(s1)\n"
+                "  42:	8f82                	jr	t6\n"
+                "  44:	01fa2023          	sw	t6,0(s4)\n"
+                "  48:	0289af83          	lw	t6,40(s3)\n"
+                "  4c:	0344a423          	sw	s4,40(s1)\n"
+                "  50:	8f82                	jr	t6"
+            >>,
+            ?assertStream(riscv32, Dump, Stream)
+        end}
+    ].

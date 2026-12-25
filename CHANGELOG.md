@@ -210,6 +210,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ets:info/2` now raises `badarg` for an item it does not know, as OTP does, instead of
   answering `undefined`: that answer is reserved for a table that does not exist, and
   overloading it made a missing item indistinguishable from a missing table
+- The JIT now updates a single key of a map (`Map#{K => V}` or `Map#{K := V}`) with one call to
+  the runtime instead of four or five, which also reduces the size of generated code by 0.3% to
+  0.5% on every backend
 
 ### Removed
 - Removed support for BEAM files compiled by OTP 26 with the `no_init_yregs`, `no_make_fun3`,

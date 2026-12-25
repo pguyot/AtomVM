@@ -130,6 +130,8 @@
 -define(PRIM_RECV_MARKER_CLEAR, 107).
 -define(PRIM_REMOVE_MESSAGE_KEEP, 108).
 -define(PRIM_FORWARD_MESSAGE, 109).
+-define(PRIM_PUT_MAP_ASSOC_ONE_GC, 110).
+-define(PRIM_PUT_MAP_EXACT_ONE_GC, 111).
 
 % Parameters to ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS
 % -define(MEMORY_NO_SHRINK, 0).
@@ -141,6 +143,12 @@
 % n_words >= 0 means CALL_EXT_LAST (deallocate n_words from stack)
 -define(CALL_EXT_NO_DEALLOC, -1).
 -define(CALL_EXT_NO_DEALLOC_MFA, -2).
+
+% What ?PRIM_PUT_MAP_EXACT_ONE_GC returns instead of a map: the error is already
+% set, or the key is not in the map. Bit 0 is set in both and clear in a map.
+-define(PUT_MAP_EXACT_FAILED_MASK, 1).
+% -define(PUT_MAP_EXACT_ERROR, 1).
+-define(PUT_MAP_EXACT_KEY_NOT_FOUND, 3).
 
 % term_integer_sign_t sign parameter for PRIM_ALLOC_BIG_INTEGER_FRAGMENT
 -define(TERM_POSITIVE_INTEGER, 0).

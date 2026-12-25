@@ -399,6 +399,9 @@ struct ModuleNativeInterface
     void (*recv_marker_clear)(CTXP_ONLY);
     void (*remove_message_keep)(CTXP_ONLY);
     bool (*forward_message)(CTX_JS_PARAMS);
+
+    term (*put_map_assoc_one_gc)(CTXP_ JSP_ term src, term key, term value, uint32_t live);
+    term (*put_map_exact_one_gc)(CTXP_ JSP_ term src, term key, term value, uint32_t live);
 };
 
 extern const ModuleNativeInterface module_native_interface;
@@ -413,6 +416,13 @@ enum TrapAndLoadResult
 // n_words >= 0 means CALL_EXT_LAST (deallocate n_words from stack)
 #define CALL_EXT_NO_DEALLOC -1
 #define CALL_EXT_NO_DEALLOC_MFA -2
+
+// What put_map_exact_one_gc returns instead of a map. A map is a boxed term
+// and has bit 0 clear, both of these have it set, so generated code finds out
+// about either with one bit test. term_invalid_term() would not do: bit 0 of 0
+// is clear as well.
+#define JIT_PUT_MAP_EXACT_ERROR ((term) 1)
+#define JIT_PUT_MAP_EXACT_KEY_NOT_FOUND ((term) 3)
 
 #define JIT_FORMAT_VERSION 13
 

@@ -2831,3 +2831,110 @@ large_operand_extra_test_() ->
             )
         end}
     ].
+
+%% A single-key map update is one call: the primitive trims the extended
+%% registers, makes room, collecting if needed, and updates. Hence what is around
+%% it: what is cached is written back before and is not trusted after.
+put_map_one_test_() ->
+    [
+        {"M#{K => V}", fun() ->
+            Stream = jit_tests_common:compile_opcodes(?BACKEND, ?PUT_MAP_ASSOC_ONE_OPCODES),
+            Dump = <<
+                "   0:	50                   	push   %rax\n"
+                "   1:	49 8b 7e 58          	mov    0x58(%r14),%rdi\n"
+                "   5:	49 8b 76 60          	mov    0x60(%r14),%rsi\n"
+                "   9:	49 8b 56 68          	mov    0x68(%r14),%rdx\n"
+                "   d:	b9 03 00 00 00       	mov    $0x3,%ecx\n"
+                "  12:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                "  16:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                "  1a:	48 8b 83 70 03 00 00 	mov    0x370(%rbx),%rax\n"
+                "  21:	ff d0                	call   *%rax\n"
+                "  23:	41 5b                	pop    %r11\n"
+                "  25:	4d 8b 66 18          	mov    0x18(%r14),%r12\n"
+                "  29:	4d 8b 7e 50          	mov    0x50(%r14),%r15\n"
+                "  2d:	48 85 c0             	test   %rax,%rax\n"
+                "  30:	75 05                	jne    0x37\n"
+                "  32:	e9 0e 00 00 00       	jmp    0x45\n"
+                "  37:	49 89 07             	mov    %rax,(%r15)\n"
+                "  3a:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                "  3e:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                "  42:	ff 63 50             	jmp    *0x50(%rbx)\n"
+                "  45:	b8 50 00 00 00       	mov    $0x50,%eax\n"
+                "  4a:	48 89 c7             	mov    %rax,%rdi\n"
+                "  4d:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                "  51:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                "  55:	ff 63 30             	jmp    *0x30(%rbx)"
+            >>,
+            ?assertStream(x86_64, Dump, Stream)
+        end},
+        {"M#{K := V}", fun() ->
+            Stream = jit_tests_common:compile_opcodes(?BACKEND, ?PUT_MAP_EXACT_ONE_OPCODES),
+            Dump = <<
+                "   0:	50                   	push   %rax\n"
+                "   1:	49 8b 7e 58          	mov    0x58(%r14),%rdi\n"
+                "   5:	49 8b 76 60          	mov    0x60(%r14),%rsi\n"
+                "   9:	49 8b 56 68          	mov    0x68(%r14),%rdx\n"
+                "   d:	b9 03 00 00 00       	mov    $0x3,%ecx\n"
+                "  12:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                "  16:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                "  1a:	48 8b 83 78 03 00 00 	mov    0x378(%rbx),%rax\n"
+                "  21:	ff d0                	call   *%rax\n"
+                "  23:	41 5b                	pop    %r11\n"
+                "  25:	4d 8b 66 18          	mov    0x18(%r14),%r12\n"
+                "  29:	4d 8b 7e 50          	mov    0x50(%r14),%r15\n"
+                "  2d:	a8 01                	test   $0x1,%al\n"
+                "  2f:	0f 84 1b 00 00 00    	je     0x50\n"
+                "  35:	48 83 f8 03          	cmp    $0x3,%rax\n"
+                "  39:	75 05                	jne    0x40\n"
+                "  3b:	e9 1e 00 00 00       	jmp    0x5e\n"
+                "  40:	bf 63 00 00 00       	mov    $0x63,%edi\n"
+                "  45:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                "  49:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                "  4d:	ff 63 30             	jmp    *0x30(%rbx)\n"
+                "  50:	49 89 07             	mov    %rax,(%r15)\n"
+                "  53:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                "  57:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                "  5b:	ff 63 50             	jmp    *0x50(%rbx)\n"
+                "  5e:	b8 58 00 00 00       	mov    $0x58,%eax\n"
+                "  63:	48 89 c7             	mov    %rax,%rdi\n"
+                "  66:	be 0b 01 00 00       	mov    $0x10b,%esi\n"
+                "  6b:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                "  6f:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                "  73:	ff 23                	jmp    *(%rbx)"
+            >>,
+            ?assertStream(x86_64, Dump, Stream)
+        end},
+        {"M#{K := V} in a guard", fun() ->
+            Stream = jit_tests_common:compile_opcodes(
+                ?BACKEND, ?PUT_MAP_EXACT_ONE_GUARD_OPCODES
+            ),
+            Dump = <<
+                "   0:	50                   	push   %rax\n"
+                "   1:	49 8b 7e 58          	mov    0x58(%r14),%rdi\n"
+                "   5:	49 8b 76 60          	mov    0x60(%r14),%rsi\n"
+                "   9:	49 8b 56 68          	mov    0x68(%r14),%rdx\n"
+                "   d:	b9 03 00 00 00       	mov    $0x3,%ecx\n"
+                "  12:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                "  16:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                "  1a:	48 8b 83 78 03 00 00 	mov    0x378(%rbx),%rax\n"
+                "  21:	ff d0                	call   *%rax\n"
+                "  23:	41 5b                	pop    %r11\n"
+                "  25:	4d 8b 66 18          	mov    0x18(%r14),%r12\n"
+                "  29:	4d 8b 7e 50          	mov    0x50(%r14),%r15\n"
+                "  2d:	a8 01                	test   $0x1,%al\n"
+                "  2f:	0f 84 18 00 00 00    	je     0x4d\n"
+                "  35:	48 83 f8 03          	cmp    $0x3,%rax\n"
+                "  39:	75 02                	jne    0x3d\n"
+                "  3b:	eb c3                	jmp    0x0\n"
+                "  3d:	bf 60 00 00 00       	mov    $0x60,%edi\n"
+                "  42:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                "  46:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                "  4a:	ff 63 30             	jmp    *0x30(%rbx)\n"
+                "  4d:	49 89 07             	mov    %rax,(%r15)\n"
+                "  50:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                "  54:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                "  58:	ff 63 50             	jmp    *0x50(%rbx)"
+            >>,
+            ?assertStream(x86_64, Dump, Stream)
+        end}
+    ].

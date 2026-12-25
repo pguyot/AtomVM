@@ -2597,35 +2597,16 @@ emit_pass(<<?OP_PUT_MAP_ASSOC, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
     {_Label, Rest1} = decode_label(Rest0),
     {MSt1, Src, Rest2} = decode_compact_term(Rest1, MMod, MSt0, State0),
-    {MSt2, Dest, Rest3} = decode_dest(Rest2, MMod, MSt1),
-    {Live, Rest4} = decode_literal(Rest3),
-    ?TRACE("OP_PUT_MAP_ASSOC ~p,~p,~p,~p,[", [_Label, Src, Dest, Live]),
+    {Live, Rest4} = decode_literal(skip_compact_term(Rest2)),
+    ?TRACE("OP_PUT_MAP_ASSOC ~p,~p,~p,[", [_Label, Src, Live]),
     {ListSize, Rest5} = decode_extended_list_header(Rest4),
     case ListSize of
         2 ->
-            % Single key (the dominant Map#{K => V} shape): reserve the
-            % worst-case heap (as if the key were new) so the sizing
-            % find_map_pos navigation and the kv scratch malloc/free both
-            % disappear; the primitive decides update-vs-insert from its one
-            % search.
-            {MSt1s, SizeReg} = MMod:call_primitive(MSt2, ?PRIM_PUT_MAP_ONE_HEAP_NEED, [ctx, Src]),
-            {MSt2s, TrimReg} = MMod:call_primitive(MSt1s, ?PRIM_TRIM_LIVE_REGS, [ctx, Live]),
-            MSt3s = MMod:free_native_registers(MSt2s, [TrimReg]),
-            {MSt4s, NewSrc1} = memory_ensure_free_with_extra_root(
-                Src, Live, {free, SizeReg}, MMod, MSt3s
-            ),
-            {MSt5s, Key1, RestK} = decode_compact_term(Rest5, MMod, MSt4s, State0),
-            {MSt6s, Value1, RestV} = decode_compact_term(RestK, MMod, MSt5s, State0),
-            ?TRACE("(~p,~p),]\n", [Key1, Value1]),
-            {MSt7s, ResultReg1} = MMod:call_primitive(MSt6s, ?PRIM_PUT_MAP_ASSOC_ONE, [
-                ctx, jit_state, {free, NewSrc1}, {free, Key1}, {free, Value1}
-            ]),
-            MSt8s = handle_error_if({ResultReg1, '==', 0}, MMod, MSt7s),
-            MSt9s = MMod:move_to_vm_register(MSt8s, ResultReg1, Dest),
-            MSt10s = MMod:free_native_registers(MSt9s, [ResultReg1, Dest]),
-            ?ASSERT_ALL_NATIVE_FREE(MSt10s),
-            emit_pass(RestV, MMod, MSt10s, State0);
+            % Single key (the dominant Map#{K => V} shape): one primitive trims,
+            % makes room and updates.
+            put_map_assoc_one(Src, Rest2, Live, Rest5, MMod, MSt1, State0);
         _ ->
+            {MSt2, Dest, _} = decode_dest(Rest2, MMod, MSt1),
             {MSt3, NewEntriesReg} = MMod:move_to_native_register(MSt2, 0),
             % First iteration to compute size
             NumElements = ListSize div 2,
@@ -2701,55 +2682,18 @@ emit_pass(<<?OP_PUT_MAP_EXACT, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
     {Label, Rest1} = decode_label(Rest0),
     {MSt1, Src, Rest2} = decode_compact_term(Rest1, MMod, MSt0, State0),
-    {MSt2, Dest, Rest3} = decode_dest(Rest2, MMod, MSt1),
-    {Live, Rest4} = decode_literal(Rest3),
-    ?TRACE("OP_PUT_MAP_EXACT ~p,~p,~p,~p,[", [Label, Src, Dest, Live]),
+    {Live, Rest4} = decode_literal(skip_compact_term(Rest2)),
+    ?TRACE("OP_PUT_MAP_EXACT ~p,~p,~p,[", [Label, Src, Live]),
     {ListSize, Rest5} = decode_extended_list_header(Rest4),
     case ListSize of
         2 ->
-            %% Single key (the dominant Map#{K := V} shape). The generic path
-            %% below looks the key up once to raise on a missing key and then
-            %% lets PRIM_PUT_MAP_ASSOC search the map a SECOND time; here the
-            %% position from that one lookup is handed straight to the update.
-            %% The heap is reserved BEFORE the lookup so that no collection can
-            %% run between finding the position and using it.
-            {MSt3s, SizeReg} = MMod:call_primitive(MSt2, ?PRIM_PUT_MAP_EXACT_ONE_HEAP_NEED, [
-                ctx, Src
-            ]),
-            {MSt4s, TrimReg} = MMod:call_primitive(MSt3s, ?PRIM_TRIM_LIVE_REGS, [ctx, Live]),
-            MSt5s = MMod:free_native_registers(MSt4s, [TrimReg]),
-            {MSt6s, NewSrc1} = memory_ensure_free_with_extra_root(
-                Src, Live, {free, SizeReg}, MMod, MSt5s
-            ),
-            {MSt7s, Key1, RestK} = decode_compact_term(Rest5, MMod, MSt6s, State0),
-            {MSt8s, PosReg} = MMod:call_primitive(MSt7s, ?PRIM_TERM_FIND_MAP_POS, [
-                ctx, NewSrc1, Key1
-            ]),
-            %% A missing required key (:=) fails the guard when a fail label is
-            %% set (label /= 0); only raise badarg in body context (label == 0).
-            MSt9s = cond_raise_badarg_or_jump_to_fail_label(
-                {'(int)', PosReg, '==', ?TERM_MAP_NOT_FOUND}, Label, MMod, MSt8s
-            ),
-            MSt10s = MMod:if_block(
-                MSt9s, {'(int)', PosReg, '==', ?TERM_MAP_MEMORY_ALLOC_FAIL}, fun(BSt0) ->
-                    MMod:call_primitive_last(BSt0, ?PRIM_RAISE_ERROR, [
-                        ctx, jit_state, offset, ?OUT_OF_MEMORY_ATOM
-                    ])
-                end
-            ),
-            {MSt11s, Value1, RestV} = decode_compact_term(RestK, MMod, MSt10s, State0),
-            ?TRACE("(~p,~p),]\n", [Key1, Value1]),
-            {MSt12s, ResultReg} = MMod:call_primitive(MSt11s, ?PRIM_PUT_MAP_EXACT_ONE, [
-                ctx, jit_state, {free, NewSrc1}, {free, PosReg}, {free, Key1}, {free, Value1}
-            ]),
-            MSt13s = handle_error_if({ResultReg, '==', 0}, MMod, MSt12s),
-            MSt14s = MMod:move_to_vm_register(MSt13s, ResultReg, Dest),
-            MSt15s = MMod:free_native_registers(MSt14s, [ResultReg, Dest]),
-            ?ASSERT_ALL_NATIVE_FREE(MSt15s),
-            emit_pass(RestV, MMod, MSt15s, State0);
+            % Single key (the dominant Map#{K := V} shape): one primitive trims,
+            % makes room, finds the key and updates at the position it found.
+            put_map_exact_one(Label, Src, Rest2, Live, Rest5, MMod, MSt1, State0);
         _ ->
             % Make sure every key from list is in src
             NumElements = ListSize div 2,
+            {MSt2, Dest, _} = decode_dest(Rest2, MMod, MSt1),
             {MSt3, Rest6} = lists:foldl(
                 fun(_Index, {ASt0, ARest0}) ->
                     {ASt1, Key, ARest1} = decode_compact_term(ARest0, MMod, ASt0, State0),
@@ -9151,6 +9095,51 @@ handle_error_or_jump_if(Cond, 0, MMod, MSt) ->
     handle_error_if(Cond, MMod, MSt);
 handle_error_or_jump_if(Cond, Fail, MMod, MSt) ->
     cond_jump_to_label(Cond, Fail, MMod, MSt).
+
+%% @doc Single-key OP_PUT_MAP_ASSOC: DestRest is the instruction from its
+%% destination operand on, KVRest from its key on.
+%%
+%% The primitive may collect, so it takes the key and the value as roots along
+%% with the source and the live registers, and they are decoded before the call.
+%% The destination is decoded after it: an extended register is a pointer to a
+%% block that the trim frees if the register is not live yet.
+put_map_assoc_one(Src, DestRest, Live, KVRest, MMod, MSt0, State0) ->
+    {MSt1, Key, Rest1} = decode_compact_term(KVRest, MMod, MSt0, State0),
+    {MSt2, Value, Rest2} = decode_compact_term(Rest1, MMod, MSt1, State0),
+    ?TRACE("(~p,~p),]\n", [Key, Value]),
+    {MSt3, ResultReg} = MMod:call_primitive(MSt2, ?PRIM_PUT_MAP_ASSOC_ONE_GC, [
+        ctx, jit_state, {free, Src}, {free, Key}, {free, Value}, Live
+    ]),
+    MSt4 = handle_error_if({ResultReg, '==', 0}, MMod, MSt3),
+    put_map_one_store_result(ResultReg, DestRest, Rest2, MMod, MSt4, State0).
+
+%% @doc Single-key OP_PUT_MAP_EXACT. As put_map_assoc_one/7, except that a
+%% missing key is reported by the primitive: it fails the guard when a fail
+%% label is set (Label /= 0), and only raises badarg in body context.
+%%
+%% One bit tells a map from both failures, so the path that succeeds makes a
+%% single test and they are told apart behind it.
+put_map_exact_one(Label, Src, DestRest, Live, KVRest, MMod, MSt0, State0) ->
+    {MSt1, Key, Rest1} = decode_compact_term(KVRest, MMod, MSt0, State0),
+    {MSt2, Value, Rest2} = decode_compact_term(Rest1, MMod, MSt1, State0),
+    ?TRACE("(~p,~p),]\n", [Key, Value]),
+    {MSt3, ResultReg} = MMod:call_primitive(MSt2, ?PRIM_PUT_MAP_EXACT_ONE_GC, [
+        ctx, jit_state, {free, Src}, {free, Key}, {free, Value}, Live
+    ]),
+    MSt4 = MMod:if_block(MSt3, {ResultReg, '&', ?PUT_MAP_EXACT_FAILED_MASK, '!=', 0}, fun(BSt0) ->
+        BSt1 = cond_raise_badarg_or_jump_to_fail_label(
+            {ResultReg, '==', ?PUT_MAP_EXACT_KEY_NOT_FOUND}, Label, MMod, BSt0
+        ),
+        MMod:call_primitive_last(BSt1, ?PRIM_HANDLE_ERROR, [ctx, jit_state, offset])
+    end),
+    put_map_one_store_result(ResultReg, DestRest, Rest2, MMod, MSt4, State0).
+
+put_map_one_store_result(ResultReg, DestRest, Rest, MMod, MSt0, State0) ->
+    {MSt1, Dest, _} = decode_dest(DestRest, MMod, MSt0),
+    MSt2 = MMod:move_to_vm_register(MSt1, ResultReg, Dest),
+    MSt3 = MMod:free_native_registers(MSt2, [ResultReg, Dest]),
+    ?ASSERT_ALL_NATIVE_FREE(MSt3),
+    emit_pass(Rest, MMod, MSt3, State0).
 
 %% @doc Specialized OP_PUT_RECORD path for records defined in the current
 %% module. The record-def lookup and per-field name-scan are resolved at JIT

@@ -27,11 +27,13 @@
     backend_to_arch/1,
     compile_chunk/2,
     compile_chunk/3,
-    compile_chunk/7
+    compile_chunk/7,
+    compile_opcodes/2
 ]).
 
 -include_lib("eunit/include/eunit.hrl").
 -include("jit/include/jit.hrl").
+-include("jit/src/opcodes.hrl").
 
 %% Architecture-specific assembler validation
 -spec asm(atom(), binary(), string()) -> binary().
@@ -868,3 +870,52 @@ compile_chunk(
         Stream2
     ),
     Backend:stream(Stream3).
+
+%% Compile a function whose body is Opcodes (already encoded; it starts at
+%% label 1) and return all of its native code, for assert_stream: the body, the
+%% handler of the final OP_INT_CALL_END (label 2) and what is outlined after it.
+%% The jump table before and the tables of labels and lines after are left out.
+%%
+%% Literal 1 is a tuple; no other literal, atom or import can be used.
+-spec compile_opcodes(module(), binary()) -> binary().
+compile_opcodes(Backend, Opcodes) ->
+    CodeChunk =
+        <<16:32, 0:32, 0:32, 2:32, 1:32, ?OP_LABEL, 16#10, Opcodes/binary, ?OP_INT_CALL_END>>,
+    Stream = compile_chunk(
+        Backend,
+        CodeChunk,
+        fun(_) -> undefined end,
+        fun(1) -> {literal, "1"} end,
+        fun(_) -> any end,
+        fun(_) -> undefined end,
+        fun(_) -> false end
+    ),
+    case Backend of
+        jit_wasm32 ->
+            % The module itself, for wasm_stream_extract/1
+            <<HeaderSize:32, _Header:HeaderSize/binary, Module/binary>> = Stream,
+            Module;
+        jit_x86_64 ->
+            % There is no label 0 in the table, but the function it stands for
+            % is there: lea and ret, 8 bytes.
+            [{1, Start}, {2, _}] = Labels = labels_table(Stream, 2),
+            End = byte_size(Stream) - tables_size(length(Labels)) - 8,
+            binary:part(Stream, Start, End - Start);
+        _ ->
+            % Label 0 is the function that returns the tables
+            Labels = labels_table(Stream, 3),
+            {1, Start} = lists:keyfind(1, 1, Labels),
+            {0, End} = lists:keyfind(0, 1, Labels),
+            binary:part(Stream, Start, End - Start)
+    end.
+
+%% The stream ends with the table of labels and that of lines, empty here.
+labels_table(Stream, Count) ->
+    TablesSize = tables_size(Count),
+    LabelsSize = TablesSize - 4,
+    <<Count:16, LabelsTable:LabelsSize/binary, 0:16>> =
+        binary:part(Stream, byte_size(Stream), -TablesSize),
+    [{Label, Offset} || <<Label:16, Offset:32>> <= LabelsTable].
+
+tables_size(LabelsCount) ->
+    2 + LabelsCount * 6 + 2.

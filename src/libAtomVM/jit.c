@@ -194,6 +194,14 @@ _Static_assert(
 _Static_assert(
     CALL_EXT_NO_DEALLOC_MFA == -2, "CALL_EXT_NO_DEALLOC_MFA is -2 in libs/jit/src/primitives.hrl");
 
+// Verify the failure results of put_map_exact_one_gc in primitives.hrl, and
+// that the bit the generated code tests tells them from a map
+_Static_assert(JIT_PUT_MAP_EXACT_ERROR == 1, "PUT_MAP_EXACT_ERROR is 1 in libs/jit/src/primitives.hrl");
+_Static_assert(JIT_PUT_MAP_EXACT_KEY_NOT_FOUND == 3,
+    "PUT_MAP_EXACT_KEY_NOT_FOUND is 3 in libs/jit/src/primitives.hrl");
+_Static_assert((JIT_PUT_MAP_EXACT_ERROR & JIT_PUT_MAP_EXACT_KEY_NOT_FOUND & 1) == 1 && (TERM_PRIMARY_BOXED & 1) == 0,
+    "PUT_MAP_EXACT_FAILED_MASK is 1 in libs/jit/src/primitives.hrl");
+
 // Verify offsets in jit_x86_64.erl
 #if JIT_ARCH_TARGET == JIT_ARCH_X86_64 || JIT_ARCH_TARGET == JIT_ARCH_AARCH64 || JIT_ARCH_TARGET == JIT_ARCH_RISCV64
 _Static_assert(offsetof(Context, e) == 0x50, "ctx->e is 0x50 in jit/src/jit_{aarch64,x86_64,riscv64}.erl");
@@ -2505,8 +2513,9 @@ static int jit_term_find_map_pos(Context *ctx, term map, term key)
 {
     // Callers (OP_GET_MAP_ELEMENTS miss disambiguation, OP_HAS_MAP_FIELDS,
     // OP_PUT_MAP_ASSOC entry counting) only test the result against
-    // TERM_MAP_NOT_FOUND / TERM_MAP_MEMORY_ALLOC_FAIL / found -- none uses the
-    // actual position. For a hash-backed map a direct walk (term_map_hash_get)
+    // TERM_MAP_NOT_FOUND / TERM_MAP_MEMORY_ALLOC_FAIL / found; the single-key
+    // exact update is the only one that uses the position, and only that of a
+    // flat map. For a hash-backed map a direct walk (term_map_hash_get)
     // answers presence with one hash, avoiding term_find_map_pos ->
     // termmap_champ_rank, which walks the whole trie to build the walk-order
     // position we would discard. The trie does not surface the compare-OOM, so
@@ -3185,6 +3194,89 @@ static term jit_put_map_assoc_one(Context *ctx, JITState *jit_state, term src, t
     return map;
 }
 
+// Whether a single-key map update can go straight to the update: there is room
+// for it, there are no fragments to merge, and no extended registers to trim.
+//
+// The probe keeps memory_ensure_free's shrinking policy: this returns false the
+// first time the heap block is used, so that the growth strategy is consulted,
+// and only skips the consultation once it has decided to keep the block (see
+// jit_test_heap).
+static inline bool jit_put_map_one_has_room(Context *ctx, size_t heap_need)
+{
+    return ctx->heap.heap_end == ctx->shrink_probe_heap_end && ctx->heap.root->next == NULL
+        && context_avail_free_memory(ctx) >= heap_need && list_is_empty(&ctx->extended_x_regs);
+}
+
+// The slow side of the above: trim the extended registers and make room, which
+// may run a garbage collection.
+//
+// operands are the source, the key and the value of the update. They are C
+// values here, and a collection moves what they refer to, so they have to be
+// roots like the live x registers and be read back afterwards. Roots are one
+// array and ctx->x has a single spare slot, hence the copy: the live registers
+// followed by the operands. Live extended registers are roots of every
+// collection by themselves.
+static NOINLINE bool jit_put_map_one_make_room(Context *ctx, JITState *jit_state, size_t heap_need, uint32_t live, term operands[3])
+{
+    TRIM_LIVE_REGS(live);
+    term roots[MAX_REG + 3];
+    memcpy(roots, ctx->x, live * sizeof(term));
+    memcpy(roots + live, operands, 3 * sizeof(term));
+    if (UNLIKELY(memory_ensure_free_with_roots(ctx, heap_need, live + 3, roots, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
+        set_error(ctx, jit_state, 0, OUT_OF_MEMORY_ATOM);
+        return false;
+    }
+    memcpy(ctx->x, roots, live * sizeof(term));
+    memcpy(operands, roots + live, 3 * sizeof(term));
+    ctx->shrink_probe_heap_end = ctx->heap.heap_end;
+    return true;
+}
+
+// Map#{Key => Value}, whole: trim, make room, update. Returns the invalid term
+// with the error set when out of memory.
+static term jit_put_map_assoc_one_gc(Context *ctx, JITState *jit_state, term src, term key, term value, uint32_t live)
+{
+    TRACE("jit_put_map_assoc_one_gc: src=%p live=%" PRIu32 "\n", (void *) src, live);
+    size_t heap_need = jit_put_map_one_heap_need(ctx, src);
+    if (LIKELY(jit_put_map_one_has_room(ctx, heap_need))) {
+        return jit_put_map_assoc_one(ctx, jit_state, src, key, value);
+    }
+    term operands[3] = { src, key, value };
+    if (UNLIKELY(!jit_put_map_one_make_room(ctx, jit_state, heap_need, live, operands))) {
+        return term_invalid_term();
+    }
+    return jit_put_map_assoc_one(ctx, jit_state, operands[0], operands[1], operands[2]);
+}
+
+// Map#{Key := Value}, whole. A missing key is not necessarily an error (the
+// instruction has a fail label in a guard), so it is reported to the generated
+// code rather than raised here; JIT_PUT_MAP_EXACT_ERROR means out of memory,
+// with the error set. The room is made first, so that no collection can run
+// between finding the position and using it.
+static term jit_put_map_exact_one_gc(Context *ctx, JITState *jit_state, term src, term key, term value, uint32_t live)
+{
+    TRACE("jit_put_map_exact_one_gc: src=%p live=%" PRIu32 "\n", (void *) src, live);
+    size_t heap_need = jit_put_map_exact_one_heap_need(ctx, src);
+    if (UNLIKELY(!jit_put_map_one_has_room(ctx, heap_need))) {
+        term operands[3] = { src, key, value };
+        if (UNLIKELY(!jit_put_map_one_make_room(ctx, jit_state, heap_need, live, operands))) {
+            return JIT_PUT_MAP_EXACT_ERROR;
+        }
+        src = operands[0];
+        key = operands[1];
+        value = operands[2];
+    }
+    int pos = jit_term_find_map_pos(ctx, src, key);
+    if (UNLIKELY(pos == TERM_MAP_NOT_FOUND)) {
+        return JIT_PUT_MAP_EXACT_KEY_NOT_FOUND;
+    }
+    if (UNLIKELY(pos == TERM_MAP_MEMORY_ALLOC_FAIL)) {
+        set_error(ctx, jit_state, 0, OUT_OF_MEMORY_ATOM);
+        return JIT_PUT_MAP_EXACT_ERROR;
+    }
+    return jit_put_map_exact_one(ctx, jit_state, src, pos, key, value);
+}
+
 static int jit_module_get_fun_arity(Module *fun_module, uint32_t fun_index)
 {
     uint32_t fun_label;
@@ -3839,6 +3931,20 @@ static term jit_put_map_assoc_one_pin(term a1, term a2, term a3)
     return jit_put_map_assoc_one(ctx, jit_state, a1, a2, a3);
 }
 
+static term jit_put_map_assoc_one_gc_pin(term a1, term a2, term a3, uint32_t a4)
+{
+    CTX_READ();
+    JS_READ();
+    return jit_put_map_assoc_one_gc(ctx, jit_state, a1, a2, a3, a4);
+}
+
+static term jit_put_map_exact_one_gc_pin(term a1, term a2, term a3, uint32_t a4)
+{
+    CTX_READ();
+    JS_READ();
+    return jit_put_map_exact_one_gc(ctx, jit_state, a1, a2, a3, a4);
+}
+
 static size_t jit_put_map_heap_need_pin(term a1, size_t a2, size_t a3)
 {
     CTX_READ();
@@ -4050,7 +4156,9 @@ const ModuleNativeInterface module_native_interface = {
     JS_ENTRY(jit_recv_marker_use),
     JS_ENTRY(jit_recv_marker_clear),
     JS_ENTRY(jit_remove_message_keep),
-    JS_ENTRY(jit_forward_message)
+    JS_ENTRY(jit_forward_message),
+    JS_ENTRY(jit_put_map_assoc_one_gc),
+    JS_ENTRY(jit_put_map_exact_one_gc)
 };
 
 #endif

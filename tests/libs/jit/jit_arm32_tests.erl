@@ -1993,3 +1993,110 @@ large_operand_state() ->
 
 large_operand_dump(State, Dump) ->
     ?assertStream(arm32, Dump, ?BACKEND:stream(?BACKEND:flush(State))).
+
+%% A single-key map update is one call: the primitive trims the extended
+%% registers, makes room, collecting if needed, and updates. Hence what is around
+%% it: what is cached is written back before and is not trusted after.
+put_map_one_test_() ->
+    [
+        {"M#{K => V}", fun() ->
+            Stream = jit_tests_common:compile_opcodes(?BACKEND, ?PUT_MAP_ASSOC_ONE_OPCODES),
+            Dump = <<
+                "   0:	e59961b8 	ldr	r6, [r9, #440]	@ 0x1b8\n"
+                "   4:	e92d4040 	push	{r6, lr}\n"
+                "   8:	e597002c 	ldr	r0, [r7, #44]	@ 0x2c\n"
+                "   c:	e5971030 	ldr	r1, [r7, #48]	@ 0x30\n"
+                "  10:	e5972034 	ldr	r2, [r7, #52]	@ 0x34\n"
+                "  14:	e3a03003 	mov	r3, #3\n"
+                "  18:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  1c:	e12fff36 	blx	r6\n"
+                "  20:	e1a05000 	mov	r5, r0\n"
+                "  24:	e8bd4040 	pop	{r6, lr}\n"
+                "  28:	e5978028 	ldr	r8, [r7, #40]	@ 0x28\n"
+                "  2c:	e3550000 	cmp	r5, #0\n"
+                "  30:	1a000004 	bne	0x48\n"
+                "  34:	e5996018 	ldr	r6, [r9, #24]\n"
+                "  38:	e3a00058 	mov	r0, #88	@ 0x58\n"
+                "  3c:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  40:	e58ab008 	str	fp, [sl, #8]\n"
+                "  44:	e12fff16 	bx	r6\n"
+                "  48:	e5885000 	str	r5, [r8]\n"
+                "  4c:	e5996028 	ldr	r6, [r9, #40]	@ 0x28\n"
+                "  50:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  54:	e58ab008 	str	fp, [sl, #8]\n"
+                "  58:	e12fff16 	bx	r6"
+            >>,
+            ?assertStream(arm32, Dump, Stream)
+        end},
+        {"M#{K := V}", fun() ->
+            Stream = jit_tests_common:compile_opcodes(?BACKEND, ?PUT_MAP_EXACT_ONE_OPCODES),
+            Dump = <<
+                "   0:	e59961bc 	ldr	r6, [r9, #444]	@ 0x1bc\n"
+                "   4:	e92d4040 	push	{r6, lr}\n"
+                "   8:	e597002c 	ldr	r0, [r7, #44]	@ 0x2c\n"
+                "   c:	e5971030 	ldr	r1, [r7, #48]	@ 0x30\n"
+                "  10:	e5972034 	ldr	r2, [r7, #52]	@ 0x34\n"
+                "  14:	e3a03003 	mov	r3, #3\n"
+                "  18:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  1c:	e12fff36 	blx	r6\n"
+                "  20:	e1a05000 	mov	r5, r0\n"
+                "  24:	e8bd4040 	pop	{r6, lr}\n"
+                "  28:	e5978028 	ldr	r8, [r7, #40]	@ 0x28\n"
+                "  2c:	e3150001 	tst	r5, #1\n"
+                "  30:	0a00000d 	beq	0x6c\n"
+                "  34:	e3550003 	cmp	r5, #3\n"
+                "  38:	1a000006 	bne	0x58\n"
+                "  3c:	e5996000 	ldr	r6, [r9]\n"
+                "  40:	e3a00060 	mov	r0, #96	@ 0x60\n"
+                "  44:	e59f1008 	ldr	r1, [pc, #8]	@ 0x54\n"
+                "  48:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  4c:	e58ab008 	str	fp, [sl, #8]\n"
+                "  50:	e12fff16 	bx	r6\n"
+                "  54:	0000010b 	andeq	r0, r0, fp, lsl #2\n"
+                "  58:	e5996018 	ldr	r6, [r9, #24]\n"
+                "  5c:	e3a0007c 	mov	r0, #124	@ 0x7c\n"
+                "  60:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  64:	e58ab008 	str	fp, [sl, #8]\n"
+                "  68:	e12fff16 	bx	r6\n"
+                "  6c:	e5885000 	str	r5, [r8]\n"
+                "  70:	e5996028 	ldr	r6, [r9, #40]	@ 0x28\n"
+                "  74:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  78:	e58ab008 	str	fp, [sl, #8]\n"
+                "  7c:	e12fff16 	bx	r6"
+            >>,
+            ?assertStream(arm32, Dump, Stream)
+        end},
+        {"M#{K := V} in a guard", fun() ->
+            Stream = jit_tests_common:compile_opcodes(
+                ?BACKEND, ?PUT_MAP_EXACT_ONE_GUARD_OPCODES
+            ),
+            Dump = <<
+                "   0:	e59961bc 	ldr	r6, [r9, #444]	@ 0x1bc\n"
+                "   4:	e92d4040 	push	{r6, lr}\n"
+                "   8:	e597002c 	ldr	r0, [r7, #44]	@ 0x2c\n"
+                "   c:	e5971030 	ldr	r1, [r7, #48]	@ 0x30\n"
+                "  10:	e5972034 	ldr	r2, [r7, #52]	@ 0x34\n"
+                "  14:	e3a03003 	mov	r3, #3\n"
+                "  18:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  1c:	e12fff36 	blx	r6\n"
+                "  20:	e1a05000 	mov	r5, r0\n"
+                "  24:	e8bd4040 	pop	{r6, lr}\n"
+                "  28:	e5978028 	ldr	r8, [r7, #40]	@ 0x28\n"
+                "  2c:	e3150001 	tst	r5, #1\n"
+                "  30:	0a000006 	beq	0x50\n"
+                "  34:	e3550003 	cmp	r5, #3\n"
+                "  38:	0afffff0 	beq	0x0\n"
+                "  3c:	e5996018 	ldr	r6, [r9, #24]\n"
+                "  40:	e3a00060 	mov	r0, #96	@ 0x60\n"
+                "  44:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  48:	e58ab008 	str	fp, [sl, #8]\n"
+                "  4c:	e12fff16 	bx	r6\n"
+                "  50:	e5885000 	str	r5, [r8]\n"
+                "  54:	e5996028 	ldr	r6, [r9, #40]	@ 0x28\n"
+                "  58:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  5c:	e58ab008 	str	fp, [sl, #8]\n"
+                "  60:	e12fff16 	bx	r6"
+            >>,
+            ?assertStream(arm32, Dump, Stream)
+        end}
+    ].

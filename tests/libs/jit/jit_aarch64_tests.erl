@@ -3319,3 +3319,123 @@ large_operand_extra_test_() ->
             )
         end}
     ].
+
+%% A single-key map update is one call: the primitive trims the extended
+%% registers, makes room, collecting if needed, and updates. Hence what is around
+%% it: what is cached is written back before and is not trusted after.
+put_map_one_test_() ->
+    [
+        {"M#{K => V}", fun() ->
+            Stream = jit_tests_common:compile_opcodes(?BACKEND, ?PUT_MAP_ASSOC_ONE_OPCODES),
+            Dump = <<
+                "   0:	f941ba90 	ldr	x16, [x20, #880]\n"
+                "   4:	aa1903e0 	mov	x0, x25\n"
+                "   8:	aa1a03e1 	mov	x1, x26\n"
+                "   c:	aa1b03e2 	mov	x2, x27\n"
+                "  10:	d2800063 	mov	x3, #0x3\n"
+                "  14:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  18:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  1c:	d63f0200 	blr	x16\n"
+                "  20:	f9401a7e 	ldr	x30, [x19, #48]\n"
+                "  24:	f9400eb6 	ldr	x22, [x21, #24]\n"
+                "  28:	f9402ab7 	ldr	x23, [x21, #80]\n"
+                "  2c:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+                "  30:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+                "  34:	b40000e0 	cbz	x0, 0x50\n"
+                "  38:	f90002e0 	str	x0, [x23]\n"
+                "  3c:	f9402a87 	ldr	x7, [x20, #80]\n"
+                "  40:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  44:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  48:	b9001278 	str	w24, [x19, #16]\n"
+                "  4c:	d61f00e0 	br	x7\n"
+                "  50:	d2800a87 	mov	x7, #0x54\n"
+                "  54:	f9401a88 	ldr	x8, [x20, #48]\n"
+                "  58:	aa0703e0 	mov	x0, x7\n"
+                "  5c:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  60:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  64:	b9001278 	str	w24, [x19, #16]\n"
+                "  68:	d61f0100 	br	x8"
+            >>,
+            ?assertStream(aarch64, Dump, Stream)
+        end},
+        {"M#{K := V}", fun() ->
+            Stream = jit_tests_common:compile_opcodes(?BACKEND, ?PUT_MAP_EXACT_ONE_OPCODES),
+            Dump = <<
+                "   0:	f941be90 	ldr	x16, [x20, #888]\n"
+                "   4:	aa1903e0 	mov	x0, x25\n"
+                "   8:	aa1a03e1 	mov	x1, x26\n"
+                "   c:	aa1b03e2 	mov	x2, x27\n"
+                "  10:	d2800063 	mov	x3, #0x3\n"
+                "  14:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  18:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  1c:	d63f0200 	blr	x16\n"
+                "  20:	f9401a7e 	ldr	x30, [x19, #48]\n"
+                "  24:	f9400eb6 	ldr	x22, [x21, #24]\n"
+                "  28:	f9402ab7 	ldr	x23, [x21, #80]\n"
+                "  2c:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+                "  30:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+                "  34:	f240001f 	tst	x0, #0x1\n"
+                "  38:	54000120 	b.eq	0x5c\n"
+                "  3c:	f1000c1f 	cmp	x0, #0x3\n"
+                "  40:	540001a0 	b.eq	0x74\n"
+                "  44:	f9401a87 	ldr	x7, [x20, #48]\n"
+                "  48:	d2800d00 	mov	x0, #0x68\n"
+                "  4c:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  50:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  54:	b9001278 	str	w24, [x19, #16]\n"
+                "  58:	d61f00e0 	br	x7\n"
+                "  5c:	f90002e0 	str	x0, [x23]\n"
+                "  60:	f9402a87 	ldr	x7, [x20, #80]\n"
+                "  64:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  68:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  6c:	b9001278 	str	w24, [x19, #16]\n"
+                "  70:	d61f00e0 	br	x7\n"
+                "  74:	d2800b87 	mov	x7, #0x5c\n"
+                "  78:	f9400288 	ldr	x8, [x20]\n"
+                "  7c:	aa0703e0 	mov	x0, x7\n"
+                "  80:	d2802161 	mov	x1, #0x10b\n"
+                "  84:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  88:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  8c:	b9001278 	str	w24, [x19, #16]\n"
+                "  90:	d61f0100 	br	x8"
+            >>,
+            ?assertStream(aarch64, Dump, Stream)
+        end},
+        {"M#{K := V} in a guard", fun() ->
+            Stream = jit_tests_common:compile_opcodes(
+                ?BACKEND, ?PUT_MAP_EXACT_ONE_GUARD_OPCODES
+            ),
+            Dump = <<
+                "   0:	f941be90 	ldr	x16, [x20, #888]\n"
+                "   4:	aa1903e0 	mov	x0, x25\n"
+                "   8:	aa1a03e1 	mov	x1, x26\n"
+                "   c:	aa1b03e2 	mov	x2, x27\n"
+                "  10:	d2800063 	mov	x3, #0x3\n"
+                "  14:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  18:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  1c:	d63f0200 	blr	x16\n"
+                "  20:	f9401a7e 	ldr	x30, [x19, #48]\n"
+                "  24:	f9400eb6 	ldr	x22, [x21, #24]\n"
+                "  28:	f9402ab7 	ldr	x23, [x21, #80]\n"
+                "  2c:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+                "  30:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+                "  34:	f240001f 	tst	x0, #0x1\n"
+                "  38:	54000120 	b.eq	0x5c\n"
+                "  3c:	f1000c1f 	cmp	x0, #0x3\n"
+                "  40:	54fffe00 	b.eq	0x0\n"
+                "  44:	f9401a87 	ldr	x7, [x20, #48]\n"
+                "  48:	d2800d00 	mov	x0, #0x68\n"
+                "  4c:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  50:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  54:	b9001278 	str	w24, [x19, #16]\n"
+                "  58:	d61f00e0 	br	x7\n"
+                "  5c:	f90002e0 	str	x0, [x23]\n"
+                "  60:	f9402a87 	ldr	x7, [x20, #80]\n"
+                "  64:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  68:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  6c:	b9001278 	str	w24, [x19, #16]\n"
+                "  70:	d61f00e0 	br	x7"
+            >>,
+            ?assertStream(aarch64, Dump, Stream)
+        end}
+    ].

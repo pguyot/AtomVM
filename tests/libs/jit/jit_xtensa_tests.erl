@@ -2899,3 +2899,128 @@ large_operand_extra_test_() ->
             )
         end}
     ].
+
+%% A single-key map update is one call: the primitive trims the extended
+%% registers, makes room, collecting if needed, and updates. Hence what is around
+%% it: what is cached is written back before and is not trusted after.
+put_map_one_test_() ->
+    [
+        {"M#{K => V}", fun() ->
+            Stream = jit_tests_common:compile_opcodes(?BACKEND, ?PUT_MAP_ASSOC_ONE_OPCODES),
+            Dump = <<
+                "   0:	6e24f2        	l32i	a15, a4, 0x1b8\n"
+                "   3:	0f9d      	mov.n	a9, a15\n"
+                "   5:	02ad      	mov.n	a10, a2\n"
+                "   7:	03bd      	mov.n	a11, a3\n"
+                "   9:	0b22c2        	l32i	a12, a2, 44\n"
+                "   c:	0c22d2        	l32i	a13, a2, 48\n"
+                "   f:	0d22e2        	l32i	a14, a2, 52\n"
+                "  12:	03a0f2        	movi	a15, 3\n"
+                "  15:	0009e0        	callx8	a9\n"
+                "  18:	0a7d      	mov.n	a7, a10\n"
+                "  1a:	002716        	beqz	a7, 0x20\n"
+                "  1d:	000446        	j	0x32\n"
+                "  20:	0624f2        	l32i	a15, a4, 24\n"
+                "  23:	02ad      	mov.n	a10, a2\n"
+                "  25:	03bd      	mov.n	a11, a3\n"
+                "  27:	73a0c2        	movi	a12, 115\n"
+                "  2a:	000fe0        	callx8	a15\n"
+                "  2d:	0a2d      	mov.n	a2, a10\n"
+                "  2f:	000090        	retw\n"
+                "  32:	0a22f2        	l32i	a15, a2, 40\n"
+                "  35:	006f72        	s32i	a7, a15, 0\n"
+                "  38:	0a24f2        	l32i	a15, a4, 40\n"
+                "  3b:	02ad      	mov.n	a10, a2\n"
+                "  3d:	03bd      	mov.n	a11, a3\n"
+                "  3f:	000fe0        	callx8	a15\n"
+                "  42:	0a2d      	mov.n	a2, a10\n"
+                "  44:	000090        	retw"
+            >>,
+            ?assertStream(xtensa, Dump, Stream)
+        end},
+        {"M#{K := V}", fun() ->
+            Stream = jit_tests_common:compile_opcodes(?BACKEND, ?PUT_MAP_EXACT_ONE_OPCODES),
+            Dump = <<
+                "   0:	6f24f2        	l32i	a15, a4, 0x1bc\n"
+                "   3:	0f9d      	mov.n	a9, a15\n"
+                "   5:	02ad      	mov.n	a10, a2\n"
+                "   7:	03bd      	mov.n	a11, a3\n"
+                "   9:	0b22c2        	l32i	a12, a2, 44\n"
+                "   c:	0c22d2        	l32i	a13, a2, 48\n"
+                "   f:	0d22e2        	l32i	a14, a2, 52\n"
+                "  12:	03a0f2        	movi	a15, 3\n"
+                "  15:	0009e0        	callx8	a9\n"
+                "  18:	0a7d      	mov.n	a7, a10\n"
+                "  1a:	01a0f2        	movi	a15, 1\n"
+                "  1d:	10f7f0        	and	a15, a7, a15\n"
+                "  20:	002f56        	bnez	a15, 0x26\n"
+                "  23:	000b06        	j	0x53\n"
+                "  26:	023726        	beqi	a7, 3, 0x2c\n"
+                "  29:	000506        	j	0x41\n"
+                "  2c:	0024f2        	l32i	a15, a4, 0\n"
+                "  2f:	02ad      	mov.n	a10, a2\n"
+                "  31:	03bd      	mov.n	a11, a3\n"
+                "  33:	7fa0c2        	movi	a12, 127\n"
+                "  36:	0ba1d2        	movi	a13, 0x10b\n"
+                "  39:	000fe0        	callx8	a15\n"
+                "  3c:	0a2d      	mov.n	a2, a10\n"
+                "  3e:	000090        	retw\n"
+                "  41:	0624f2        	l32i	a15, a4, 24\n"
+                "  44:	02ad      	mov.n	a10, a2\n"
+                "  46:	03bd      	mov.n	a11, a3\n"
+                "  48:	94a0c2        	movi	a12, 148\n"
+                "  4b:	000fe0        	callx8	a15\n"
+                "  4e:	0a2d      	mov.n	a2, a10\n"
+                "  50:	000090        	retw\n"
+                "  53:	0a22f2        	l32i	a15, a2, 40\n"
+                "  56:	006f72        	s32i	a7, a15, 0\n"
+                "  59:	0a24f2        	l32i	a15, a4, 40\n"
+                "  5c:	02ad      	mov.n	a10, a2\n"
+                "  5e:	03bd      	mov.n	a11, a3\n"
+                "  60:	000fe0        	callx8	a15\n"
+                "  63:	0a2d      	mov.n	a2, a10\n"
+                "  65:	000090        	retw"
+            >>,
+            ?assertStream(xtensa, Dump, Stream)
+        end},
+        {"M#{K := V} in a guard", fun() ->
+            Stream = jit_tests_common:compile_opcodes(
+                ?BACKEND, ?PUT_MAP_EXACT_ONE_GUARD_OPCODES
+            ),
+            Dump = <<
+                "   0:	6f24f2        	l32i	a15, a4, 0x1bc\n"
+                "   3:	0f9d      	mov.n	a9, a15\n"
+                "   5:	02ad      	mov.n	a10, a2\n"
+                "   7:	03bd      	mov.n	a11, a3\n"
+                "   9:	0b22c2        	l32i	a12, a2, 44\n"
+                "   c:	0c22d2        	l32i	a13, a2, 48\n"
+                "   f:	0d22e2        	l32i	a14, a2, 52\n"
+                "  12:	03a0f2        	movi	a15, 3\n"
+                "  15:	0009e0        	callx8	a9\n"
+                "  18:	0a7d      	mov.n	a7, a10\n"
+                "  1a:	01a0f2        	movi	a15, 1\n"
+                "  1d:	10f7f0        	and	a15, a7, a15\n"
+                "  20:	002f56        	bnez	a15, 0x26\n"
+                "  23:	000686        	j	0x41\n"
+                "  26:	023726        	beqi	a7, 3, 0x2c\n"
+                "  29:	000086        	j	0x2f\n"
+                "  2c:	fff406        	j	0x0\n"
+                "  2f:	0624f2        	l32i	a15, a4, 24\n"
+                "  32:	02ad      	mov.n	a10, a2\n"
+                "  34:	03bd      	mov.n	a11, a3\n"
+                "  36:	82a0c2        	movi	a12, 130\n"
+                "  39:	000fe0        	callx8	a15\n"
+                "  3c:	0a2d      	mov.n	a2, a10\n"
+                "  3e:	000090        	retw\n"
+                "  41:	0a22f2        	l32i	a15, a2, 40\n"
+                "  44:	006f72        	s32i	a7, a15, 0\n"
+                "  47:	0a24f2        	l32i	a15, a4, 40\n"
+                "  4a:	02ad      	mov.n	a10, a2\n"
+                "  4c:	03bd      	mov.n	a11, a3\n"
+                "  4e:	000fe0        	callx8	a15\n"
+                "  51:	0a2d      	mov.n	a2, a10\n"
+                "  53:	000090        	retw"
+            >>,
+            ?assertStream(xtensa, Dump, Stream)
+        end}
+    ].
