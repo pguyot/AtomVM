@@ -88,6 +88,7 @@ start() ->
     ok = test_put_record_defaults_gc_stress(),
     ok = test_records_get_definition_complex_defaults(),
     ok = test_records_get_definition_no_silent_default_loss(),
+    ok = test_put_record_extended_dest(),
     0.
 
 test_construct_and_access() ->
@@ -902,6 +903,52 @@ test_records_get_definition_no_silent_default_loss() ->
         records:get_definition(test_native_records, with_list_default),
     [{items, [a, b, c]}] = FieldsW,
     ok.
+
+%% 16 live registers and a result: it is written to an extended register, one
+%% that is not live before. Extended registers that are not live are freed before
+%% the garbage collection that makes room for the record.
+test_put_record_extended_dest() ->
+    {Pid, Ref} = spawn_opt(fun() -> put_record_extended_dest(60) end, [
+        monitor, {min_heap_size, 100}
+    ]),
+    receive
+        {'DOWN', Ref, process, Pid, Reason} -> normal = Reason
+    end,
+    ok.
+
+put_record_extended_dest(0) ->
+    ok;
+put_record_extended_dest(I) ->
+    A = [I],
+    B = {b, I},
+    Pair = #pair{a = A, b = I},
+    Vector = #vector{x = A, y = I, z = B},
+    ok = check_extended_dest(fun new_pair/16, #pair{a = A, b = B}, A, B, I),
+    ok = check_extended_dest(fun new_vector/16, #vector{x = A, y = B}, A, B, I),
+    ok = check_extended_dest(fun update_pair/16, #pair{a = B, b = I}, Pair, B, I),
+    ok = check_extended_dest(fun update_vector/16, #vector{x = B, y = I, z = B}, Vector, B, I),
+    put_record_extended_dest(I - 1).
+
+check_extended_dest(Fun, Expected, A, B, I) ->
+    %% The heap gets full at the record itself every few iterations
+    _ = lists:seq(1, I rem 23),
+    Result = Fun(A, B, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, B),
+    %% Reuse the memory of the previous heap: what was not a root is lost
+    _ = lists:seq(1, 300),
+    {Expected, A, B, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, B} = Result,
+    ok.
+
+new_pair(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P) ->
+    {#pair{a = A, b = B}, A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P}.
+
+new_vector(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P) ->
+    {#vector{x = A, y = B}, A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P}.
+
+update_pair(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P) ->
+    {A#pair{a = B}, A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P}.
+
+update_vector(A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P) ->
+    {A#vector{x = B}, A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P}.
 
 catch_error(Fun) ->
     try Fun() of

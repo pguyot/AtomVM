@@ -670,6 +670,11 @@ compile_erlang(test_module_info)
 compile_erlang(test_executable_line)
 compile_erlang(test_debug_line)
 
+# These use opcodes that OTP 28 removed
+if(Erlang_VERSION VERSION_LESS "28")
+    compile_erlang(test_legacy_bs_dest)
+    compile_assembler(test_legacy_bs_dest_asm)
+endif()
 if(Erlang_VERSION VERSION_GREATER_EQUAL "29")
     compile_erlang(test_native_records_ext)
     compile_erlang(test_native_records)
@@ -719,6 +724,8 @@ compile_erlang(test_op_bs_start_match)
 compile_assembler(test_op_bs_start_match_asm)
 compile_erlang(test_op_bs_create_bin)
 compile_assembler(test_op_bs_create_bin_asm)
+compile_erlang(test_extended_dest)
+compile_assembler(test_extended_dest_asm)
 
 compile_erlang(test_op_bs_test_unit)
 compile_erlang(test_op_bs_test_tail2)
@@ -1348,6 +1355,7 @@ set(erlang_test_beams
     test_bs_match_ensure_at_least.beam
     test_bs_match_get_tail.beam
     test_op_bs_create_bin.beam
+    test_extended_dest.beam
 
     bigint.beam
     bigint_stress.beam
@@ -1365,6 +1373,7 @@ set(erlang_test_beams
     test_op_bs_start_match_asm.beam
     bs_get_binary2_all_asm.beam
     test_op_bs_create_bin_asm.beam
+    test_extended_dest_asm.beam
     test_bs_create_bin_accum_asm.beam
 
     test_crypto_pk.beam
@@ -1383,6 +1392,13 @@ if(NOT AVM_DISABLE_JIT)
     list(APPEND erlang_test_beams ${erlang_test_beams_${AVM_JIT_TARGET_ARCH}})
 endif()
 
+if(Erlang_VERSION VERSION_LESS "28")
+    list(APPEND erlang_test_beams test_legacy_bs_dest.beam test_legacy_bs_dest_asm.beam)
+    if(NOT AVM_DISABLE_JIT)
+        list(APPEND erlang_test_beams ${AVM_JIT_TARGET_ARCH}/test_legacy_bs_dest.beam
+            ${AVM_JIT_TARGET_ARCH}/test_legacy_bs_dest_asm.beam)
+    endif()
+endif()
 if(Erlang_VERSION VERSION_GREATER_EQUAL "29")
     list(APPEND erlang_test_beams test_native_records.beam test_native_records_ext.beam)
     if(NOT AVM_DISABLE_JIT)

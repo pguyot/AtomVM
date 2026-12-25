@@ -83,8 +83,8 @@ run_assoc(Size) ->
             fun assoc_16/4,
             fun assoc_17/4,
             fun assoc_20/4,
-            fun assoc_20_extended/4
-            | to_extended(fun assoc_to_extended/4)
+            fun assoc_20_extended/4,
+            fun assoc_to_extended/4
         ]
     ).
 
@@ -106,18 +106,10 @@ run_exact(Size) ->
             fun exact_bignum/4,
             fun exact_guard/4,
             fun exact_16/4,
-            fun exact_20_extended/4
-            | to_extended(fun exact_to_extended/4)
+            fun exact_20_extended/4,
+            fun exact_to_extended/4
         ]
     ).
-
-%% TODO: the interpreter writes the result to an extended register that it has
-%% freed, when that register is not live before the update.
-to_extended(Shape) ->
-    case erlang:system_info(emu_flavor) of
-        jit -> [Shape];
-        _ -> []
-    end.
 
 loop(0, _Shape, _Keys, _Size) ->
     ok;

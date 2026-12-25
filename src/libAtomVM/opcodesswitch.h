@@ -157,8 +157,9 @@ extern "C" {
 
 
 
-// If GC can be performed between decoding of register and accessing it,
-// GC_SAFE variant must be used
+// If GC can be performed between decoding of register and accessing it, or if
+// extended registers can be trimmed (see TRIM_LIVE_REGS), GC_SAFE variant must
+// be used
 typedef term * dreg_t;
 typedef struct
 {
@@ -200,6 +201,18 @@ static dreg_t extended_register_ptr(Context *ctx, unsigned int index)
     list_append(&ctx->extended_x_regs, &new_ext_reg->head);
 
     return &new_ext_reg->value;
+}
+
+static inline dreg_t dreg_gc_safe_ptr(Context *ctx, dreg_gc_safe_t dreg_gc_safe)
+{
+    if (!has_x_reg_flag(dreg_gc_safe.base)) {
+        return ctx->e + dreg_gc_safe.index;
+    }
+    term *x_reg = to_x_reg_ptr(dreg_gc_safe.base);
+    if (LIKELY(x_reg != NULL)) {
+        return x_reg;
+    }
+    return extended_register_ptr(ctx, dreg_gc_safe.index);
 }
 
 #endif
@@ -431,10 +444,7 @@ static void destroy_extended_registers(Context *ctx, unsigned int live)
 
 #define READ_DEST_REGISTER(dreg) *(dreg)
 
-#define READ_DEST_REGISTER_GC_SAFE(dreg_gc_safe) \
-    (has_x_reg_flag((dreg_gc_safe).base) ? \
-            *to_x_reg_ptr((dreg_gc_safe).base) : \
-            ctx->e[(dreg_gc_safe).index])
+#define READ_DEST_REGISTER_GC_SAFE(dreg_gc_safe) *dreg_gc_safe_ptr(ctx, dreg_gc_safe)
 
 #define WRITE_REGISTER(dreg, value)                                                     \
 {                                                                                       \
@@ -443,11 +453,11 @@ static void destroy_extended_registers(Context *ctx, unsigned int live)
 
 #define WRITE_REGISTER_GC_SAFE(dreg_gc_safe, value)                                     \
 {                                                                                       \
-    if (has_x_reg_flag((dreg_gc_safe).base)) {                                          \
-        *(to_x_reg_ptr((dreg_gc_safe).base)) = value;                                   \
-    } else {                                                                            \
-        ctx->e[(dreg_gc_safe).index] = value;                                           \
+    dreg_t dreg_ptr = dreg_gc_safe_ptr(ctx, dreg_gc_safe);                              \
+    if (IS_NULL_PTR(dreg_ptr)) {                                                        \
+        RAISE_ERROR(OUT_OF_MEMORY_ATOM);                                                \
     }                                                                                   \
+    *dreg_ptr = value;                                                                  \
 }
 
 #define DECODE_EXTENDED_LIST_TAG(decode_pc)                                             \
@@ -498,6 +508,8 @@ static void destroy_extended_registers(Context *ctx, unsigned int live)
 
 // NOTE: (dreg_gc_safe).index is initialized for x registers even if not used to avoid compiler
 // warnings about unitialized variables (-maybe-uninitialized)
+// An extended x register has no address until it is accessed: if it is not live yet, it is freed
+// by TRIM_LIVE_REGS.
 #define DECODE_DEST_REGISTER_GC_SAFE(dreg_gc_safe, decode_pc)                                                   \
 {                                                                                                               \
     uint8_t first_byte = *(decode_pc)++;                                                                        \
@@ -514,13 +526,8 @@ static void destroy_extended_registers(Context *ctx, unsigned int live)
             break;                                                                                              \
         case COMPACT_LARGE_XREG:                                                                                \
             if (LIKELY((first_byte & COMPACT_LARGE_IMM_MASK) == COMPACT_11BITS_VALUE)) {                        \
-                unsigned int reg_index = (((first_byte & 0xE0) << 3) | *(decode_pc)++);                         \
-                dreg_t reg_base = extended_register_ptr(ctx, reg_index);                                        \
-                if (IS_NULL_PTR(reg_base)) {                                                                    \
-                    RAISE_ERROR(OUT_OF_MEMORY_ATOM);                                                            \
-                }                                                                                               \
-                (dreg_gc_safe).base = with_x_reg_flag(reg_base);                                                \
-                (dreg_gc_safe).index = reg_index;                                                               \
+                (dreg_gc_safe).base = with_x_reg_flag(NULL);                                                    \
+                (dreg_gc_safe).index = (((first_byte & 0xE0) << 3) | *(decode_pc)++);                           \
             } else {                                                                                            \
                 VM_ABORT();                                                                                     \
             }                                                                                                   \
@@ -3803,8 +3810,8 @@ schedule_in:
                 DECODE_LITERAL(live, pc)
                 uint32_t flags_value;
                 DECODE_LITERAL(flags_value, pc)
-                DEST_REGISTER(dreg);
-                DECODE_DEST_REGISTER(dreg, pc);
+                GC_SAFE_DEST_REGISTER(dreg);
+                DECODE_DEST_REGISTER_GC_SAFE(dreg, pc);
 
                 VERIFY_IS_INTEGER(size, "bs_init_bits", 0);
                 avm_int_t size_val = term_to_int(size);
@@ -3817,7 +3824,7 @@ schedule_in:
                     RAISE_ERROR(UNSUPPORTED_ATOM);
                 }
 
-                TRACE("bs_init_bits/6, fail=%i size=" AVM_INT_FMT " words=%u live=%u dreg=%c%i\n", fail, size_val, (unsigned) words, (unsigned) live, T_DEST_REG(dreg));
+                TRACE("bs_init_bits/6, fail=%i size=" AVM_INT_FMT " words=%u live=%u dreg=%c%i\n", fail, size_val, (unsigned) words, (unsigned) live, T_DEST_REG_GC_SAFE(dreg));
 
                 // A non-byte-aligned total size yields a bitstring
                 size_t bs_total_bits = (size_t) size_val;
@@ -3842,7 +3849,7 @@ schedule_in:
                 if (bs_trailing_bits != 0) {
                     t = term_alloc_sub_binary_bits(t, 0, bs_total_bits / 8, (uint8_t) bs_trailing_bits, &ctx->heap);
                 }
-                WRITE_REGISTER(dreg, t);
+                WRITE_REGISTER_GC_SAFE(dreg, t);
                 break;
             }
 
@@ -3862,8 +3869,8 @@ schedule_in:
                 term flags;
                 UNUSED(flags);
                 DECODE_COMPACT_TERM(flags, pc)
-                DEST_REGISTER(dreg);
-                DECODE_DEST_REGISTER(dreg, pc);
+                GC_SAFE_DEST_REGISTER(dreg);
+                DECODE_DEST_REGISTER_GC_SAFE(dreg, pc);
 
                 VERIFY_IS_BITSTRING(src, "bs_append", 0);
                 VERIFY_IS_INTEGER(size, "bs_append", 0);
@@ -3903,7 +3910,7 @@ schedule_in:
                     RAISE_ERROR(OUT_OF_MEMORY_ATOM);
                 }
 
-                TRACE("bs_append/8, fail=%u size=" AVM_INT_FMT " unit=%u src=0x%" TERM_X_FMT " dreg=%c%i\n", (unsigned) fail, size_val, (unsigned) unit, src, T_DEST_REG(dreg));
+                TRACE("bs_append/8, fail=%u size=" AVM_INT_FMT " unit=%u src=0x%" TERM_X_FMT " dreg=%c%i\n", (unsigned) fail, size_val, (unsigned) unit, src, T_DEST_REG_GC_SAFE(dreg));
                 src = x_regs[live];
                 term t = term_create_empty_binary(bs_total_bytes, &ctx->heap, ctx->global);
                 if (UNLIKELY(term_is_invalid_term(t))) {
@@ -3917,7 +3924,7 @@ schedule_in:
                 if (bs_trailing_bits != 0) {
                     t = term_alloc_sub_binary_bits(t, 0, bs_total_bits / 8, (uint8_t) bs_trailing_bits, &ctx->heap);
                 }
-                WRITE_REGISTER(dreg, t);
+                WRITE_REGISTER_GC_SAFE(dreg, t);
                 break;
             }
 

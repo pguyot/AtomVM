@@ -1906,7 +1906,7 @@ emit_pass(<<?OP_BS_GET_FLOAT2, Rest0/binary>>, MMod, MSt0, State0) ->
         Fail, Src, Live, Size, Unit, FlagsValue, Dest
     ]),
     MSt11 = MMod:move_to_vm_register(MSt10, Result, Dest),
-    MSt12 = MMod:free_native_registers(MSt11, [Result]),
+    MSt12 = MMod:free_native_registers(MSt11, [Result, Dest]),
     ?ASSERT_ALL_NATIVE_FREE(MSt12),
     emit_pass(Rest7, MMod, MSt12, State0);
 % 119
@@ -2054,12 +2054,13 @@ emit_pass(
     {Live, Rest2} = decode_literal(Rest1),
     {Bif, Rest3} = decode_literal(Rest2),
     {MSt1, Arg, Rest4} = decode_typed_compact_term(Rest3, MMod, MSt0, State0),
-    {MSt2, Dest, Rest5} = decode_dest(Rest4, MMod, MSt1),
+    {MSt2, Dest, Rest5} = decode_gc_bif_dest(Rest4, MMod, MSt1),
     {BifModule, BifFunName, 1} = ImportResolver(Bif),
     ?TRACE("OP_GC_BIF1 ~p, ~p, ~p, ~p, ~p\n", [FailLabel, Live, Bif, Arg, Dest]),
     MSt3 = op_gc_bif1(MMod, MSt2, FailLabel, Live, Bif, BifModule, BifFunName, Arg, Dest),
-    ?ASSERT_ALL_NATIVE_FREE(MSt3),
-    emit_pass(Rest5, MMod, MSt3, State0);
+    MSt4 = store_gc_bif_result(Dest, Rest4, MMod, MSt3),
+    ?ASSERT_ALL_NATIVE_FREE(MSt4),
+    emit_pass(Rest5, MMod, MSt4, State0);
 % 125
 emit_pass(
     <<?OP_GC_BIF2, Rest0/binary>>, MMod, MSt0, #state{import_resolver = ImportResolver} = State0
@@ -2070,12 +2071,13 @@ emit_pass(
     {Bif, Rest3} = decode_literal(Rest2),
     {MSt1, Arg1, Rest4} = decode_typed_compact_term(Rest3, MMod, MSt0, State0),
     {MSt2, Arg2, Rest5} = decode_typed_compact_term(Rest4, MMod, MSt1, State0),
-    {MSt3, Dest, Rest6} = decode_dest(Rest5, MMod, MSt2),
+    {MSt3, Dest, Rest6} = decode_gc_bif_dest(Rest5, MMod, MSt2),
     {BifModule, BifFunName, 2} = ImportResolver(Bif),
     ?TRACE("OP_GC_BIF2 ~p, ~p, ~p, ~p, ~p, ~p\n", [FailLabel, Live, Bif, Arg1, Arg2, Dest]),
     MSt4 = op_gc_bif2(MMod, MSt3, FailLabel, Live, Bif, BifModule, BifFunName, Arg1, Arg2, Dest),
-    ?ASSERT_ALL_NATIVE_FREE(MSt4),
-    emit_pass(Rest6, MMod, MSt4, State0);
+    MSt5 = store_gc_bif_result(Dest, Rest5, MMod, MSt4),
+    ?ASSERT_ALL_NATIVE_FREE(MSt5),
+    emit_pass(Rest6, MMod, MSt5, State0);
 % 129
 emit_pass(<<?OP_IS_BITSTR, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
@@ -2627,8 +2629,7 @@ emit_pass(<<?OP_PUT_MAP_ASSOC, Rest0/binary>>, MMod, MSt0, State0) ->
             % makes room and updates.
             put_map_assoc_one(Src, Rest2, Live, Rest5, MMod, MSt1, State0);
         _ ->
-            {MSt2, Dest, _} = decode_dest(Rest2, MMod, MSt1),
-            {MSt3, NewEntriesReg} = MMod:move_to_native_register(MSt2, 0),
+            {MSt3, NewEntriesReg} = MMod:move_to_native_register(MSt1, 0),
             % First iteration to compute size
             NumElements = ListSize div 2,
             {MSt4, _Rest6a} = lists:foldl(
@@ -2691,10 +2692,9 @@ emit_pass(<<?OP_PUT_MAP_ASSOC, Rest0/binary>>, MMod, MSt0, State0) ->
             {MSt14, FreeReg} = MMod:call_primitive(MSt13, ?PRIM_FREE, [{free, KVReg}]),
             MSt15 = MMod:free_native_registers(MSt14, [FreeReg]),
             MSt16 = handle_error_if({PutMapAssocReg, '==', 0}, MMod, MSt15),
-            MSt17 = MMod:move_to_vm_register(MSt16, PutMapAssocReg, Dest),
-            MSt18 = MMod:free_native_registers(MSt17, [PutMapAssocReg, Dest]),
-            ?ASSERT_ALL_NATIVE_FREE(MSt18),
-            emit_pass(Rest6, MMod, MSt18, State0)
+            {MSt17, _} = store_result(PutMapAssocReg, Rest2, MMod, MSt16),
+            ?ASSERT_ALL_NATIVE_FREE(MSt17),
+            emit_pass(Rest6, MMod, MSt17, State0)
     end;
 % 155
 emit_pass(<<?OP_PUT_MAP_EXACT, Rest0/binary>>, MMod, MSt0, State0) ->
@@ -2712,7 +2712,6 @@ emit_pass(<<?OP_PUT_MAP_EXACT, Rest0/binary>>, MMod, MSt0, State0) ->
         _ ->
             % Make sure every key from list is in src
             NumElements = ListSize div 2,
-            {MSt2, Dest, _} = decode_dest(Rest2, MMod, MSt1),
             {MSt3, Rest6} = lists:foldl(
                 fun(_Index, {ASt0, ARest0}) ->
                     {ASt1, Key, ARest1} = decode_compact_term(ARest0, MMod, ASt0, State0),
@@ -2736,7 +2735,7 @@ emit_pass(<<?OP_PUT_MAP_EXACT, Rest0/binary>>, MMod, MSt0, State0) ->
                     ),
                     {ASt4, ARest2}
                 end,
-                {MSt2, Rest5},
+                {MSt1, Rest5},
                 lists:seq(1, NumElements)
             ),
             % Every key is present, so an exact update is an assoc with zero new
@@ -2773,10 +2772,9 @@ emit_pass(<<?OP_PUT_MAP_EXACT, Rest0/binary>>, MMod, MSt0, State0) ->
             {MSt12, FreeReg} = MMod:call_primitive(MSt11, ?PRIM_FREE, [{free, KVReg}]),
             MSt13 = MMod:free_native_registers(MSt12, [FreeReg]),
             MSt14 = handle_error_if({PutMapAssocReg, '==', 0}, MMod, MSt13),
-            MSt15 = MMod:move_to_vm_register(MSt14, PutMapAssocReg, Dest),
-            MSt16 = MMod:free_native_registers(MSt15, [PutMapAssocReg, Dest]),
-            ?ASSERT_ALL_NATIVE_FREE(MSt16),
-            emit_pass(Rest6, MMod, MSt16, State0)
+            {MSt15, _} = store_result(PutMapAssocReg, Rest2, MMod, MSt14),
+            ?ASSERT_ALL_NATIVE_FREE(MSt15),
+            emit_pass(Rest6, MMod, MSt15, State0)
     end;
 % 156
 emit_pass(<<?OP_IS_MAP, Rest0/binary>>, MMod, MSt0, State0) ->
@@ -3020,13 +3018,11 @@ emit_pass(<<?OP_BS_START_MATCH3, Rest0/binary>>, MMod, MSt0, State0) ->
     {Fail, Rest1} = decode_label(Rest0),
     {MSt1, Src, Rest2} = decode_compact_term(Rest1, MMod, MSt0, State0),
     {Live, Rest3} = decode_literal(Rest2),
-    {MSt2, Dest, Rest4} = decode_dest(Rest3, MMod, MSt1),
-    ?TRACE("OP_BS_START_MATCH3 ~p, ~p, ~p, ~p\n", [Fail, Src, Live, Dest]),
-    MSt3 = verify_is_binary_or_match_state(Fail, Src, MMod, MSt2),
-    MSt4 = term_alloc_bin_match_state(Live, Src, Dest, MMod, MSt3),
-    MSt5 = MMod:free_native_registers(MSt4, [Dest]),
-    ?ASSERT_ALL_NATIVE_FREE(MSt5),
-    emit_pass(Rest4, MMod, MSt5, State0);
+    ?TRACE("OP_BS_START_MATCH3 ~p, ~p, ~p\n", [Fail, Src, Live]),
+    MSt2 = verify_is_binary_or_match_state(Fail, Src, MMod, MSt1),
+    MSt3 = term_alloc_bin_match_state(Live, Src, Rest3, MMod, MSt2),
+    ?ASSERT_ALL_NATIVE_FREE(MSt3),
+    emit_pass(skip_dest(Rest3), MMod, MSt3, State0);
 % 167
 emit_pass(<<?OP_BS_GET_POSITION, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
@@ -3071,21 +3067,19 @@ emit_pass(<<?OP_BS_START_MATCH4, Rest0/binary>>, MMod, MSt0, State0) ->
     {Fail, Rest1} = decode_atom_or_label(Rest0, State0),
     {Live, Rest2} = decode_literal(Rest1),
     {MSt1, Src, Rest3} = decode_compact_term(Rest2, MMod, MSt0, State0),
-    {MSt2, Dest, Rest4} = decode_dest(Rest3, MMod, MSt1),
-    ?TRACE("OP_BS_START_MATCH4 ~p, ~p, ~p, ~p\n", [Fail, Live, Src, Dest]),
-    MSt3 =
+    ?TRACE("OP_BS_START_MATCH4 ~p, ~p, ~p\n", [Fail, Live, Src]),
+    MSt2 =
         if
             is_integer(Fail) ->
-                verify_is_binary_or_match_state(Fail, Src, MMod, MSt2);
+                verify_is_binary_or_match_state(Fail, Src, MMod, MSt1);
             Fail =:= no_fail ->
-                MSt2;
+                MSt1;
             Fail =:= resume ->
-                MSt2
+                MSt1
         end,
-    MSt4 = term_alloc_bin_match_state(Live, Src, Dest, MMod, MSt3),
-    MSt5 = MMod:free_native_registers(MSt4, [Dest]),
-    ?ASSERT_ALL_NATIVE_FREE(MSt5),
-    emit_pass(Rest4, MMod, MSt5, State0);
+    MSt3 = term_alloc_bin_match_state(Live, Src, Rest3, MMod, MSt2),
+    ?ASSERT_ALL_NATIVE_FREE(MSt3),
+    emit_pass(skip_dest(Rest3), MMod, MSt3, State0);
 % 171
 emit_pass(<<?OP_MAKE_FUN3, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
@@ -3184,8 +3178,7 @@ emit_pass(
     {Alloc, Rest2} = decode_allocator_list(MMod, Rest1),
     {Live, Rest3} = decode_literal(Rest2),
     {_Unit, Rest4} = decode_literal(Rest3),
-    % TODO: add skip_dest and redecode when we need it
-    {MSt1, Dest, Rest5} = decode_dest(Rest4, MMod, MSt0),
+    Rest5 = skip_dest(Rest4),
     ?TRACE("OP_BS_CREATE_BIN ~p, ~p, ~p, ~p, [", [Fail, Alloc, Live, _Unit]),
     {ListLen, Rest6} = decode_extended_list_header(Rest5),
     % Compute binary size and verify types in first iteration
@@ -3217,7 +3210,7 @@ emit_pass(
             AccMSt4 = MMod:free_native_registers(AccMSt3, [Src, Size]),
             {AccRest6, AccMSt4, AccLiteralSize1, AccSizeReg1, AccState1, NewReuseSrc}
         end,
-        {Rest6, MSt1, 0, undefined, State0, false},
+        {Rest6, MSt0, 0, undefined, State0, false},
         lists:seq(1, NBSegments)
     ),
     MaxBinarySize = max_binary_size_in_bytes(MMod),
@@ -3350,10 +3343,9 @@ emit_pass(
                 ])
         end,
     MSt26 = MMod:free_native_registers(MSt25, [FinalOffset]),
-    MSt27 = MMod:move_to_vm_register(MSt26, CreatedBin1, Dest),
-    MSt28 = MMod:free_native_registers(MSt27, [CreatedBin1, Dest]),
-    ?ASSERT_ALL_NATIVE_FREE(MSt28),
-    emit_pass(Rest7, MMod, MSt28, State1);
+    {MSt27, _} = store_result(CreatedBin1, Rest4, MMod, MSt26),
+    ?ASSERT_ALL_NATIVE_FREE(MSt27),
+    emit_pass(Rest7, MMod, MSt27, State1);
 % 178
 emit_pass(<<?OP_CALL_FUN2, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
@@ -4627,7 +4619,7 @@ emit_pass_bs_match_binary(
     {MSt13, Dest, Rest5} = decode_dest(Rest4, MMod, MSt12),
     ?TRACE("~p},", [Dest]),
     MSt14 = MMod:move_to_vm_register(MSt13, ResultTerm, Dest),
-    MSt15 = MMod:free_native_registers(MSt14, [ResultTerm]),
+    MSt15 = MMod:free_native_registers(MSt14, [ResultTerm, Dest]),
     MSt16 = MMod:add(MSt15, BSOffsetReg, MatchedBits),
     {J0 - 5, Rest5, NewMatchState, BSOffsetReg, MSt16}.
 
@@ -8111,7 +8103,10 @@ op_bs_get_integer2_inline_extract(
 %% Match contexts are used linearly (beam_ssa_bsm), so an existing match state
 %% is reused in place like BEAM does instead of allocating a copy: per-byte
 %% matching loops would otherwise allocate (and GC) a match state per byte.
-term_alloc_bin_match_state(Live, Src, Dest, MMod, MSt0) ->
+%%
+%% DestRest is the instruction from its destination operand on, see
+%% store_result/4.
+term_alloc_bin_match_state(Live, Src, DestRest, MMod, MSt0) ->
     {MSt1, TagReg} = MMod:copy_to_native_register(MSt0, Src),
     {MSt2, TagReg} = MMod:and_(MSt1, {free, TagReg}, ?TERM_PRIMARY_CLEAR_MASK),
     MSt3 = MMod:move_array_element(MSt2, TagReg, 0, TagReg),
@@ -8120,8 +8115,8 @@ term_alloc_bin_match_state(Live, Src, Dest, MMod, MSt0) ->
         MSt4,
         {'(int)', {free, TagReg}, '==', ?TERM_BOXED_BIN_MATCH_STATE},
         fun(BSt0) ->
-            BSt1 = MMod:move_to_vm_register(BSt0, Src, Dest),
-            MMod:free_native_registers(BSt1, [Src])
+            {BSt1, _} = store_result(Src, DestRest, MMod, BSt0),
+            BSt1
         end,
         fun(BSt0) ->
             % Write Src to x_reg to have it as a gc root
@@ -8131,8 +8126,8 @@ term_alloc_bin_match_state(Live, Src, Dest, MMod, MSt0) ->
             {BSt4, AllocMatchStateReg} = MMod:call_primitive(
                 BSt3, ?PRIM_TERM_ALLOC_BIN_MATCH_STATE, [ctx, NewSrc, 0]
             ),
-            BSt5 = MMod:move_to_vm_register(BSt4, AllocMatchStateReg, Dest),
-            MMod:free_native_registers(BSt5, [AllocMatchStateReg, NewSrc])
+            {BSt5, _} = store_result(AllocMatchStateReg, DestRest, MMod, BSt4),
+            MMod:free_native_registers(BSt5, [NewSrc])
         end
     ).
 
@@ -9118,8 +9113,7 @@ handle_error_or_jump_if(Cond, Fail, MMod, MSt) ->
 %%
 %% The primitive may collect, so it takes the key and the value as roots along
 %% with the source and the live registers, and they are decoded before the call.
-%% The destination is decoded after it: an extended register is a pointer to a
-%% block that the trim frees if the register is not live yet.
+%% The destination is decoded after it, see store_result/4.
 put_map_assoc_one(Src, DestRest, Live, KVRest, MMod, MSt0, State0) ->
     {MSt1, Key, Rest1} = decode_compact_term(KVRest, MMod, MSt0, State0),
     {MSt2, Value, Rest2} = decode_compact_term(Rest1, MMod, MSt1, State0),
@@ -9152,11 +9146,9 @@ put_map_exact_one(Label, Src, DestRest, Live, KVRest, MMod, MSt0, State0) ->
     put_map_one_store_result(ResultReg, DestRest, Rest2, MMod, MSt4, State0).
 
 put_map_one_store_result(ResultReg, DestRest, Rest, MMod, MSt0, State0) ->
-    {MSt1, Dest, _} = decode_dest(DestRest, MMod, MSt0),
-    MSt2 = MMod:move_to_vm_register(MSt1, ResultReg, Dest),
-    MSt3 = MMod:free_native_registers(MSt2, [ResultReg, Dest]),
-    ?ASSERT_ALL_NATIVE_FREE(MSt3),
-    emit_pass(Rest, MMod, MSt3, State0).
+    {MSt1, _} = store_result(ResultReg, DestRest, MMod, MSt0),
+    ?ASSERT_ALL_NATIVE_FREE(MSt1),
+    emit_pass(Rest, MMod, MSt1, State0).
 
 %% @doc Specialized OP_PUT_RECORD path for records defined in the current
 %% module. The record-def lookup and per-field name-scan are resolved at JIT
@@ -9168,13 +9160,12 @@ put_record_resolved(Fail, Rest2, #{index := RecIdx, fields := FieldAtoms}, MMod,
     FieldPos = field_position_map(FieldAtoms),
 
     {MSt1, Src, Rest3} = decode_compact_term(Rest2, MMod, MSt0, State0),
-    {MSt2, Dest, Rest4} = decode_dest(Rest3, MMod, MSt1),
-    {Live, Rest5} = decode_literal(Rest4),
+    {Live, Rest5} = decode_literal(skip_dest(Rest3)),
     {ListLen, Rest6} = decode_extended_list_header(Rest5),
-    ?TRACE("OP_PUT_RECORD (resolved idx=~p) Src=~p Dest=~p Live=~p\n", [RecIdx, Src, Dest, Live]),
+    ?TRACE("OP_PUT_RECORD (resolved idx=~p) Src=~p Live=~p\n", [RecIdx, Src, Live]),
     NumPairs = ListLen div 2,
 
-    {MSt5, NewSrc} = trim_and_ensure_free_with_extra_root(Src, Live, HeapNeed, MMod, MSt2),
+    {MSt5, NewSrc} = trim_and_ensure_free_with_extra_root(Src, Live, HeapNeed, MMod, MSt1),
     {MSt6, KVReg} =
         if
             NumPairs > 0 ->
@@ -9220,10 +9211,9 @@ put_record_resolved(Fail, Rest2, #{index := RecIdx, fields := FieldAtoms}, MMod,
                 MMod:free_native_registers(MSt9, [KVReg])
         end,
     MSt11 = handle_error_or_jump_if({ResultReg, '==', 0}, Fail, MMod, MSt10),
-    MSt12 = MMod:move_to_vm_register(MSt11, ResultReg, Dest),
-    MSt13 = MMod:free_native_registers(MSt12, [ResultReg, Dest]),
-    ?ASSERT_ALL_NATIVE_FREE(MSt13),
-    emit_pass(Rest7, MMod, MSt13, State0).
+    {MSt12, _} = store_result(ResultReg, Rest3, MMod, MSt11),
+    ?ASSERT_ALL_NATIVE_FREE(MSt12),
+    emit_pass(Rest7, MMod, MSt12, State0).
 
 %% @doc Specialized OP_GET_RECORD_ELEMENTS — src is known to be a record of a
 %% module-local type, so every field name resolves to a JIT-time-known boxed
@@ -9616,12 +9606,11 @@ fail_flag(_) -> 1.
 put_record_generic(Fail, Rest1, MMod, MSt0, State0) ->
     {MSt1, Id, Rest2} = decode_compact_term(Rest1, MMod, MSt0, State0),
     {MSt2, Src, Rest3} = decode_compact_term(Rest2, MMod, MSt1, State0),
-    {MSt3, Dest, Rest4} = decode_dest(Rest3, MMod, MSt2),
-    {Live, Rest5} = decode_literal(Rest4),
+    {Live, Rest5} = decode_literal(skip_dest(Rest3)),
     {ListLen, Rest6} = decode_extended_list_header(Rest5),
-    ?TRACE("OP_PUT_RECORD ~p, ~p, ~p, ~p\n", [Id, Src, Dest, Live]),
+    ?TRACE("OP_PUT_RECORD ~p, ~p, ~p\n", [Id, Src, Live]),
     NumPairs = ListLen div 2,
-    {MSt4, ArityReg} = MMod:call_primitive(MSt3, ?PRIM_RECORD_DEF_ARITY, [
+    {MSt4, ArityReg} = MMod:call_primitive(MSt2, ?PRIM_RECORD_DEF_ARITY, [
         ctx, jit_state, {free, Id}, Src
     ]),
     MSt6 = MMod:add(MSt4, ArityReg, 2),
@@ -9667,10 +9656,9 @@ put_record_generic(Fail, Rest1, MMod, MSt0, State0) ->
                 MMod:free_native_registers(MSt13, [KVReg])
         end,
     MSt15 = handle_error_or_jump_if({ResultReg, '==', 0}, Fail, MMod, MSt14),
-    MSt16 = MMod:move_to_vm_register(MSt15, ResultReg, Dest),
-    MSt17 = MMod:free_native_registers(MSt16, [ResultReg, Dest]),
-    ?ASSERT_ALL_NATIVE_FREE(MSt17),
-    emit_pass(Rest7, MMod, MSt17, State0).
+    {MSt16, _} = store_result(ResultReg, Rest3, MMod, MSt15),
+    ?ASSERT_ALL_NATIVE_FREE(MSt16),
+    emit_pass(Rest7, MMod, MSt16, State0).
 
 %% OP_FCONV: convert a term to a double in fr[FPRegIndex], raising badarith if
 %% the term is not a number.
@@ -10286,6 +10274,33 @@ decode_dest(<<RegIndexH:3, 0:1, ?COMPACT_LARGE_XREG:4, RegIndexL, Rest/binary>>,
     end;
 decode_dest(<<RegIndexH:3, 0:1, ?COMPACT_LARGE_YREG:4, RegIndexL, Rest/binary>>, _MMod, MSt) ->
     {MSt, {y_reg, (RegIndexH bsl 8) bor RegIndexL}, Rest}.
+
+%% @doc Store the result of an instruction, DestRest being the instruction from
+%% its destination operand on, and free the register it is in.
+%%
+%% An instruction that trims the extended registers must not decode its
+%% destination before: an extended register is decoded to a pointer to a block,
+%% that the trim frees when the register is not live yet.
+store_result(Result, DestRest, MMod, MSt0) ->
+    {MSt1, Dest, Rest} = decode_dest(DestRest, MMod, MSt0),
+    MSt2 = MMod:move_to_vm_register(MSt1, Result, Dest),
+    {MMod:free_native_registers(MSt2, [Result, Dest]), Rest}.
+
+%% @doc Destination of a gc_bif. It is passed down to where the result is known,
+%% which can be inline or after a trim, on several paths. As it would then be too
+%% early to decode an extended register (see store_result/4), the result goes
+%% through the extra x register and store_gc_bif_result/4 moves it from there.
+decode_gc_bif_dest(<<_:3, 0:1, ?COMPACT_LARGE_XREG:4, _/binary>> = DestRest, _MMod, MSt) ->
+    {MSt, {x_reg, extra}, skip_dest(DestRest)};
+decode_gc_bif_dest(DestRest, MMod, MSt) ->
+    decode_dest(DestRest, MMod, MSt).
+
+store_gc_bif_result({x_reg, extra} = Dest, DestRest, MMod, MSt0) ->
+    {MSt1, ResultReg} = MMod:move_to_native_register(MSt0, Dest),
+    {MSt2, _} = store_result(ResultReg, DestRest, MMod, MSt1),
+    MSt2;
+store_gc_bif_result(_Dest, _DestRest, _MMod, MSt) ->
+    MSt.
 
 decode_fp_register(<<?COMPACT_EXTENDED_FP_REGISTER, Rest0/binary>>) ->
     {FPRegIndex, Rest1} = decode_literal(Rest0),

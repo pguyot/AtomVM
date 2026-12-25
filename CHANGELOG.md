@@ -491,6 +491,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed emulated code of a VM that also runs precompiled native code: a function that ends with a call
   to a function of a native module aborted the VM, and so did one that ends with a call to a native
   function that waits for a signal when its caller is native
+- Fixed the result of map updates, binary matching and construction, arithmetic and other operations
+  that can collect garbage being lost, or written to freed memory, when it goes to an x register
+  from x16 on that was not in use, as can happen in functions with 16 or more variables
 
 ## [0.7.0-beta.0] - 2026-09-28
 
