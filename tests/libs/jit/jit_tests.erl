@@ -2181,3 +2181,33 @@ bs_put_binary_test_() ->
             jit_xtensa
         ]
     ].
+
+%% Where the address to return to is depends on whether the function has a
+%% stack frame. Synthetic chunk of a function of arity 0, with two labels;
+%% call 0 {f,2} needs a frame, and return needs no frame.
+-define(CODE_FUNCTION(Body),
+    <<0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 180, 0, 0, 0, 3, 0, 0, 0, 1, 1, 16, 2, 18, 34, 0, 1, 32,
+        Body/binary, 3>>
+).
+
+compile_function(Body) ->
+    compile_stream_for_backend(jit_x86_64, ?CODE_FUNCTION(Body), <<0, 0, 0, 0>>, <<>>).
+
+stack_frame_state_test() ->
+    Allocate = <<12, 0, 0>>,
+    Call = <<4, 0, 37>>,
+    Deallocate = <<18, 0>>,
+    Return = <<19>>,
+    ?assert(
+        is_binary(
+            compile_function(<<Allocate/binary, Call/binary, Deallocate/binary, Return/binary>>)
+        )
+    ),
+    ?assertError(
+        {unexpected_stack_frame_state, frameless, framed},
+        compile_function(<<Call/binary, Return/binary>>)
+    ),
+    ?assertError(
+        {unexpected_stack_frame_state, framed, frameless},
+        compile_function(<<Allocate/binary, Call/binary, Return/binary>>)
+    ).

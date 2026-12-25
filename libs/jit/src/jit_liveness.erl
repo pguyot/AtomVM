@@ -43,15 +43,28 @@
 %%   - conservatism: any opcode this scanner does not understand poisons
 %%     the analysis to all-registers-live. Coverage can grow opcode by
 %%     opcode without ever being wrong.
+%%
+%% The same walk also computes, for every label, whether the function has a
+%% stack frame there (see frame_states/1).
 -module(jit_liveness).
 
--export([label_read_masks/1, label_analysis/1, analysis/1, first_unknown/1]).
+-export([label_read_masks/1, label_analysis/1, analysis/1, frame_state/2, first_unknown/1]).
+
+-export_type([frame_state/0, frame_states/0]).
 
 -include("opcodes.hrl").
 -include("compact_term.hrl").
 
 -define(ALL_X, 16#FFFFFFFF).
 -define(X_BIT(N), (1 bsl (N))).
+
+-type frame_state() :: framed | frameless | unknown.
+%% One byte per label, from label 0.
+-opaque frame_states() :: binary().
+
+-define(FRAME_UNKNOWN, 0).
+-define(FRAMED, 1).
+-define(FRAMELESS, 2).
 
 %%-----------------------------------------------------------------------------
 %% @doc Compute the per-label live-in x-register masks for a code chunk.
@@ -70,7 +83,7 @@ label_read_masks(Code) ->
 -spec label_analysis(binary()) ->
     {#{non_neg_integer() => non_neg_integer()}, #{non_neg_integer() => true}}.
 label_analysis(Code) ->
-    {Blocks, CallTargets} = collect_blocks(Code, none, 0, 0, [], {#{}, #{}}),
+    {Blocks, CallTargets} = collect_blocks(Code, none, label, 0, 0, [], {#{}, #{}}),
     {fixpoint(Blocks, maps:map(fun(_L, {Gen, _Succs}) -> Gen end, Blocks)), CallTargets}.
 
 %% @doc Full analysis: label masks and call targets as label_analysis/1,
@@ -79,17 +92,35 @@ label_analysis(Code) ->
 %% that is provably never observed (no dataflow read, no GC root walk, on
 %% any path) before being overwritten. The emitter can skip these entirely,
 %% on any backend: nothing can tell the store never happened.
+%% The last element has the frame state of every label, for frame_state/2.
 -spec analysis(binary()) ->
     {
         #{non_neg_integer() => non_neg_integer()},
         #{non_neg_integer() => true},
-        #{non_neg_integer() => true}
+        #{non_neg_integer() => true},
+        frame_states()
     }.
 analysis(Code) ->
-    {Blocks, CallTargets} = collect_blocks(Code, none, 0, 0, [], {#{}, #{}}),
+    {Blocks, CallTargets} = collect_blocks(Code, none, label, 0, 0, [], {#{}, #{}}),
     Masks = fixpoint(Blocks, maps:map(fun(_L, {Gen, _Succs}) -> Gen end, Blocks)),
+    %% The blocks are garbage after this.
+    FrameStates = frame_states(Blocks),
     DeadMoves = scan2(Code, byte_size(Code), Masks, [], #{}),
-    {Masks, CallTargets, DeadMoves}.
+    {Masks, CallTargets, DeadMoves, FrameStates}.
+
+%% @doc Whether the function has a stack frame at Label: the cp to return to
+%% is in the frame when it does. This is unknown for a label that no code
+%% goes to, and for all labels when the scanner does not understand an
+%% opcode of the chunk.
+-spec frame_state(non_neg_integer(), frame_states()) -> frame_state().
+frame_state(Label, FrameStates) when Label < byte_size(FrameStates) ->
+    case binary:at(FrameStates, Label) of
+        ?FRAMED -> framed;
+        ?FRAMELESS -> frameless;
+        ?FRAME_UNKNOWN -> unknown
+    end;
+frame_state(_Label, _FrameStates) ->
+    unknown.
 
 %% @doc Debug helper: returns {UnknownOpcodeByte, BytesRemaining} for the
 %% first opcode the scanner cannot skip, or 'complete'. Drives coverage.
@@ -106,29 +137,41 @@ first_unknown(<<Op, _/binary>> = Bin) ->
     end.
 
 %% Per-block state while scanning: Gen (read-before-written mask), Kill
-%% (written mask), Succs ([{label, L, KillSnapshot} | exit]).
-collect_blocks(<<>>, CurLabel, Gen, _Kill, Succs, Acc) ->
+%% (written mask), Succs ([{Frame, L, KillSnapshot} | entry | exit]).
+%%
+%% Frame is the effect of the block on the stack frame up to the branch:
+%% framed when it allocated one, frameless when it deallocated it, and label
+%% when it did neither, so that L is entered with the frame state of the block.
+%% The entry item is for blocks that are entered without a frame whatever goes
+%% to them: function entries, and func_info.
+collect_blocks(<<>>, CurLabel, _Frame, Gen, _Kill, Succs, Acc) ->
     close_block(CurLabel, Gen, Succs, Acc);
-collect_blocks(Bin, CurLabel, Gen, Kill, Succs, Acc) ->
+collect_blocks(Bin, CurLabel, Frame, Gen, Kill, Succs, Acc) ->
     case op_scan(Bin) of
         {label, N, Rest} ->
             %% Current block falls through into label N.
-            Acc1 = close_block(CurLabel, Gen, [{label, N, Kill} | Succs], Acc),
-            collect_blocks(Rest, N, 0, 0, [], Acc1);
+            Acc1 = close_block(CurLabel, Gen, [{Frame, N, Kill} | Succs], Acc),
+            collect_blocks(Rest, N, label, 0, 0, [], Acc1);
         {plain, Reads, Writes, Rest} ->
             {Gen1, Kill1} = account(Reads, Writes, Gen, Kill),
-            collect_blocks(Rest, CurLabel, Gen1, Kill1, Succs, Acc);
+            collect_blocks(Rest, CurLabel, frame_after(Bin, Frame), Gen1, Kill1, Succs, Acc);
         {branch, Reads, Writes, Labels, Rest} ->
             Gen1 = Gen bor (mask_of(Reads) band bnot Kill),
             %% Taken paths see kills up to (but not beyond) this op.
-            Succs1 = [{label, L, Kill} || L <- Labels] ++ Succs,
+            Succs1 = [{Frame, L, Kill} || L <- Labels] ++ Succs,
             Kill1 = Kill bor mask_of(Writes),
-            collect_blocks(Rest, CurLabel, Gen1, Kill1, Succs1, Acc);
+            collect_blocks(Rest, CurLabel, Frame, Gen1, Kill1, Succs1, Acc);
         {terminator, Reads, Labels, Rest} ->
             Gen1 = Gen bor (mask_of(Reads) band bnot Kill),
-            Ends = [{label, L, Kill} || L <- Labels] ++ [exit || Labels =:= []],
+            %% The label that follows func_info is the entry of the function.
+            {End, NextSuccs} =
+                case Bin of
+                    <<?OP_FUNC_INFO, _/binary>> -> {entry, [entry]};
+                    _ -> {exit, []}
+                end,
+            Ends = [{Frame, L, Kill} || L <- Labels] ++ [End || Labels =:= []],
             Acc1 = close_block(CurLabel, Gen1, Ends ++ Succs, Acc),
-            skip_to_label(Rest, Acc1);
+            skip_to_label(Rest, NextSuccs, Acc1);
         {call, Reads, Writes, Target, Tail, Rest} ->
             {BAcc, CT} = Acc,
             Acc1 = {BAcc, CT#{Target => true}},
@@ -137,11 +180,11 @@ collect_blocks(Bin, CurLabel, Gen, Kill, Succs, Acc) ->
             case Tail of
                 false ->
                     {Gen1, Kill1} = account(Reads, Writes, Gen, Kill),
-                    collect_blocks(Rest, CurLabel, Gen1, Kill1, Succs, Acc1);
+                    collect_blocks(Rest, CurLabel, Frame, Gen1, Kill1, Succs, Acc1);
                 true ->
                     Gen1 = Gen bor (mask_of(Reads) band bnot Kill),
-                    Acc2 = close_block(CurLabel, Gen1, [{label, Target, Kill} | Succs], Acc1),
-                    skip_to_label(Rest, Acc2)
+                    Acc2 = close_block(CurLabel, Gen1, [{frameless, Target, Kill} | Succs], Acc1),
+                    skip_to_label(Rest, [], Acc2)
             end;
         unknown ->
             Acc1 = close_block(CurLabel, Gen bor ?ALL_X, [exit | Succs], Acc),
@@ -149,18 +192,25 @@ collect_blocks(Bin, CurLabel, Gen, Kill, Succs, Acc) ->
     end.
 
 %% After a terminator only a label starts live code again; opcodes in
-%% between are unreachable but must still be skipped correctly.
-skip_to_label(<<>>, Acc) ->
+%% between are unreachable but must still be skipped correctly. Succs has the
+%% first items of the successors of the block of that label.
+skip_to_label(<<>>, _Succs, Acc) ->
     Acc;
-skip_to_label(Bin, Acc) ->
+skip_to_label(Bin, Succs, Acc) ->
     case op_scan(Bin) of
-        {label, N, Rest} -> collect_blocks(Rest, N, 0, 0, [], Acc);
-        {plain, _, _, Rest} -> skip_to_label(Rest, Acc);
-        {branch, _, _, _, Rest} -> skip_to_label(Rest, Acc);
-        {terminator, _, _, Rest} -> skip_to_label(Rest, Acc);
-        {call, _, _, _, _, Rest} -> skip_to_label(Rest, Acc);
+        {label, N, Rest} -> collect_blocks(Rest, N, label, 0, 0, Succs, Acc);
+        {plain, _, _, Rest} -> skip_to_label(Rest, Succs, Acc);
+        {branch, _, _, _, Rest} -> skip_to_label(Rest, Succs, Acc);
+        {terminator, _, _, Rest} -> skip_to_label(Rest, Succs, Acc);
+        {call, _, _, _, _, Rest} -> skip_to_label(Rest, Succs, Acc);
         unknown -> poison(Acc)
     end.
+
+%% Effect of a plain opcode on the stack frame, added to the one of the block.
+frame_after(<<?OP_ALLOCATE, _/binary>>, _Frame) -> framed;
+frame_after(<<?OP_ALLOCATE_HEAP, _/binary>>, _Frame) -> framed;
+frame_after(<<?OP_DEALLOCATE, _/binary>>, _Frame) -> frameless;
+frame_after(_Bin, Frame) -> Frame.
 
 account(Reads, Writes, Gen, Kill) ->
     {Gen bor (mask_of(Reads) band bnot Kill), Kill bor mask_of(Writes)}.
@@ -300,10 +350,10 @@ fixpoint(Blocks, Masks0) ->
         fun(L, {Gen, Succs}, {MAcc, Ch}) ->
             NewMask = lists:foldl(
                 fun
-                    (exit, M) ->
-                        M;
-                    ({label, S, KillSnap}, M) ->
-                        M bor (maps:get(S, MAcc, ?ALL_X) band bnot KillSnap)
+                    ({_Frame, S, KillSnap}, M) ->
+                        M bor (maps:get(S, MAcc, ?ALL_X) band bnot KillSnap);
+                    (_EntryOrExit, M) ->
+                        M
                 end,
                 Gen,
                 Succs
@@ -319,6 +369,60 @@ fixpoint(Blocks, Masks0) ->
     case Changed of
         true -> fixpoint(Blocks, Masks1);
         false -> Masks1
+    end.
+
+%% Frame state of every label, propagated from the function entries.
+%%
+%% beam_validator guarantees that all paths to a label agree on it. The blocks
+%% have paths that do not exist, though: a call to a function that never
+%% returns, such as erlang:error/1, is not a terminator here. As such a call
+%% needs a frame, these paths can only have a frame where there is none, and
+%% frameless wins.
+frame_states(Blocks) ->
+    Entries = maps:fold(
+        fun(Label, {_Gen, Succs}, Acc) ->
+            case lists:member(entry, Succs) of
+                true -> [{Label, frameless} | Acc];
+                false -> Acc
+            end
+        end,
+        [],
+        Blocks
+    ),
+    States = propagate_frames(Entries, Blocks, #{}),
+    LabelsCount = maps:fold(fun(Label, _State, Max) -> max(Label + 1, Max) end, 0, States),
+    <<<<(encode_frame_state(Label, States))>> || Label <- lists:seq(0, LabelsCount - 1)>>.
+
+%% A label is visited at most twice: framed, then frameless.
+propagate_frames([], _Blocks, States) ->
+    States;
+propagate_frames([{Label, Frame} | Tail], Blocks, States) ->
+    case States of
+        #{Label := Known} when Known =:= Frame orelse Known =:= frameless ->
+            propagate_frames(Tail, Blocks, States);
+        _ ->
+            Work =
+                case Blocks of
+                    #{Label := {_Gen, Succs}} -> frame_succs(Succs, Frame, Tail);
+                    _ -> Tail
+                end,
+            propagate_frames(Work, Blocks, States#{Label => Frame})
+    end.
+
+frame_succs([], _Frame, Work) ->
+    Work;
+frame_succs([{label, Label, _Kill} | Tail], Frame, Work) ->
+    frame_succs(Tail, Frame, [{Label, Frame} | Work]);
+frame_succs([{BlockFrame, Label, _Kill} | Tail], Frame, Work) ->
+    frame_succs(Tail, Frame, [{Label, BlockFrame} | Work]);
+frame_succs([_EntryOrExit | Tail], Frame, Work) ->
+    frame_succs(Tail, Frame, Work).
+
+encode_frame_state(Label, States) ->
+    case States of
+        #{Label := framed} -> ?FRAMED;
+        #{Label := frameless} -> ?FRAMELESS;
+        _ -> ?FRAME_UNKNOWN
     end.
 
 %%-----------------------------------------------------------------------------

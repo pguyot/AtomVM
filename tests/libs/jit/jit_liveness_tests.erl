@@ -35,11 +35,18 @@
 %% Opcodes used below.
 -define(INT_CALL_END, 3).
 -define(LABEL, 1).
+-define(FUNC_INFO, 2).
 -define(CALL, 4).
+-define(CALL_LAST, 5).
+-define(CALL_ONLY, 6).
+-define(CALL_EXT, 7).
+-define(ALLOCATE, 12).
 -define(TEST_HEAP, 16).
+-define(DEALLOCATE, 18).
 -define(RETURN, 19).
 -define(IS_NIL, 52).
 -define(MOVE, 64).
+-define(JUMP, 61).
 -define(BADMATCH, 72).
 -define(BS_TEST_TAIL2, 121).
 -define(BS_SKIP_UTF32, 143).
@@ -396,7 +403,7 @@ get_record_field_test() ->
 
 dead_moves(Chunk) ->
     ?assertEqual(complete, jit_liveness:first_unknown(Chunk)),
-    {_Masks, _CallTargets, DeadMoves} = jit_liveness:analysis(Chunk),
+    {_Masks, _CallTargets, DeadMoves, _FrameStates} = jit_liveness:analysis(Chunk),
     DeadMoves.
 
 dead_move_simple_test() ->
@@ -558,5 +565,138 @@ move_call_clobber_dead_test() ->
 poisoned_chunk_no_dead_moves_test() ->
     %% Unknown opcode: analysis is poisoned, no move may be skipped.
     Chunk = <<?LABEL, ?LIT(1), ?MOVE, ?X(0), ?X(3), 254, ?RETURN, ?INT_CALL_END>>,
-    {_Masks, _CT, Dead} = jit_liveness:analysis(Chunk),
+    {_Masks, _CT, Dead, _FrameStates} = jit_liveness:analysis(Chunk),
     ?assertEqual(#{}, Dead).
+
+%%-----------------------------------------------------------------------------
+%% Frame states (analysis/1 fourth element): whether the function has a stack
+%% frame at every label.
+%%-----------------------------------------------------------------------------
+
+frame_states(Labels, Chunk) ->
+    {_Masks, _CallTargets, _DeadMoves, FrameStates} = jit_liveness:analysis(Chunk),
+    [jit_liveness:frame_state(Label, FrameStates) || Label <- Labels].
+
+%% FuncInfoLabel: func_info; EntryLabel:
+-define(FUNCTION(FuncInfoLabel, EntryLabel),
+    ?LABEL,
+    ?LIT(FuncInfoLabel),
+    ?FUNC_INFO,
+    ?ATOM(1),
+    ?ATOM(2),
+    ?LIT(1),
+    ?LABEL,
+    ?LIT(EntryLabel)
+).
+
+frame_states_allocate_deallocate_test() ->
+    %% The frame is allocated in the middle of the block of label 2, after a
+    %% branch to label 6, and deallocated in the one of label 4.
+    Chunk = <<
+        ?FUNCTION(1, 2),
+        ?IS_NIL,
+        ?LABEL_OP(6),
+        ?X(0),
+        ?ALLOCATE,
+        ?LIT(0),
+        ?LIT(1),
+        ?IS_NIL,
+        ?LABEL_OP(4),
+        ?X(0),
+        ?CALL,
+        ?LIT(1),
+        ?LABEL_OP(2),
+        ?LABEL,
+        ?LIT(3),
+        ?CALL,
+        ?LIT(1),
+        ?LABEL_OP(2),
+        ?LABEL,
+        ?LIT(4),
+        ?DEALLOCATE,
+        ?LIT(0),
+        ?LABEL,
+        ?LIT(5),
+        ?RETURN,
+        ?LABEL,
+        ?LIT(6),
+        ?JUMP,
+        ?LABEL_OP(5),
+        ?INT_CALL_END
+    >>,
+    ?assertEqual(
+        [frameless, frameless, framed, framed, frameless, frameless],
+        frame_states([1, 2, 3, 4, 5, 6], Chunk)
+    ).
+
+frame_states_entries_test() ->
+    %% Functions do not need a call from this module to be entered, and a tail
+    %% call enters one without the frame of the caller.
+    Chunk = <<
+        ?FUNCTION(1, 2),
+        ?ALLOCATE,
+        ?LIT(0),
+        ?LIT(1),
+        ?CALL_LAST,
+        ?LIT(1),
+        ?LABEL_OP(4),
+        ?LIT(0),
+        ?FUNCTION(3, 4),
+        ?CALL_ONLY,
+        ?LIT(1),
+        ?LABEL_OP(4),
+        ?FUNCTION(5, 6),
+        ?RETURN,
+        ?INT_CALL_END
+    >>,
+    ?assertEqual(lists:duplicate(6, frameless), frame_states([1, 2, 3, 4, 5, 6], Chunk)).
+
+frame_states_call_that_never_returns_test() ->
+    %% The code after the call in the block of label 3 is the one of another
+    %% clause, that has no frame. The label is visited with a frame and without.
+    Chunk = fun(First, Second) ->
+        <<
+            ?FUNCTION(1, 2),
+            ?IS_NIL,
+            ?LABEL_OP(First),
+            ?X(0),
+            ?JUMP,
+            ?LABEL_OP(Second),
+            ?LABEL,
+            ?LIT(3),
+            ?ALLOCATE,
+            ?LIT(0),
+            ?LIT(1),
+            ?CALL_EXT,
+            ?LIT(1),
+            ?LIT(0),
+            ?LABEL,
+            ?LIT(4),
+            ?IS_NIL,
+            ?LABEL_OP(5),
+            ?X(0),
+            ?RETURN,
+            ?LABEL,
+            ?LIT(5),
+            ?RETURN,
+            ?INT_CALL_END
+        >>
+    end,
+    Expected = lists:duplicate(5, frameless),
+    ?assertEqual(Expected, frame_states([1, 2, 3, 4, 5], Chunk(3, 4))),
+    ?assertEqual(Expected, frame_states([1, 2, 3, 4, 5], Chunk(4, 3))).
+
+frame_states_unknown_test() ->
+    %% No code goes to label 3, and 9 does not exist.
+    Chunk = <<
+        ?FUNCTION(1, 2),
+        ?RETURN,
+        ?LABEL,
+        ?LIT(3),
+        ?RETURN,
+        ?INT_CALL_END
+    >>,
+    ?assertEqual([frameless, unknown, unknown], frame_states([2, 3, 9], Chunk)),
+    %% Unknown opcode
+    Poisoned = <<?FUNCTION(1, 2), 254, ?RETURN, ?INT_CALL_END>>,
+    ?assertEqual([unknown, unknown, unknown], frame_states([0, 1, 2], Poisoned)).

@@ -149,7 +149,11 @@
     %% consumed (see forward_analysis/2), and whether the OP_SEND now being
     %% emitted is that clause's. Both are set from OP_LOOP_REC.
     forward_remove = none :: none | non_neg_integer(),
-    forwarding = false :: boolean()
+    forwarding = false :: boolean(),
+    %% Whether the function has a stack frame at every label, from
+    %% jit_liveness:analysis/1, and at the current opcode (see assert_frame/2).
+    frame_states :: jit_liveness:frame_states(),
+    frame = unknown :: jit_liveness:frame_state()
 }).
 
 -type tail_cache() :: #{tuple() => non_neg_integer()} | disabled.
@@ -302,11 +306,12 @@ compile0(
     %% set lets emit_pass skip provably-unobservable moves entirely. The
     %% per-label masks additionally feed backends implementing pass B
     %% (deferred store elision, loop-header residency) via set_live_masks/2.
-    {LiveMasks, CallTargets, DeadMoves} = jit_liveness:analysis(Opcodes),
+    {LiveMasks, CallTargets, DeadMoves, FrameStates} = jit_liveness:analysis(Opcodes),
     State0 = #state{
         live_capable = LiveCapable,
         hot_capable = HotCapable,
         dead_moves = DeadMoves,
+        frame_states = FrameStates,
         code_size = byte_size(Opcodes),
         line_offsets = [],
         current_line = undefined,
@@ -528,9 +533,18 @@ emit_finalize_loop(Opcodes, MMod, MSt1, State0, Hints, Attempt, CheckpointOffset
             error({jit_branch_relaxation_did_not_converge, Attempt, map_size(Overflows)})
     end.
 
+%% Whether the function has a stack frame decides where the address to return to
+%% is. beam_validator guarantees what is expected here for the output of the
+%% compiler: a mismatch is a bug of the analysis, and no code is better than
+%% code that returns to the wrong place.
+assert_frame(Expected, #state{frame = Frame}) when Frame =:= Expected; Frame =:= unknown ->
+    ok;
+assert_frame(Expected, #state{frame = Frame}) ->
+    error({unexpected_stack_frame_state, Frame, Expected}).
+
 % 1
 emit_pass(
-    <<?OP_LABEL, Rest0/binary>>, MMod, MSt0, State0
+    <<?OP_LABEL, Rest0/binary>>, MMod, MSt0, #state{frame_states = FrameStates} = State0
 ) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
     {Label, Rest1} = decode_literal(Rest0),
@@ -540,7 +554,8 @@ emit_pass(
     ?ASSERT_ALL_NATIVE_FREE(MSt2),
     %% Record-type tracking lives in the backend's jit_regs state; the
     %% add_label above already cleared it alongside other per-register info.
-    emit_pass(Rest1, MMod, MSt2, State0);
+    State1 = State0#state{frame = jit_liveness:frame_state(Label, FrameStates)},
+    emit_pass(Rest1, MMod, MSt2, State1);
 % 2
 emit_pass(<<?OP_FUNC_INFO, Rest0/binary>>, MMod, MSt0, #state{tail_cache = TC} = State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
@@ -590,6 +605,7 @@ emit_pass(
 % 4
 emit_pass(<<?OP_CALL, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
+    assert_frame(framed, State0),
     {_Arity, Rest1} = decode_literal(Rest0),
     {Label, Rest2} = decode_label(Rest1),
     ?TRACE("OP_CALL ~p, ~p\n", [_Arity, Label]),
@@ -604,6 +620,7 @@ emit_pass(
     #state{tail_cache = TC, hot_capable = HotCapable} = State0
 ) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
+    assert_frame(framed, State0),
     {_Arity, Rest1} = decode_literal(Rest0),
     {Label, Rest2} = decode_label(Rest1),
     {NWords, Rest3} = decode_literal(Rest2),
@@ -647,6 +664,7 @@ emit_pass(
 % 6
 emit_pass(<<?OP_CALL_ONLY, Rest0/binary>>, MMod, MSt0, #state{tail_cache = TC} = State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
+    assert_frame(frameless, State0),
     {_Arity, Rest1} = decode_literal(Rest0),
     {Label, Rest2} = decode_label(Rest1),
     ?TRACE("OP_CALL_ONLY ~p, ~p\n", [_Arity, Label]),
@@ -665,6 +683,7 @@ emit_pass(<<?OP_CALL_ONLY, Rest0/binary>>, MMod, MSt0, #state{tail_cache = TC} =
 % 7
 emit_pass(<<?OP_CALL_EXT, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
+    assert_frame(framed, State0),
     {Arity, Rest1} = decode_literal(Rest0),
     {Index, Rest2} = decode_literal(Rest1),
     ?TRACE("OP_CALL_EXT ~p, ~p\n", [Arity, Index]),
@@ -676,6 +695,7 @@ emit_pass(<<?OP_CALL_EXT, Rest0/binary>>, MMod, MSt0, State0) ->
 % 8
 emit_pass(<<?OP_CALL_EXT_LAST, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
+    assert_frame(framed, State0),
     {Arity, Rest1} = decode_literal(Rest0),
     {Index, Rest2} = decode_literal(Rest1),
     {NWords, Rest3} = decode_literal(Rest2),
@@ -734,22 +754,24 @@ emit_pass(
 % 12
 emit_pass(<<?OP_ALLOCATE, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
+    assert_frame(frameless, State0),
     {StackNeed, Rest1} = decode_literal(Rest0),
     {Live, Rest2} = decode_literal(Rest1),
     ?TRACE("OP_ALLOCATE ~p, ~p\n", [StackNeed, Live]),
     MSt2 = op_allocate(MMod, MSt0, StackNeed, 0, Live),
     ?ASSERT_ALL_NATIVE_FREE(MSt2),
-    emit_pass(Rest2, MMod, MSt2, State0);
+    emit_pass(Rest2, MMod, MSt2, State0#state{frame = framed});
 % 13
 emit_pass(<<?OP_ALLOCATE_HEAP, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
+    assert_frame(frameless, State0),
     {StackNeed, Rest1} = decode_literal(Rest0),
     {HeapNeed, Rest2} = decode_allocator_list(MMod, Rest1),
     {Live, Rest3} = decode_literal(Rest2),
     ?TRACE("OP_ALLOCATE_HEAP ~p, ~p, ~p\n", [StackNeed, HeapNeed, Live]),
     MSt2 = op_allocate(MMod, MSt0, StackNeed, HeapNeed, Live),
     ?ASSERT_ALL_NATIVE_FREE(MSt2),
-    emit_pass(Rest3, MMod, MSt2, State0);
+    emit_pass(Rest3, MMod, MSt2, State0#state{frame = framed});
 % 16
 emit_pass(<<?OP_TEST_HEAP, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
@@ -762,6 +784,7 @@ emit_pass(<<?OP_TEST_HEAP, Rest0/binary>>, MMod, MSt0, State0) ->
 % 18
 emit_pass(<<?OP_DEALLOCATE, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
+    assert_frame(framed, State0),
     {NWords, Rest1} = decode_literal(Rest0),
     ?TRACE("OP_DEALLOCATE ~p\n", [NWords]),
     %% Popping the frame is a cp reload + sp bump (the exact move_to_cp +
@@ -793,10 +816,11 @@ emit_pass(<<?OP_DEALLOCATE, Rest0/binary>>, MMod, MSt0, State0) ->
                 handle_error_if({'(bool)', {free, ResultReg}, '==', false}, MMod, MSt1)
         end,
     ?ASSERT_ALL_NATIVE_FREE(MSt2),
-    emit_pass(Rest1, MMod, MSt2, State0);
+    emit_pass(Rest1, MMod, MSt2, State0#state{frame = frameless});
 % 19
 emit_pass(<<?OP_RETURN, Rest0/binary>>, MMod, MSt0a, #state{tail_cache = TC} = State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0a),
+    assert_frame(frameless, State0),
     ?TRACE("OP_RETURN\n", []),
     %% Control leaves here without passing through a label, so the deferred-store
     %% window never ends and every store in it survives -- including stores to
@@ -1540,6 +1564,7 @@ emit_pass(<<?OP_CASE_END, Rest0/binary>>, MMod, MSt0, State0) ->
 % 75
 emit_pass(<<?OP_CALL_FUN, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
+    assert_frame(framed, State0),
     {ArgsCount, Rest1} = decode_literal(Rest0),
     ?TRACE("OP_CALL_FUN ~p\n", [ArgsCount]),
     MSt1 = MMod:decrement_reductions_and_maybe_schedule_next(MSt0),
@@ -1561,6 +1586,7 @@ emit_pass(<<?OP_IS_FUNCTION, Rest0/binary>>, MMod, MSt0, State0) ->
 % 78
 emit_pass(<<?OP_CALL_EXT_ONLY, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
+    assert_frame(frameless, State0),
     {Arity, Rest1} = decode_literal(Rest0),
     {Index, Rest2} = decode_literal(Rest1),
     ?TRACE("OP_CALL_EXT_ONLY ~p, ~p\n", [Arity, Index]),
@@ -1729,6 +1755,7 @@ emit_pass(<<?OP_RAISE, Rest0/binary>>, MMod, MSt0, State0) ->
 % 112
 emit_pass(<<?OP_APPLY, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
+    assert_frame(framed, State0),
     {Arity, Rest1} = decode_literal(Rest0),
     ?TRACE("OP_APPLY ~p\n", [Arity]),
     MSt1 = MMod:decrement_reductions_and_maybe_schedule_next(MSt0),
@@ -1745,6 +1772,7 @@ emit_pass(<<?OP_APPLY, Rest0/binary>>, MMod, MSt0, State0) ->
 % 113
 emit_pass(<<?OP_APPLY_LAST, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
+    assert_frame(framed, State0),
     {Arity, Rest1} = decode_literal(Rest0),
     {NWords, Rest2} = decode_literal(Rest1),
     ?TRACE("OP_APPLY_LAST ~p, ~p\n", [Arity, NWords]),
@@ -3336,6 +3364,7 @@ emit_pass(
 % 178
 emit_pass(<<?OP_CALL_FUN2, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
+    assert_frame(framed, State0),
     {MSt1, Tag, Rest1} = decode_compact_term(Rest0, MMod, MSt0, State0),
     {ArgsCount, Rest2} = decode_literal(Rest1),
     ?TRACE("OP_CALL_FUN2 ~p, ~p\n", [Tag, ArgsCount]),
