@@ -1316,6 +1316,73 @@ static term jit_module_load_literal(Context *ctx, JITState *jit_state, int index
     return module_load_literal(jit_state->module, index, ctx);
 }
 
+// Words of fragments a process keeps before a receive merges them into the
+// heap, about the size of the heap of a small process with BEAM (233).
+#define FRAGMENTS_MERGE_THRESHOLD 256
+
+// Native code allocates stack frames without looking at the fragments of the
+// heap, unlike emulated code, that merges them there. The other places where
+// they are merged do not include tail calls, so a loop could keep every message
+// it received. Count what is attached, for jit_merge_fragments.
+static inline void jit_count_fragment(Context *ctx, const HeapFragment *previous, size_t size)
+{
+    // Without previous fragments, those counted so far were merged by a
+    // collection.
+    ctx->fragments_size = (previous != NULL ? ctx->fragments_size : 0) + size;
+}
+
+static inline void jit_attach_fragment(Context *ctx, Heap *heap)
+{
+    jit_count_fragment(ctx, ctx->heap.root->next, heap->heap_end - heap->heap_start);
+    memory_heap_append_heap(&ctx->heap, heap);
+}
+
+static inline void jit_dispose_message(Context *ctx, Message *message)
+{
+    // The fragment starts at the term, see mailbox_message_to_heap_fragment.
+    jit_count_fragment(ctx, ctx->heap.root->next, message->heap_end - &message->message);
+    mailbox_message_dispose(&message->base, &ctx->heap);
+}
+
+static inline void jit_dispose_signal(Context *ctx, MailboxMessage *signal)
+{
+    // Only some signals are attached to the heap.
+    const HeapFragment *previous = ctx->heap.root->next;
+    mailbox_message_dispose(signal, &ctx->heap);
+    const HeapFragment *fragment = ctx->heap.root->next;
+    if (fragment != previous) {
+        jit_count_fragment(ctx, previous, fragment->heap_end - fragment->storage);
+    }
+}
+
+// Merge the fragments when there are more words in them than in the rest of
+// the heap: at worst they double the memory of the process, and as many words
+// were received as the collection can copy. This is a full sweep that shrinks
+// the heap, as most messages are garbage by then: with other collections the
+// heap is sized for all of them to survive, whatever the growth strategy.
+//
+// To be called where x registers are not live and no memory is reserved.
+static NOINLINE void jit_merge_fragments(Context *ctx)
+{
+    if (ctx->heap.root->next == NULL) {
+        ctx->fragments_size = 0;
+        return;
+    }
+    size_t used = memory_heap_youngest_size(&ctx->heap) - context_avail_free_memory(ctx);
+    if (ctx->heap.old_heap_start != NULL) {
+        used += ctx->heap.old_heap_ptr - ctx->heap.old_heap_start;
+    }
+    if (ctx->fragments_size <= used) {
+        return;
+    }
+    if (UNLIKELY(memory_ensure_free_opt(ctx, MIN_FREE_SPACE_SIZE, MEMORY_FORCE_SHRINK) != MEMORY_GC_OK)) {
+        // Leave no room, so that the next allocation of the process tries
+        // again and raises out_of_memory where it can be caught.
+        ctx->heap.heap_ptr += context_avail_free_memory(ctx);
+    }
+    ctx->fragments_size = 0;
+}
+
 static term jit_alloc_boxed_integer_fragment(Context *ctx, avm_int64_t value)
 {
     TRACE("jit_alloc_boxed_integer_fragment: value=%lld\n", (long long) value);
@@ -1325,7 +1392,7 @@ static term jit_alloc_boxed_integer_fragment(Context *ctx, avm_int64_t value)
         if (UNLIKELY(memory_init_heap(&heap, BOXED_INT64_SIZE) != MEMORY_GC_OK)) {
             RAISE_ERROR(OUT_OF_MEMORY_ATOM);
         }
-        memory_heap_append_heap(&ctx->heap, &heap);
+        jit_attach_fragment(ctx, &heap);
 
         return term_make_boxed_int64(value, &heap);
     }
@@ -1334,7 +1401,7 @@ static term jit_alloc_boxed_integer_fragment(Context *ctx, avm_int64_t value)
     if (UNLIKELY(memory_init_heap(&heap, BOXED_INT_SIZE) != MEMORY_GC_OK)) {
         RAISE_ERROR(OUT_OF_MEMORY_ATOM);
     }
-    memory_heap_append_heap(&ctx->heap, &heap);
+    jit_attach_fragment(ctx, &heap);
 
     return term_make_boxed_int(value, &heap);
 }
@@ -1347,7 +1414,7 @@ static term maybe_alloc_boxed_integer_fragment(Context *ctx, avm_int64_t value)
         if (UNLIKELY(memory_init_heap(&heap, BOXED_INT64_SIZE) != MEMORY_GC_OK)) {
             RAISE_ERROR(OUT_OF_MEMORY_ATOM);
         }
-        memory_heap_append_heap(&ctx->heap, &heap);
+        jit_attach_fragment(ctx, &heap);
 
         return term_make_boxed_int64(value, &heap);
     } else
@@ -1357,7 +1424,7 @@ static term maybe_alloc_boxed_integer_fragment(Context *ctx, avm_int64_t value)
         if (UNLIKELY(memory_init_heap(&heap, BOXED_INT_SIZE) != MEMORY_GC_OK)) {
             RAISE_ERROR(OUT_OF_MEMORY_ATOM);
         }
-        memory_heap_append_heap(&ctx->heap, &heap);
+        jit_attach_fragment(ctx, &heap);
 
         return term_make_boxed_int(value, &heap);
     } else {
@@ -1388,7 +1455,7 @@ static term jit_alloc_big_integer_fragment(
         }
         bigint_term
             = term_create_uninitialized_bigint(intn_data_size, (term_integer_sign_t) sign, &heap);
-        memory_heap_append_heap(&ctx->heap, &heap);
+        jit_attach_fragment(ctx, &heap);
     }
     // Assumption: here we assume that bigints have standard boxed term layout
     // This code might need to be updated when changing bigint memory layout
@@ -1550,7 +1617,7 @@ static bool jit_forward_message(Context *ctx, JITState *jit_state)
     }
 
     if (pending != NULL) {
-        mailbox_message_dispose(&pending->base, &ctx->heap);
+        jit_dispose_message(ctx, pending);
     }
     return jit_send(ctx, jit_state);
 }
@@ -1728,7 +1795,7 @@ static Context *jit_process_signal_messages(Context *ctx, JITState *jit_state)
             }
         }
         if (dispose_signal) {
-            mailbox_message_dispose(signal_message, &ctx->heap);
+            jit_dispose_signal(ctx, signal_message);
         }
         signal_message = next;
         if (UNLIKELY(reprocess_outer && signal_message == NULL)) {
@@ -1744,6 +1811,12 @@ static Context *jit_process_signal_messages(Context *ctx, JITState *jit_state)
     }
     if (context_get_flags(ctx, Trap)) {
         return jit_schedule_wait_cp(ctx, jit_state);
+    }
+    // Without match clauses, this is called by the first loop_rec of a receive,
+    // before the first message is looked at, or by a receive that only has a
+    // timeout: x registers are not live. They are in remove_message.
+    if (UNLIKELY(ctx->fragments_size > FRAGMENTS_MERGE_THRESHOLD) && !ctx->mailbox.receive_has_match_clauses) {
+        jit_merge_fragments(ctx);
     }
     return ctx;
 }
@@ -1778,7 +1851,10 @@ static term jit_mailbox_peek(Context *ctx)
 static void jit_mailbox_remove_message(Context *ctx)
 {
     TRACE("jit_mailbox_remove_message: ctx->process_id=%" PRId32 "\n", ctx->process_id);
-    mailbox_remove_message(&ctx->mailbox, &ctx->heap);
+    MailboxMessage *removed = mailbox_take_message(&ctx->mailbox);
+    if (LIKELY(removed != NULL)) {
+        jit_dispose_message(ctx, CONTAINER_OF(removed, Message, base));
+    }
     ctx->mailbox.receive_has_match_clauses = false;
 }
 
@@ -2458,7 +2534,7 @@ static term make_bigint_from_digits(
         = term_create_uninitialized_bigint(intn_data_size, (term_integer_sign_t) sign, &heap);
     term_initialize_bigint(bigint_term, bigint, count, rounded_res_len);
 
-    memory_heap_append_heap(&ctx->heap, &heap);
+    jit_attach_fragment(ctx, &heap);
 
     return bigint_term;
 }

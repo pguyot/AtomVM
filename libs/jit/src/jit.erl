@@ -6194,9 +6194,9 @@ alloc_tuple(MMod, MSt0, Size) ->
 %% from the module tail: a backend that exports allocate_frame_fast/2 (or
 %% read_heap_fragments/1, for deallocate) must have add_deferred_stub/2.
 %% The inline fast path intentionally skips the C version's eager
-%% heap-fragment compaction: with room available, deferring compaction to
-%% the next deallocate/test_heap slow path (which the GC accounts for
-%% anyway) is safe, and it keeps the check a single compare.
+%% heap-fragment compaction, which keeps the check a single compare. It is
+%% deferred to the next deallocate/test_heap slow path. A loop may have none,
+%% so receives also do it (see jit_merge_fragments in jit.c).
 op_allocate(MMod, MSt0, StackNeed, HeapNeed, Live) when is_integer(HeapNeed) ->
     case erlang:function_exported(MMod, allocate_frame_fast, 2) andalso StackNeed < 500 of
         true ->

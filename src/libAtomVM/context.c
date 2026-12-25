@@ -164,6 +164,7 @@ Context *context_new(GlobalContext *glb)
     ctx->flags = NoFlags;
     ctx->platform_data = NULL;
     ctx->forward_pending = NULL;
+    ctx->fragments_size = 0;
 
     ctx->group_leader = term_from_local_process_id(INVALID_PROCESS_ID);
 

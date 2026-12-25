@@ -228,6 +228,12 @@ struct Context
     // here (see the _Static_asserts in jit.c).
     Message *forward_pending;
 
+    // Words of the fragments that native code attached to the heap since they
+    // were last merged into it (see jit_attach_fragment). It is only reset
+    // when fragments are attached or a message is received, so it means
+    // nothing when the heap has no fragments. Emulated code does not use it.
+    size_t fragments_size;
+
 #ifdef AVM_ENABLE_MSACC
     // Last executable_line/debug_line source line this process crossed (see
     // msacc.h): updated by the interpreter's OP_EXECUTABLE_LINE case
