@@ -222,6 +222,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   updated together, as there is no nif for `maps:next/1` any longer
 - The aarch64 JIT no longer copies `x0` to `x3` at the start and at the end of loops: they
   already are in registers. Native code is 0.9% smaller
+- The JIT compares the value of a field before it copies a record, and not after, when the
+  compiler expects the field to have it already: such an update allocates nothing if the value
+  is the same word
 
 ### Removed
 - Removed support for BEAM files compiled by OTP 26 with the `no_init_yregs`, `no_make_fun3`,

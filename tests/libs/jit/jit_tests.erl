@@ -2217,20 +2217,24 @@ stack_frame_state_test() ->
         compile_function(<<Allocate/binary, Call/binary, Return/binary>>)
     ).
 
-function_code(Backend, Body, {Start, End}) ->
-    Stream = function_stream(Backend, Body),
+function_code(Backend, Body, Range) ->
+    function_code(Backend, Body, ?ATOMS_FUNCTION, <<>>, Range).
+
+function_code(Backend, Body, AtomChunk, TypeChunk, {Start, End}) ->
+    Stream = function_stream(Backend, Body, AtomChunk, TypeChunk),
     <<_Header:20/binary, _:Start/binary, Code:(End - Start)/binary, _/binary>> = Stream,
     Code.
 
 %% The stream is not one that records DWARF, even if the compiler can: on such a
 %% stream the backends do not fuse forward branches, and the code is not the same.
-function_stream(Backend, Body) ->
+%% There must be at least two atoms, see ?ATOMS_FUNCTION.
+function_stream(Backend, Body, AtomChunk, TypeChunk) ->
     jit_tests_common:compile_chunk(
         Backend,
         ?CODE_FUNCTION(Body),
-        jit_precompile:atom_resolver(?ATOMS_FUNCTION),
+        jit_precompile:atom_resolver(AtomChunk),
         fun(_) -> test_literal end,
-        fun(_) -> any end,
+        jit_precompile:type_resolver(TypeChunk),
         fun(_) -> {test, test, 2} end,
         fun(_) -> false end
     ).
@@ -2313,7 +2317,7 @@ type_test_of_literal_test_() ->
     [
         {Name, fun() ->
             Body = type_test_of_literal_body(Op),
-            Stream = function_stream(jit_aarch64, Body),
+            Stream = function_stream(jit_aarch64, Body, ?ATOMS_FUNCTION, <<>>),
             Save = jit_aarch64_asm:str(r7, {sp, -16}, '!'),
             ?assertEqual(nomatch, binary:match(Stream, Save))
         end}
@@ -2376,3 +2380,155 @@ loop_registers_test_() ->
             >>}
         ]
     ].
+
+%% update_record {atom,Hint} 3 {x,0} {x,1} {list,[2,{x,2}]} and return. With the
+%% reuse hint, the word in the source is compared before a tuple is allocated.
+%% With the copy hint there is nothing to compare.
+update_record_dump_test_() ->
+    [
+        {atom_to_list(Backend) ++ " " ++ atom_to_list(Hint), fun() ->
+            Body =
+                <<?OP_UPDATE_RECORD, Atom:4, 2:4, 16#30, 3, 16#13, 16#17, 16#20, 16#20, 16#23, 19>>,
+            AtomChunk = <<-2:32/signed, 16#50, "reuse", 16#40, "copy">>,
+            ?assertStream(Arch, Dump, function_code(Backend, Body, AtomChunk, <<>>, Range))
+        end}
+     || {Backend, Arch, Hint, Atom, Range, Dump} <- [
+            {jit_aarch64, aarch64, reuse, 1, {16#3c, 16#8c}, update_record_reuse_aarch64()},
+            {jit_aarch64, aarch64, copy, 2, {16#3c, 16#70}, update_record_copy_aarch64()},
+            {jit_arm32, arm32, reuse, 1, {16#38, 16#94}, update_record_reuse_arm32()},
+            {jit_arm32, arm32, copy, 2, {16#38, 16#74}, update_record_copy_arm32()},
+            {jit_x86_64, x86_64, reuse, 1, {16#39, 16#8d}, update_record_reuse_x86_64()},
+            {jit_x86_64, x86_64, copy, 2, {16#39, 16#77}, update_record_copy_x86_64()}
+        ]
+    ].
+
+update_record_reuse_aarch64() ->
+    <<
+        "   0:	927ef727 	and	x7, x25, #0xfffffffffffffffc\n"
+        "   4:	f94008e8 	ldr	x8, [x7, #16]\n"
+        "   8:	eb1b011f 	cmp	x8, x27\n"
+        "   c:	540000a1 	b.ne	0x20\n"
+        "  10:	b27f00e7 	orr	x7, x7, #0x2\n"
+        "  14:	aa0703fa 	mov	x26, x7\n"
+        "  18:	f90032a7 	str	x7, [x21, #96]\n"
+        "  1c:	1400000d 	b	0x50\n"
+        "  20:	aa1603e8 	mov	x8, x22\n"
+        "  24:	910082d6 	add	x22, x22, #0x20\n"
+        "  28:	d2801809 	mov	x9, #0xc0\n"
+        "  2c:	f9000109 	str	x9, [x8]\n"
+        "  30:	a940a8e9 	ldp	x9, x10, [x7, #8]\n"
+        "  34:	a900a909 	stp	x9, x10, [x8, #8]\n"
+        "  38:	f9400ce9 	ldr	x9, [x7, #24]\n"
+        "  3c:	f9000d09 	str	x9, [x8, #24]\n"
+        "  40:	f900091b 	str	x27, [x8, #16]\n"
+        "  44:	b27f0108 	orr	x8, x8, #0x2\n"
+        "  48:	aa0803fa 	mov	x26, x8\n"
+        "  4c:	f90032a8 	str	x8, [x21, #96]"
+    >>.
+
+update_record_copy_aarch64() ->
+    <<
+        "   0:	927ef727 	and	x7, x25, #0xfffffffffffffffc\n"
+        "   4:	aa1603e8 	mov	x8, x22\n"
+        "   8:	910082d6 	add	x22, x22, #0x20\n"
+        "   c:	d2801809 	mov	x9, #0xc0\n"
+        "  10:	f9000109 	str	x9, [x8]\n"
+        "  14:	a940a8e9 	ldp	x9, x10, [x7, #8]\n"
+        "  18:	a900a909 	stp	x9, x10, [x8, #8]\n"
+        "  1c:	f9400ce9 	ldr	x9, [x7, #24]\n"
+        "  20:	f9000d09 	str	x9, [x8, #24]\n"
+        "  24:	f900091b 	str	x27, [x8, #16]\n"
+        "  28:	b27f0108 	orr	x8, x8, #0x2\n"
+        "  2c:	aa0803fa 	mov	x26, x8\n"
+        "  30:	d503201f 	nop"
+    >>.
+
+update_record_reuse_arm32() ->
+    <<
+        "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+        "   4:	e3c66003 	bic	r6, r6, #3\n"
+        "   8:	e5975034 	ldr	r5, [r7, #52]	@ 0x34\n"
+        "   c:	e5964008 	ldr	r4, [r6, #8]\n"
+        "  10:	e1540005 	cmp	r4, r5\n"
+        "  14:	1a000002 	bne	0x24\n"
+        "  18:	e3866002 	orr	r6, r6, #2\n"
+        "  1c:	e5876030 	str	r6, [r7, #48]	@ 0x30\n"
+        "  20:	ea00000d 	b	0x5c\n"
+        "  24:	e597400c 	ldr	r4, [r7, #12]\n"
+        "  28:	e284c010 	add	ip, r4, #16\n"
+        "  2c:	e587c00c 	str	ip, [r7, #12]\n"
+        "  30:	e3a030c0 	mov	r3, #192	@ 0xc0\n"
+        "  34:	e5843000 	str	r3, [r4]\n"
+        "  38:	e2863004 	add	r3, r6, #4\n"
+        "  3c:	e2842004 	add	r2, r4, #4\n"
+        "  40:	e8b30003 	ldm	r3!, {r0, r1}\n"
+        "  44:	e8a20003 	stmia	r2!, {r0, r1}\n"
+        "  48:	e5931000 	ldr	r1, [r3]\n"
+        "  4c:	e5821000 	str	r1, [r2]\n"
+        "  50:	e5845008 	str	r5, [r4, #8]\n"
+        "  54:	e3844002 	orr	r4, r4, #2\n"
+        "  58:	e5874030 	str	r4, [r7, #48]	@ 0x30"
+    >>.
+
+update_record_copy_arm32() ->
+    <<
+        "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+        "   4:	e3c66003 	bic	r6, r6, #3\n"
+        "   8:	e597500c 	ldr	r5, [r7, #12]\n"
+        "   c:	e285c010 	add	ip, r5, #16\n"
+        "  10:	e587c00c 	str	ip, [r7, #12]\n"
+        "  14:	e3a040c0 	mov	r4, #192	@ 0xc0\n"
+        "  18:	e5854000 	str	r4, [r5]\n"
+        "  1c:	e2864004 	add	r4, r6, #4\n"
+        "  20:	e2853004 	add	r3, r5, #4\n"
+        "  24:	e8b40007 	ldm	r4!, {r0, r1, r2}\n"
+        "  28:	e8a30007 	stmia	r3!, {r0, r1, r2}\n"
+        "  2c:	e5974034 	ldr	r4, [r7, #52]	@ 0x34\n"
+        "  30:	e5854008 	str	r4, [r5, #8]\n"
+        "  34:	e3855002 	orr	r5, r5, #2\n"
+        "  38:	e320f000 	nop	{0}"
+    >>.
+
+update_record_reuse_x86_64() ->
+    <<
+        "   0:	49 8b 46 58          	mov    0x58(%r14),%rax\n"
+        "   4:	48 83 e0 fc          	and    $0xfffffffffffffffc,%rax\n"
+        "   8:	4d 8b 5e 68          	mov    0x68(%r14),%r11\n"
+        "   c:	4c 8b 50 10          	mov    0x10(%rax),%r10\n"
+        "  10:	4d 39 da             	cmp    %r11,%r10\n"
+        "  13:	75 0d                	jne    0x22\n"
+        "  15:	48 83 c8 02          	or     $0x2,%rax\n"
+        "  19:	49 89 46 60          	mov    %rax,0x60(%r14)\n"
+        "  1d:	e9 32 00 00 00       	jmp    0x54\n"
+        "  22:	4d 89 e2             	mov    %r12,%r10\n"
+        "  25:	49 83 c4 20          	add    $0x20,%r12\n"
+        "  29:	49 c7 02 c0 00 00 00 	movq   $0xc0,(%r10)\n"
+        "  30:	4c 8b 48 08          	mov    0x8(%rax),%r9\n"
+        "  34:	4d 89 4a 08          	mov    %r9,0x8(%r10)\n"
+        "  38:	4c 8b 48 10          	mov    0x10(%rax),%r9\n"
+        "  3c:	4d 89 4a 10          	mov    %r9,0x10(%r10)\n"
+        "  40:	4c 8b 48 18          	mov    0x18(%rax),%r9\n"
+        "  44:	4d 89 4a 18          	mov    %r9,0x18(%r10)\n"
+        "  48:	4d 89 5a 10          	mov    %r11,0x10(%r10)\n"
+        "  4c:	49 83 ca 02          	or     $0x2,%r10\n"
+        "  50:	4d 89 56 60          	mov    %r10,0x60(%r14)"
+    >>.
+
+update_record_copy_x86_64() ->
+    <<
+        "   0:	49 8b 46 58          	mov    0x58(%r14),%rax\n"
+        "   4:	48 83 e0 fc          	and    $0xfffffffffffffffc,%rax\n"
+        "   8:	4d 89 e3             	mov    %r12,%r11\n"
+        "   b:	49 83 c4 20          	add    $0x20,%r12\n"
+        "   f:	49 c7 03 c0 00 00 00 	movq   $0xc0,(%r11)\n"
+        "  16:	4c 8b 50 08          	mov    0x8(%rax),%r10\n"
+        "  1a:	4d 89 53 08          	mov    %r10,0x8(%r11)\n"
+        "  1e:	4c 8b 50 10          	mov    0x10(%rax),%r10\n"
+        "  22:	4d 89 53 10          	mov    %r10,0x10(%r11)\n"
+        "  26:	4c 8b 50 18          	mov    0x18(%rax),%r10\n"
+        "  2a:	4d 89 53 18          	mov    %r10,0x18(%r11)\n"
+        "  2e:	4d 8b 56 68          	mov    0x68(%r14),%r10\n"
+        "  32:	4d 89 53 10          	mov    %r10,0x10(%r11)\n"
+        "  36:	49 83 cb 02          	or     $0x2,%r11\n"
+        "  3a:	0f 1f 40 00          	nopl   0x0(%rax)"
+    >>.

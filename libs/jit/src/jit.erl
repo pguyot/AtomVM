@@ -99,6 +99,10 @@
 -define(BITSTRING_FLAG_SIGNED, 16#4).
 -define(BITSTRING_FLAG_NATIVE_ENDIAN, 16#10).
 
+%% Larger records are always copied: the code of the copy is skipped, and has to be
+%% in the range of a branch
+-define(MAX_REUSED_RECORD_SIZE, 128).
+
 -record(state, {
     line_offsets :: [{integer(), integer()}],
     current_line :: integer() | undefined,
@@ -4217,74 +4221,80 @@ emit_pass_update_record_inplace(Rest0, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt6),
     emit_pass(Rest4, MMod, MSt6, State0).
 
+%% The reuse hint tells that the new values are often the ones the source already
+%% has, and allows the result to be the source. As in BEAM, words are compared
+%% and not terms, before anything is allocated, and only if a single field is
+%% updated.
 emit_pass_update_record(Rest2, Hint, Size, MMod, MSt0, State0) ->
     {MSt1, Src, Rest3} = decode_compact_term(Rest2, MMod, MSt0, State0),
-    {MSt3, SrcReg} = boxed_ptr_to_native_register(MMod, MSt1, Src),
-    {MSt4, Dest, Rest4} = decode_dest(Rest3, MMod, MSt3),
+    {MSt2, SrcReg} = boxed_ptr_to_native_register(MMod, MSt1, Src),
+    {MSt3, Dest, Rest4} = decode_dest(Rest3, MMod, MSt2),
     {ListLen, Rest5} = decode_extended_list_header(Rest4),
     ?TRACE("OP_UPDATE_RECORD ~p, ~p, ~p, ~p, [", [Hint, Size, Src, Dest]),
-    {MSt6, DestReg} = alloc_tuple(MMod, MSt4, Size),
-    %% The copy runs first: it is the one part of this opcode that wants every
-    %% spare register (arm32 streams it through an ldm/stm register list), and
-    %% the reuse flag is only read by the update loop below.
-    MSt7 = copy_array_elements(MMod, MSt6, SrcReg, DestReg, 1, Size),
-    {MSt8, ReuseReg} = MMod:move_to_native_register(
-        MSt7,
-        if
-            Hint =:= reuse -> 1;
-            true -> 0
-        end
-    ),
-    {MSt9, Rest6} = lists:foldl(
-        fun(_Index, {AccMSt0, AccRest0}) ->
-            {UpdateIx, AccRest1} = decode_literal(AccRest0),
-            {AccMSt1, UpdateValue, AccRest2} = decode_compact_term(AccRest1, MMod, AccMSt0, State0),
-            AccMSt2 = MMod:if_else_block(
-                AccMSt1,
-                {'(bool)', ReuseReg, '!=', false},
-                fun(BSt0) ->
-                    {BSt1, OldValueReg} = MMod:get_array_element(BSt0, DestReg, UpdateIx),
-                    {BSt2, ResultReg} = MMod:call_primitive(BSt1, ?PRIM_TERM_COMPARE, [
-                        ctx,
-                        jit_state,
-                        {free, OldValueReg},
-                        UpdateValue,
-                        ?TERM_COMPARE_EXACT bor ?TERM_COMPARE_EQUAL_ONLY
-                    ]),
-                    BSt3 = handle_error_if(
-                        {'(int)', ResultReg, '==', ?TERM_COMPARE_MEMORY_ALLOC_FAIL}, MMod, BSt2
-                    ),
-                    MMod:if_block(BSt3, {'(int)', {free, ResultReg}, '!=', ?TERM_EQUALS}, fun(ESt0) ->
-                        ESt1 = MMod:move_to_array_element(ESt0, UpdateValue, DestReg, UpdateIx),
-                        MMod:move_to_native_register(ESt1, 0, ReuseReg)
-                    end)
-                end,
-                fun(BSt0) ->
-                    MMod:move_to_array_element(BSt0, UpdateValue, DestReg, UpdateIx)
-                end
-            ),
-            AccMSt3 = MMod:free_native_registers(AccMSt2, [UpdateValue]),
-            {AccMSt3, AccRest2}
+    {MSt4, Rest6} =
+        case Hint =:= reuse andalso ListLen =:= 2 andalso Size =< ?MAX_REUSED_RECORD_SIZE of
+            true ->
+                update_record_reuse(Rest5, Src, SrcReg, Dest, Size, MMod, MSt3, State0);
+            false ->
+                {CSt0, DestReg} = copy_record(MMod, MSt3, SrcReg, Size),
+                {CSt1, CRest} = lists:foldl(
+                    fun(_Index, {AccMSt0, AccRest0}) ->
+                        {UpdateIx, AccRest1} = decode_literal(AccRest0),
+                        {AccMSt1, UpdateValue, AccRest2} = decode_compact_term(
+                            AccRest1, MMod, AccMSt0, State0
+                        ),
+                        ?TRACE("(~p,~p),", [UpdateIx, UpdateValue]),
+                        AccMSt2 = MMod:move_to_array_element(
+                            AccMSt1, UpdateValue, DestReg, UpdateIx
+                        ),
+                        {MMod:free_native_registers(AccMSt2, [UpdateValue]), AccRest2}
+                    end,
+                    {CSt0, Rest5},
+                    lists:seq(1, ListLen div 2)
+                ),
+                {store_record(MMod, CSt1, DestReg, Dest), CRest}
         end,
-        {MSt8, Rest5},
-        lists:seq(1, ListLen div 2)
-    ),
     ?TRACE("]\n", []),
-    MSt10 = MMod:if_else_block(
-        MSt9,
-        {'(bool)', {free, ReuseReg}, '!=', false},
+    MSt5 = MMod:free_native_registers(MSt4, [SrcReg, Dest]),
+    ?ASSERT_ALL_NATIVE_FREE(MSt5),
+    emit_pass(Rest6, MMod, MSt5, State0).
+
+update_record_reuse(Rest0, Src, SrcReg, Dest, Size, MMod, MSt0, State0) ->
+    {UpdateIx, Rest1} = decode_literal(Rest0),
+    {MSt1, UpdateValue, Rest2} = decode_compact_term(Rest1, MMod, MSt0, State0),
+    ?TRACE("(~p,~p),", [UpdateIx, UpdateValue]),
+    {MSt2, Value, Ownership} = second_test_operand(MMod, MSt1, UpdateValue),
+    {MSt3, OldValueReg} = MMod:get_array_element(MSt2, SrcReg, UpdateIx),
+    %% The branch of the condition skips the short block: a record can be larger
+    %% than the range of conditional branches, which is short on some backends.
+    MSt4 = MMod:if_else_block(
+        MSt3,
+        {{free, OldValueReg}, '==', Value},
         fun(BSt0) ->
-            BSt1 = MMod:or_(BSt0, SrcReg, ?TERM_PRIMARY_BOXED),
-            MMod:move_to_vm_register(BSt1, SrcReg, Dest)
+            case Src of
+                Dest ->
+                    BSt0;
+                _ ->
+                    BSt1 = MMod:or_(BSt0, SrcReg, ?TERM_PRIMARY_BOXED),
+                    MMod:move_to_vm_register(BSt1, SrcReg, Dest)
+            end
         end,
         fun(BSt0) ->
-            BSt1 = MMod:or_(BSt0, DestReg, ?TERM_PRIMARY_BOXED),
-            MMod:move_to_vm_register(BSt1, DestReg, Dest)
+            {BSt1, DestReg} = copy_record(MMod, BSt0, SrcReg, Size),
+            BSt2 = MMod:move_to_array_element(BSt1, Value, DestReg, UpdateIx),
+            store_record(MMod, BSt2, DestReg, Dest)
         end
     ),
-    MSt11 = MMod:free_native_registers(MSt10, [DestReg, SrcReg]),
-    ?ASSERT_ALL_NATIVE_FREE(MSt11),
-    emit_pass(Rest6, MMod, MSt11, State0).
+    {release_test_operand(MMod, MSt4, Value, Ownership), Rest2}.
+
+copy_record(MMod, MSt0, SrcReg, Size) ->
+    {MSt1, DestReg} = alloc_tuple(MMod, MSt0, Size),
+    {copy_array_elements(MMod, MSt1, SrcReg, DestReg, 1, Size), DestReg}.
+
+store_record(MMod, MSt0, DestReg, Dest) ->
+    MSt1 = MMod:or_(MSt0, DestReg, ?TERM_PRIMARY_BOXED),
+    MSt2 = MMod:move_to_vm_register(MSt1, DestReg, Dest),
+    MMod:free_native_registers(MSt2, [DestReg]).
 
 emit_pass_bs_match(_Fail, MatchState, _BSBinaryReg, BSOffsetReg, 0, Rest, _MMod, MSt, _State) ->
     {MSt, Rest, MatchState, BSOffsetReg};
@@ -8341,6 +8351,13 @@ test_operand(MMod, MSt0, Value0) ->
             {MSt1, Reg} = MMod:move_to_native_register(MSt0, Value0),
             {MSt1, Reg, owned}
     end.
+
+%% Same as test_operand/3 for the second operand of a condition, which can be an
+%% immediate.
+second_test_operand(_MMod, MSt, Value) when is_integer(Value) ->
+    {MSt, Value, borrowed};
+second_test_operand(MMod, MSt, Value) ->
+    test_operand(MMod, MSt, Value).
 
 %% The operand as the condition should name it: an owned register is consumed
 %% by the test, a borrowed one is only read.

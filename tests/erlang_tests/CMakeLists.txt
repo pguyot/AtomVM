@@ -278,6 +278,7 @@ compile_erlang(test_live_regs_gc)
 compile_erlang(test_literal_load)
 compile_erlang(test_update_record_inplace)
 compile_erlang(test_update_record_rebuild)
+compile_erlang(test_update_record_reuse)
 compile_erlang(test_system_flag)
 compile_erlang(test_system_info)
 compile_erlang(test_binary_to_term)
@@ -921,6 +922,7 @@ set(erlang_test_beams
     test_literal_load.beam
     test_update_record_inplace.beam
     test_update_record_rebuild.beam
+    test_update_record_reuse.beam
     test_system_flag.beam
     test_system_info.beam
     test_binary_to_term.beam
