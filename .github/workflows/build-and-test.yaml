@@ -263,6 +263,16 @@ jobs:
           cmake_opts_other: "-DAVM_DISABLE_JIT=OFF"
           jit_target_arch: "aarch64"
 
+        # JIT build with profile counters (aarch64). The entry shims of the JIT
+        # primitives read pinned registers, which these counters overwrite
+        # first if the shims are instrumented (see JIT_ENTRY_SHIM in jit.c).
+        - os: "ubuntu-24.04-arm"
+          cc: "cc"
+          cxx: "c++"
+          cflags: "-O3 -fprofile-generate -fprofile-update=atomic"
+          cmake_opts_other: "-DAVM_DISABLE_JIT=OFF"
+          jit_target_arch: "aarch64"
+
         # JIT + DWARF build (aarch64)
         - os: "ubuntu-24.04-arm"
           cc: "cc"
