@@ -612,6 +612,20 @@ compile_erlang(test_sub_binaries)
 compile_erlang(test_throw_call_ext_last)
 compile_erlang(test_trap_call_ext_last)
 compile_erlang(test_trap_fun_apply)
+compile_erlang(call_return_peer DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/call_return_peer.hrl)
+compile_erlang(call_return_peer_emulated DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/call_return_peer.hrl)
+compile_erlang(test_call_return DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/test_call_return.hrl)
+# Always without native code, unlike what generate_hrl does
+add_custom_command(
+    OUTPUT call_return_peer_emulated_data.hrl
+    COMMAND escript ${TO_HRL_PATH}/to_hrl.erl call_return_peer_emulated.beam CALL_RETURN_PEER_EMULATED_DATA call_return_peer_emulated_data.hrl
+    DEPENDS call_return_peer_emulated.beam
+    COMMENT "Generating call_return_peer_emulated_data.hrl"
+)
+compile_erlang(test_call_return_emulated DEPENDS
+    ${CMAKE_CURRENT_SOURCE_DIR}/test_call_return.hrl
+    ${CMAKE_CURRENT_BINARY_DIR}/call_return_peer_emulated_data.hrl
+)
 compile_erlang(bs_append_extra_words)
 compile_erlang(test_bs_create_bin_oversize)
 compile_erlang(test_shift_int_min_amount)
@@ -1216,6 +1230,9 @@ set(erlang_test_beams
     test_throw_call_ext_last.beam
     test_trap_call_ext_last.beam
     test_trap_fun_apply.beam
+    call_return_peer.beam
+    test_call_return.beam
+    test_call_return_emulated.beam
     test_function_exported.beam
     test_list_to_tuple.beam
 

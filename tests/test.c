@@ -481,6 +481,8 @@ struct Test tests[] = {
     TEST_CASE_ATOMVM_ONLY(test_throw_call_ext_last, 0),
     TEST_CASE(test_trap_call_ext_last),
     TEST_CASE(test_trap_fun_apply),
+    TEST_CASE(test_call_return),
+    TEST_CASE(test_call_return_emulated),
 
     TEST_CASE_EXPECTED(ceilint, 1),
     TEST_CASE_EXPECTED(ceilbadarg, -1),
