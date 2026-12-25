@@ -183,6 +183,7 @@ term external_term_from_const_literal(const void *external_term, size_t size, Co
     }
     term result = parse_external_terms(external_term_buf + 1, &eterm_size, stack_depth, false, &heap, ctx->global, ExternalTermReadNoOpts);
     memory_heap_append_heap(&ctx->heap, &heap);
+    context_fragment_attached(ctx);
     return result;
 }
 

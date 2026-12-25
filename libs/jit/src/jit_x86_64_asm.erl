@@ -52,6 +52,7 @@
     jb_rel8/1,
     jae/1,
     jae_rel8/1,
+    jae_rel32/1,
     jle/1,
     jle_rel8/1,
     jbe/1,
@@ -693,6 +694,10 @@ jae(Offset) when Offset >= -126 andalso Offset =< 129 ->
 jae_rel8(Offset) when Offset >= -126 andalso Offset =< 129 ->
     {1, jae(Offset)}.
 
+jae_rel32(Offset) when ?IS_SINT32_T(Offset) ->
+    AdjustedOffset = Offset - 6,
+    {2, <<16#0F, 16#83, AdjustedOffset:32/little>>}.
+
 jle(Offset) when Offset >= -126 andalso Offset =< 129 ->
     % Use short jump (matches assembler behavior)
     AdjustedOffset = Offset - 2,
@@ -831,6 +836,10 @@ cmpl(SrcReg, DestReg) when is_atom(SrcReg), is_atom(DestReg) ->
         end,
     <<Prefix/binary, 16#39, 3:2, MODRM_REG:3, MODRM_RM:3>>.
 
+cmpq({Offset, SrcReg}, DestReg) when is_atom(DestReg), ?IS_SINT32_T(Offset) ->
+    {REX_R, MODRM_REG} = x86_64_x_reg(DestReg),
+    {REX_B, MODRM_RM} = x86_64_x_reg(SrcReg),
+    <<?X86_64_REX(1, REX_R, 0, REX_B), 16#3B, (modrm_mem(MODRM_REG, MODRM_RM, Offset))/binary>>;
 cmpq(SrcReg, DestReg) when is_atom(SrcReg), is_atom(DestReg) ->
     {REX_R, MODRM_REG} = x86_64_x_reg(SrcReg),
     {REX_B, MODRM_RM} = x86_64_x_reg(DestReg),

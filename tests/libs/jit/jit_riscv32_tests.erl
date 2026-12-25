@@ -496,18 +496,41 @@ read_avail_heap_memory_test() ->
     >>,
     ?assertStream(riscv32, Dump, ?BACKEND:stream(State1)).
 
-read_shrink_probe_mismatch_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
-    {State1, _Reg} = ?BACKEND:read_shrink_probe_mismatch(State0),
-    Dump = <<
-        "   0:\t0044af83          \tlw\tt6,4(s1)\n"
-        "   4:\t000faf83          \tlw\tt6,0(t6)\n"
-        "   8:\t0104af03          \tlw\tt5,16(s1)\n"
-        "   c:\t0dc4ae83          \tlw\tt4,220(s1)\n"
-        "  10:\t01df4f33          \txor\tt5,t5,t4\n"
-        "  14:\t01efefb3          \tor\tt6,t6,t5"
-    >>,
-    ?assertStream(riscv32, Dump, ?BACKEND:stream(State1)).
+%% test_heap 2 1: ctx->heap_slack_limit is compared with what is free besides
+%% the 2 words, and the call of the primitive is after the function. The code
+%% after the branch is the handler of the final OP_INT_CALL_END.
+test_heap_test() ->
+    Code = jit_tests_common:compile_opcodes(?BACKEND, ?TEST_HEAP_OPCODES),
+    Dump =
+        <<
+            "   0:\t00c4af83          \tlw\tt6,12(s1)\n"
+            "   4:\t41fa0fb3          \tsub\tt6,s4,t6\n"
+            "   8:\t1fe1              \taddi\tt6,t6,-8\n"
+            "   a:\t0dc4af03          \tlw\tt5,220(s1)\n"
+            "   e:\t01eff763          \tbgeu\tt6,t5,0x1c\n"
+            "  12:\t0289af83          \tlw\tt6,40(s3)\n"
+            "  16:\t0344a423          \tsw\ts4,40(s1)\n"
+            "  1a:\t8f82              \tjr\tt6\n"
+            "  1c:\t0309af83          \tlw\tt6,48(s3)\n"
+            "  20:\t1141              \taddi\tsp,sp,-16\n"
+            "  22:\tc006              \tsw\tra,0(sp)\n"
+            "  24:\t4509              \tli\ta0,2\n"
+            "  26:\t4585              \tli\ta1,1\n"
+            "  28:\t0344a423          \tsw\ts4,40(s1)\n"
+            "  2c:\t9f82              \tjalr\tt6\n"
+            "  2e:\t8faa              \tmv\tt6,a0\n"
+            "  30:\t4082              \tlw\tra,0(sp)\n"
+            "  32:\t0141              \taddi\tsp,sp,16\n"
+            "  34:\t0284aa03          \tlw\ts4,40(s1)\n"
+            "  38:\t01ff9f13          \tslli\tt5,t6,0x1f\n"
+            "  3c:\t000f4963          \tbltz\tt5,0x4e\n"
+            "  40:\t0189af83          \tlw\tt6,24(s3)\n"
+            "  44:\t02c00513          \tli\ta0,44\n"
+            "  48:\t0344a423          \tsw\ts4,40(s1)\n"
+            "  4c:\t8f82              \tjr\tt6\n"
+            "  4e:\tb7d1              \tj\t0x12"
+        >>,
+    ?assertStream(riscv32, Dump, Code).
 
 if_block_uint_above_test_() ->
     {setup,

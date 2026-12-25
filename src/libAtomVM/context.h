@@ -89,6 +89,20 @@ enum HeapGrowthStrategy
 // so the number of registers is MAX_REG + 1, but only MAX_REG are addressable as x registers
 #define MAX_REG 16
 
+// Values of heap_slack_limit in struct Context.
+// Test_heap only looks at a heap that has room if more than
+// HEAP_NEED_GC_SHRINK_THRESHOLD_COEFF times what it needs is free. It needs at
+// least the two words of a list cell: this is the case after a collection, or
+// when a fragment is attached.
+#define HEAP_SLACK_LIMIT_UNCHECKED ((2 * (HEAP_NEED_GC_SHRINK_THRESHOLD_COEFF - 1) + 1) * sizeof(term))
+// The growth strategy was asked since the last collection, and there are no
+// fragments. This is more than any free space, and less than any negative
+// number, i.e. when there is not enough room.
+#define HEAP_SLACK_LIMIT_CHECKED (UINTPTR_MAX / 2 + 1)
+// Native code cannot compute the free space, as the stack is not in the root
+// fragment.
+#define HEAP_SLACK_LIMIT_NO_STACK ((uintptr_t) 0)
+
 struct Context
 {
     // JIT compiler expects fields to be at given offset or sizes.
@@ -146,16 +160,11 @@ struct Context
     bool gc_remembered_overflow;
     size_t gc_count;
 
-    // Shrink-probe memoization: root-fragment heap_end as of the last
-    // test_heap shrink probe (the heap_free > heap_need * COEFF branch).
-    // Between heap replacements free space only decreases and the growth
-    // strategy's shrink condition is monotone in it, so once a probe ran
-    // the answer cannot flip until the root block changes (GC) or a
-    // fragment is appended — skip the memory_ensure_free_with_roots call
-    // until then. (A recycled block can coincidentally reuse the address
-    // right after a GC; that GC just right-sized the heap, so the skipped
-    // probe is moot.)
-    term *shrink_probe_heap_end;
+    // Test_heap must look at the heap, to shrink it or to merge fragments, if
+    // the free space in bytes minus what it needs is at least this. One of
+    // HEAP_SLACK_LIMIT_*. Native code compares both as unsigned integers, which
+    // also tells when there is not enough room.
+    uintptr_t heap_slack_limit;
 
     // Largest ref_ticks of any monitor ever installed here. Every monitor
     // except the two link halves is keyed by a ref_ticks drawn from a global
@@ -461,6 +470,19 @@ static inline term *context_stack_base(const Context *ctx)
     }
     fprintf(stderr, "Context heap is corrupted, cannot find fragment with stack pointer.\n");
     AVM_ABORT();
+}
+
+/**
+ * @brief To be called when a fragment is attached to the heap of a process
+ *
+ * @details The next test_heap merges it, if there is enough free space.
+ * @param ctx a valid context.
+ */
+static inline void context_fragment_attached(Context *ctx)
+{
+    if (ctx->heap_slack_limit > HEAP_SLACK_LIMIT_UNCHECKED) {
+        ctx->heap_slack_limit = HEAP_SLACK_LIMIT_UNCHECKED;
+    }
 }
 
 /**

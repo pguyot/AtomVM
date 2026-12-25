@@ -969,6 +969,10 @@ static void destroy_extended_registers(Context *ctx, unsigned int live)
             }                                                                                   \
             if (dispose_signal) {                                                               \
                 mailbox_message_dispose(signal_message, &ctx->heap);                            \
+                /* Only some signals are attached to the heap */                                \
+                if (ctx->heap.root->next) {                                                     \
+                    context_fragment_attached(ctx);                                             \
+                }                                                                               \
             }                                                                                   \
             signal_message = next;                                                              \
             if (UNLIKELY(reprocess_outer && signal_message == NULL)) {                          \
@@ -1396,6 +1400,7 @@ static term maybe_alloc_boxed_integer_fragment(Context *ctx, avm_int64_t value)
             RAISE_ERROR_FROM_HELPER(OUT_OF_MEMORY_ATOM);
         }
         memory_heap_append_heap(&ctx->heap, &heap);
+        context_fragment_attached(ctx);
 
         return term_make_boxed_int64(value, &heap);
     } else
@@ -1406,6 +1411,7 @@ static term maybe_alloc_boxed_integer_fragment(Context *ctx, avm_int64_t value)
             RAISE_ERROR_FROM_HELPER(OUT_OF_MEMORY_ATOM);
         }
         memory_heap_append_heap(&ctx->heap, &heap);
+        context_fragment_attached(ctx);
 
         return term_make_boxed_int(value, &heap);
     } else {
@@ -1672,6 +1678,7 @@ static bool skip_atom_or_literal_operand(const uint8_t **pc)
         term_initialize_bigint(bigint_term, bigint, count, rounded_res_len);
 
         memory_heap_append_heap(&ctx->heap, &heap);
+        context_fragment_attached(ctx);
 
         return bigint_term;
     }
@@ -2675,24 +2682,17 @@ schedule_in:
                         RAISE_ERROR(OUT_OF_MEMORY_ATOM);
                     }
                     // otherwise, there is enough space for the needed heap, but there might
-                    // more more than necessary.  In that case, try to shrink the heap.
-                } else if (heap_free > heap_need * HEAP_NEED_GC_SHRINK_THRESHOLD_COEFF) {
-                    // Skip the probe while the heap is unchanged since the last
-                    // one: allocations only decrease free space, so the growth
-                    // strategy would keep deciding no-GC. (A varying heap_need
-                    // can re-create shrink headroom; missing that merely defers
-                    // the shrink to the next real GC.)
-                    if (ctx->heap.root->next == NULL && ctx->heap.heap_end == ctx->shrink_probe_heap_end) {
-                        break;
-                    }
+                    // more more than necessary.  In that case, try to shrink the heap,
+                    // unless it was already tried since the last collection. (A smaller
+                    // heap_need can make it worth shrinking later; missing that merely
+                    // defers it to the next collection.)
+                } else if (heap_free > heap_need * HEAP_NEED_GC_SHRINK_THRESHOLD_COEFF && ctx->heap_slack_limit != HEAP_SLACK_LIMIT_CHECKED) {
                     TRIM_LIVE_REGS(live_registers);
                     if (UNLIKELY(memory_ensure_free_with_roots(ctx, heap_need * (HEAP_NEED_GC_SHRINK_THRESHOLD_COEFF / 2), live_registers, x_regs, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
                         TRACE("Unable to ensure free memory.  heap_need=%i\n", heap_need);
                         RAISE_ERROR(OUT_OF_MEMORY_ATOM);
                     }
-                    if (ctx->heap.root->next == NULL) {
-                        ctx->shrink_probe_heap_end = ctx->heap.heap_end;
-                    }
+                    ctx->heap_slack_limit = HEAP_SLACK_LIMIT_CHECKED;
                 }
                 break;
             }
@@ -2776,6 +2776,7 @@ schedule_in:
                 }
                 PROCESS_SIGNAL_MESSAGES();
                 mailbox_remove_message(&ctx->mailbox, &ctx->heap);
+                context_fragment_attached(ctx);
                 ctx->mailbox.receive_has_match_clauses = false;
                 // Cannot GC now as remove_message is GC neutral
                 break;

@@ -65,20 +65,42 @@ add_overflow_test() ->
         >>,
     ?assertStream(arm32, Dump, Stream).
 
-read_shrink_probe_mismatch_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
-    {State1, r6} = ?BACKEND:read_shrink_probe_mismatch(State0),
-    Stream = ?BACKEND:stream(State1),
+%% test_heap 2 1: ctx->heap_slack_limit is compared with what is free besides
+%% the 2 words, and the call of the primitive is after the function. The code
+%% after the branch is the handler of the final OP_INT_CALL_END.
+test_heap_test() ->
+    Code = jit_tests_common:compile_opcodes(?BACKEND, ?TEST_HEAP_OPCODES),
     Dump =
         <<
-            "   0:\te5976004 \tldr\tr6, [r7, #4]\n"
-            "   4:\te5966000 \tldr\tr6, [r6]\n"
-            "   8:\te5975010 \tldr\tr5, [r7, #16]\n"
-            "   c:\te59740dc \tldr\tr4, [r7, #220]\t@ 0xdc\n"
-            "  10:\te0255004 \teor\tr5, r5, r4\n"
-            "  14:\te1866005 \torr\tr6, r6, r5"
+            "   0:\te597600c \tldr\tr6, [r7, #12]\n"
+            "   4:\te0486006 \tsub\tr6, r8, r6\n"
+            "   8:\te2466008 \tsub\tr6, r6, #8\n"
+            "   c:\te59750dc \tldr\tr5, [r7, #220]\t@ 0xdc\n"
+            "  10:\te1560005 \tcmp\tr6, r5\n"
+            "  14:\t2a000003 \tbcs\t0x28\n"
+            "  18:\te5996028 \tldr\tr6, [r9, #40]\t@ 0x28\n"
+            "  1c:\te5878028 \tstr\tr8, [r7, #40]\t@ 0x28\n"
+            "  20:\te58ab008 \tstr\tfp, [sl, #8]\n"
+            "  24:\te12fff16 \tbx\tr6\n"
+            "  28:\te5996030 \tldr\tr6, [r9, #48]\t@ 0x30\n"
+            "  2c:\te92d4040 \tpush\t{r6, lr}\n"
+            "  30:\te3a00002 \tmov\tr0, #2\n"
+            "  34:\te3a01001 \tmov\tr1, #1\n"
+            "  38:\te5878028 \tstr\tr8, [r7, #40]\t@ 0x28\n"
+            "  3c:\te12fff36 \tblx\tr6\n"
+            "  40:\te1a05000 \tmov\tr5, r0\n"
+            "  44:\te8bd4040 \tpop\t{r6, lr}\n"
+            "  48:\te5978028 \tldr\tr8, [r7, #40]\t@ 0x28\n"
+            "  4c:\te3150001 \ttst\tr5, #1\n"
+            "  50:\t1a000004 \tbne\t0x68\n"
+            "  54:\te5996018 \tldr\tr6, [r9, #24]\n"
+            "  58:\te3a00020 \tmov\tr0, #32\n"
+            "  5c:\te5878028 \tstr\tr8, [r7, #40]\t@ 0x28\n"
+            "  60:\te58ab008 \tstr\tfp, [sl, #8]\n"
+            "  64:\te12fff16 \tbx\tr6\n"
+            "  68:\teaffffea \tb\t0x18"
         >>,
-    ?assertStream(arm32, Dump, Stream).
+    ?assertStream(arm32, Dump, Code).
 
 sub_overflow_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),

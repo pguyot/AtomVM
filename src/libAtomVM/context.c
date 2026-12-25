@@ -123,7 +123,7 @@ Context *context_new(GlobalContext *glb)
     ctx->gc_remembered_capacity = 0;
     ctx->gc_remembered_overflow = false;
     ctx->gc_count = 0;
-    ctx->shrink_probe_heap_end = NULL;
+    ctx->heap_slack_limit = HEAP_SLACK_LIMIT_UNCHECKED;
     ctx->has_min_heap_size = 0;
     ctx->has_max_heap_size = 0;
     ctx->active_alias_count = 0;
@@ -522,6 +522,7 @@ void context_process_flush_monitor_signal(Context *ctx, uint64_t ref_ticks, bool
             && term_is_local_reference(term_get_tuple_element(msg, 1))
             && term_to_ref_ticks(term_get_tuple_element(msg, 1)) == ref_ticks) {
             mailbox_remove_message(&ctx->mailbox, &ctx->heap);
+            context_fragment_attached(ctx);
             // If option info is combined with option flush, false is returned if a flush was needed, otherwise true.
             result = !info;
         } else {

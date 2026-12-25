@@ -251,6 +251,7 @@ struct Test tests[] = {
     TEST_CASE(test_process_info),
     TEST_CASE(test_min_heap_size),
     TEST_CASE_ATOMVM_ONLY(test_heap_growth, 0),
+    TEST_CASE_ATOMVM_ONLY(test_heap_shrink, 0),
     TEST_CASE(test_put_map_exact_shared_keys),
     TEST_CASE(test_put_map_gc),
     TEST_CASE(test_live_regs_gc),

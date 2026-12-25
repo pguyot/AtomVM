@@ -272,6 +272,7 @@ compile_erlang(test_func_info3)
 compile_erlang(test_process_info)
 compile_erlang(test_min_heap_size)
 compile_erlang(test_heap_growth)
+compile_erlang(test_heap_shrink)
 compile_erlang(test_put_map_exact_shared_keys)
 compile_erlang(test_put_map_gc)
 compile_erlang(test_live_regs_gc)
@@ -922,6 +923,7 @@ set(erlang_test_beams
     test_process_info.beam
     test_min_heap_size.beam
     test_heap_growth.beam
+    test_heap_shrink.beam
     test_put_map_exact_shared_keys.beam
     test_put_map_gc.beam
     test_live_regs_gc.beam

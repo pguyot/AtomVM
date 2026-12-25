@@ -326,6 +326,7 @@ enum MemoryGCResult memory_ensure_free_with_roots(Context *c, size_t size, size_
     size_t free_space = context_avail_free_memory(c);
     if (alloc_mode == MEMORY_NO_GC) {
         if (free_space < size) {
+            c->heap_slack_limit = HEAP_SLACK_LIMIT_NO_STACK;
             return memory_heap_alloc_new_fragment(&c->heap, size);
         }
     } else {
@@ -688,6 +689,7 @@ static enum MemoryGCResult memory_full_gc(Context *ctx, size_t new_size, size_t 
     ctx->heap.old_heap_ptr = NULL;
     ctx->heap.old_heap_end = NULL;
     ctx->heap.old_mso_list = term_nil();
+    ctx->heap_slack_limit = HEAP_SLACK_LIMIT_UNCHECKED;
 
     return MEMORY_GC_OK;
 }
@@ -1877,6 +1879,7 @@ static enum MemoryGCResult memory_minor_gc(Context *ctx, size_t new_size, size_t
         ctx->heap.old_heap_end = saved_old_heap_end;
         ctx->heap.high_water_mark = ctx->heap.heap_ptr;
         ctx->gc_count++;
+        ctx->heap_slack_limit = HEAP_SLACK_LIMIT_UNCHECKED;
 
         memory_destroy_heap_fragment(old_root_fragment);
 

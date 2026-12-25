@@ -5979,69 +5979,36 @@ resolve_bif_func_ptr(MMod, MSt0, Bif) ->
             MMod:call_primitive(MSt0, ?PRIM_GET_IMPORTED_BIF, [jit_state, Bif])
     end.
 
-%% OP_TEST_HEAP: measured 2026-06-11 on x86_64, inlining the free-space
-%% corridor check (read_avail_heap_memory + if_block, with the C helper as
-%% slow path) is a net LOSS on the AOT benchmark: the helper call is cheap
-%% (hot and well-predicted) while the per-site inline check and duplicated
-%% slow-path call sites cost icache (pingpong +10-25%, total +3-4%, both for
-%% the corridor variant and a slimmed GC-direction-only variant). Keep the
-%% plain call there.
+%% OP_TEST_HEAP. The primitive is needed when there is not enough room, but also
+%% to ask the growth strategy whether to shrink the heap, or to merge heap
+%% fragments. It only does so when more than 64 times HeapNeed is free, once
+%% after a collection or when a fragment is attached.
 %%
-%% On aarch64 (gated on read_avail_heap_memory + the '(uint)>' condition)
-%% the corridor check is folded into a single compare: with
-%% Diff = avail - need (unsigned), need <= avail <= 64 * need is exactly
-%% Diff <=(unsigned) 63 * need, so the fast path is 3 loads, a sub, a cmp
-%% and one predicted branch over the slow call.
+%% ctx->heap_slack_limit is what can be free besides HeapNeed without calling
+%% the primitive. When there is not enough room, the difference is negative,
+%% that is above the limit as both are compared as unsigned integers. The
+%% primitive is called from the module tail: a backend that exports
+%% read_avail_heap_memory/1 must have add_deferred_stub/2.
 op_test_heap(MMod, MSt0, HeapNeed, Live) when is_integer(HeapNeed) ->
-    %% Gate on read_shrink_probe_mismatch, the helper this fast path needs:
-    %% backends that measured the inline corridor check as a loss (x86_64,
-    %% where the well-predicted helper call beat the icache cost of the
-    %% per-site check) opt out by not exporting it.
-    case erlang:function_exported(MMod, read_shrink_probe_mismatch, 1) of
+    case erlang:function_exported(MMod, read_avail_heap_memory, 1) of
         true ->
-            WordSize = MMod:word_size(),
-            SignBit = WordSize * 8 - 1,
-            NeedBytes = HeapNeed * WordSize,
-            %% HEAP_NEED_GC_SHRINK_THRESHOLD_COEFF in memory.h
-            Bound = 63 * NeedBytes,
-            {MSt1, AvailReg} = MMod:read_avail_heap_memory(MSt0),
-            MSt2 = MMod:sub(MSt1, AvailReg, NeedBytes),
-            MSt3 = MMod:if_block(MSt2, {AvailReg, '(uint)>', Bound}, fun(BSt0) ->
-                %% Outside the corridor. Oversized heaps (the common miss:
-                %% avail > 64 * need after a growth spurt) can still skip
-                %% the call when the shrink probe already ran for this
-                %% root block; undersized ones (Diff negative, sign bit
-                %% set) must always call. Fold both into one test:
-                %% probe_mismatch | (Diff >> sign bit) is zero exactly when
-                %% the call can be skipped.
-                {BSt1, ProbeReg} = MMod:read_shrink_probe_mismatch(BSt0),
-                %% Backends whose ALU ops carry a shift on their second source
-                %% do the copy, the shift and the or in one instruction.
-                BSt5 =
-                    case erlang:function_exported(MMod, or_shifted_arith, 4) of
-                        true ->
-                            MMod:or_shifted_arith(BSt1, ProbeReg, AvailReg, SignBit);
-                        false ->
-                            {BSt2, DiffCopy} = MMod:copy_to_native_register(BSt1, AvailReg),
-                            {BSt3, SignReg} = MMod:shift_right_arith(
-                                BSt2, {free, DiffCopy}, SignBit
-                            ),
-                            BSt4 = MMod:or_(BSt3, ProbeReg, SignReg),
-                            MMod:free_native_registers(BSt4, [SignReg])
-                    end,
-                MMod:if_block(BSt5, {{free, ProbeReg}, '(uint)>', 0}, fun(CSt0) ->
-                    {CSt1, ResultReg} = MMod:call_primitive(CSt0, ?PRIM_TEST_HEAP, [
-                        ctx, jit_state, HeapNeed, Live
-                    ]),
-                    handle_error_if({'(bool)', {free, ResultReg}, '==', false}, MMod, CSt1)
-                end)
-            end),
-            MMod:free_native_registers(MSt3, [AvailReg]);
+            outlined_cold_arm(
+                MMod,
+                MSt0,
+                fun(CSt, Site) -> op_test_heap_call(MMod, CSt, HeapNeed, Live, Site) end,
+                fun(HSt0, Cold) ->
+                    {HSt1, AvailReg} = MMod:read_avail_heap_memory(HSt0),
+                    HSt2 = MMod:sub(HSt1, AvailReg, HeapNeed * MMod:word_size()),
+                    cond_jump_to_label(
+                        {{free, AvailReg}, '(uint)>=', heap_slack_limit}, Cold, MMod, HSt2
+                    )
+                end
+            );
         false ->
-            op_test_heap_call(MMod, MSt0, HeapNeed, Live)
+            op_test_heap_call(MMod, MSt0, HeapNeed, Live, offset)
     end;
 op_test_heap(MMod, MSt0, HeapNeed, Live) ->
-    op_test_heap_call(MMod, MSt0, HeapNeed, Live).
+    op_test_heap_call(MMod, MSt0, HeapNeed, Live, offset).
 
 %% Emit OP_RETURN's intra-module fast path for backends whose cp stores a code
 %% offset: compare the cp's module against the executing one and, when they
@@ -6164,11 +6131,11 @@ op_call_fun(MMod, MSt0, Reg, ArgsCount) ->
             ])
     end.
 
-op_test_heap_call(MMod, MSt0, HeapNeed, Live) ->
+op_test_heap_call(MMod, MSt0, HeapNeed, Live, SiteOffset) ->
     {MSt1, ResultReg} = MMod:call_primitive(MSt0, ?PRIM_TEST_HEAP, [
         ctx, jit_state, HeapNeed, Live
     ]),
-    handle_error_if({'(bool)', {free, ResultReg}, '==', false}, MMod, MSt1).
+    handle_error_if({'(bool)', {free, ResultReg}, '==', false}, MMod, MSt1, SiteOffset).
 
 %% Allocate a Size-element tuple, returning the UNTAGGED boxed pointer in a
 %% native register; the caller stores elements 1..Size and re-tags. The tuple

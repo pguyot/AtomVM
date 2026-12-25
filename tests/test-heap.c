@@ -874,6 +874,86 @@ void test_termmap_champ(void)
     globalcontext_destroy(glb);
 }
 
+// heap_slack_limit is what native code tests to skip the primitive: if it was
+// not set after a collection or when a fragment is attached, the heap would not
+// be shrunk or the fragment would not be merged.
+static void test_heap_slack_limit(void)
+{
+    GlobalContext *glb = globalcontext_new();
+    Context *ctx = context_new(glb);
+    ctx->heap_growth_strategy = MinimumHeapGrowth;
+
+    // test_heap shrinks a heap where more than 64 times what it needs is free,
+    // and it needs at least two words.
+    const size_t threshold = 2 * HEAP_NEED_GC_SHRINK_THRESHOLD_COEFF;
+    assert((threshold - 2) * sizeof(term) < HEAP_SLACK_LIMIT_UNCHECKED);
+    assert((threshold + 1 - 2) * sizeof(term) >= HEAP_SLACK_LIMIT_UNCHECKED);
+    for (size_t need = 2; need < 1000; need++) {
+        assert((HEAP_NEED_GC_SHRINK_THRESHOLD_COEFF * need + 1 - need) * sizeof(term) >= HEAP_SLACK_LIMIT_UNCHECKED);
+    }
+    // There is not enough room when the difference is negative
+    assert(((uintptr_t) 0) - sizeof(term) >= HEAP_SLACK_LIMIT_CHECKED);
+    assert(HEAP_SLACK_LIMIT_CHECKED > HEAP_SLACK_LIMIT_UNCHECKED);
+
+    // New heap
+    assert(ctx->heap_slack_limit == HEAP_SLACK_LIMIT_UNCHECKED);
+
+    // Full collection
+    ctx->heap_slack_limit = HEAP_SLACK_LIMIT_CHECKED;
+    ctx->fullsweep_after = 0;
+    enum MemoryGCResult res = memory_ensure_free(ctx, 200);
+    assert(res == MEMORY_GC_OK);
+    assert(ctx->gc_count == 0);
+    assert(ctx->heap_slack_limit == HEAP_SLACK_LIMIT_UNCHECKED);
+
+    // No collection
+    ctx->heap_slack_limit = HEAP_SLACK_LIMIT_CHECKED;
+    res = memory_ensure_free(ctx, 100);
+    assert(res == MEMORY_GC_OK);
+    assert(ctx->heap_slack_limit == HEAP_SLACK_LIMIT_CHECKED);
+
+    // Minor collection
+    ctx->fullsweep_after = 65535;
+    res = memory_ensure_free(ctx, 400);
+    assert(res == MEMORY_GC_OK);
+    assert(ctx->gc_count == 1);
+    assert(ctx->heap_slack_limit == HEAP_SLACK_LIMIT_UNCHECKED);
+
+    // Collection that shrinks the heap
+    ctx->heap_slack_limit = HEAP_SLACK_LIMIT_CHECKED;
+    ctx->fullsweep_after = 0;
+    res = memory_ensure_free_opt(ctx, 300, MEMORY_CAN_SHRINK);
+    assert(res == MEMORY_GC_OK);
+    assert(context_avail_free_memory(ctx) == 300);
+    assert(ctx->heap_slack_limit == HEAP_SLACK_LIMIT_UNCHECKED);
+
+    // Forced collection, as with erlang:garbage_collect/0
+    ctx->heap_slack_limit = HEAP_SLACK_LIMIT_CHECKED;
+    res = memory_ensure_free_opt(ctx, 0, MEMORY_FORCE_SHRINK);
+    assert(res == MEMORY_GC_OK);
+    assert(ctx->heap_slack_limit == HEAP_SLACK_LIMIT_UNCHECKED);
+
+    // Attached fragment
+    ctx->heap_slack_limit = HEAP_SLACK_LIMIT_CHECKED;
+    context_fragment_attached(ctx);
+    assert(ctx->heap_slack_limit == HEAP_SLACK_LIMIT_UNCHECKED);
+
+    // New root fragment: the stack is in another one
+    res = memory_ensure_free_opt(ctx, 1, MEMORY_NO_GC);
+    assert(res == MEMORY_GC_OK);
+    assert(ctx->heap.root->next != NULL);
+    assert(ctx->heap_slack_limit == HEAP_SLACK_LIMIT_NO_STACK);
+    context_fragment_attached(ctx);
+    assert(ctx->heap_slack_limit == HEAP_SLACK_LIMIT_NO_STACK);
+    res = memory_ensure_free(ctx, 1);
+    assert(res == MEMORY_GC_OK);
+    assert(ctx->heap.root->next == NULL);
+    assert(ctx->heap_slack_limit == HEAP_SLACK_LIMIT_UNCHECKED);
+
+    context_destroy(ctx);
+    globalcontext_destroy(glb);
+}
+
 int main(int argc, char **argv)
 {
     UNUSED(argc);
@@ -892,6 +972,7 @@ int main(int argc, char **argv)
     test_generational_gc_can_shrink_keeps_old_heap();
     test_fullsweep_after_large();
     test_generational_gc_fragment_swap();
+    test_heap_slack_limit();
 
     return EXIT_SUCCESS;
 }

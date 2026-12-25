@@ -223,8 +223,8 @@ _Static_assert(offsetof(Context, heap.heap_ptr) == 0x18,
     "heap_ptr is at ctx+0x18 in 64-bit jit backends");
 _Static_assert(offsetof(Context, heap.heap_end) == 0x20,
     "heap_end is at ctx+0x20 in 64-bit jit backends");
-_Static_assert(offsetof(Context, shrink_probe_heap_end) == 0x1A0,
-    "shrink_probe_heap_end is at ctx+0x1A0 in 64-bit jit backends");
+_Static_assert(offsetof(Context, heap_slack_limit) == 0x1A0,
+    "heap_slack_limit is at ctx+0x1A0 in 64-bit jit backends");
 #if JIT_ARCH_TARGET != JIT_ARCH_XTENSA
 _Static_assert(offsetof(struct JITState, cp_base) == 0x28,
     "cp_base is at jit_state+0x28 in 64-bit jit backends");
@@ -348,17 +348,15 @@ _Static_assert(offsetof(JITState, fr) == 0xC, "jit_state->fr is 0xC in 32-bit ba
 // The inline allocation fast paths read the heap fields at hard-coded offsets
 // here too (jit_arm32.erl's ?HEAP_ROOT and ?HEAP_PTR, jit_riscv32.erl's
 // ?HEAP_PTR_OFFSET); they differ from the 64-bit ones asserted above, so they
-// need their own assertions. shrink_probe_heap_end and cp_base are asserted
-// with them so that extending the inlined test_heap corridor check to a
-// 32-bit backend starts from checked offsets.
+// need their own assertions, like heap_slack_limit and cp_base.
 _Static_assert(offsetof(Context, heap.root) == 0x4,
     "heap fragments root is at ctx+0x4 in 32-bit jit backends");
 _Static_assert(offsetof(Context, heap.heap_ptr) == 0xC,
     "heap_ptr is at ctx+0xC in 32-bit jit backends");
 _Static_assert(offsetof(Context, heap.heap_end) == 0x10,
     "heap_end is at ctx+0x10 in 32-bit jit backends");
-_Static_assert(offsetof(Context, shrink_probe_heap_end) == 0xDC,
-    "shrink_probe_heap_end is at ctx+0xDC in 32-bit jit backends");
+_Static_assert(offsetof(Context, heap_slack_limit) == 0xDC,
+    "heap_slack_limit is at ctx+0xDC in 32-bit jit backends");
 // xtensa's JITState carries an extra code_base pointer before cp_base, so it
 // is one word further along there (the 64-bit block excludes it for the same
 // reason).
@@ -1280,25 +1278,21 @@ static bool jit_test_heap(Context *ctx, JITState *jit_state, uint32_t heap_need,
             return false;
         }
         // otherwise, there is enough space for the needed heap, but there might
-        // more more than necessary.  In that case, try to shrink the heap.
-    } else if (heap_free > heap_need * HEAP_NEED_GC_SHRINK_THRESHOLD_COEFF) {
-        // Skip the probe while the heap is unchanged since the last one:
-        // allocations only decrease free space, so the growth strategy
-        // would keep deciding no-GC. (A varying heap_need can re-create
-        // shrink headroom; missing that merely defers the shrink to the
-        // next real GC.)
-        if (ctx->heap.root->next == NULL && ctx->heap.heap_end == ctx->shrink_probe_heap_end) {
-            return true;
-        }
+        // more more than necessary.  In that case, try to shrink the heap,
+        // unless it was already tried since the last collection. (A smaller
+        // heap_need can make it worth shrinking later; missing that merely
+        // defers it to the next collection.)
+        //
+        // The backends that inline test_heap only call this when there is not
+        // enough room, or when it can be worth looking at the heap.
+    } else if (heap_free > heap_need * HEAP_NEED_GC_SHRINK_THRESHOLD_COEFF && ctx->heap_slack_limit != HEAP_SLACK_LIMIT_CHECKED) {
         TRIM_LIVE_REGS(live_registers);
         if (UNLIKELY(memory_ensure_free_with_roots(ctx, heap_need * (HEAP_NEED_GC_SHRINK_THRESHOLD_COEFF / 2), live_registers, ctx->x, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
             TRACE("Unable to ensure free memory.  heap_need=%" PRIu32 "\n", heap_need);
             set_error(ctx, jit_state, 0, OUT_OF_MEMORY_ATOM);
             return false;
         }
-        if (ctx->heap.root->next == NULL) {
-            ctx->shrink_probe_heap_end = ctx->heap.heap_end;
-        }
+        ctx->heap_slack_limit = HEAP_SLACK_LIMIT_CHECKED;
     }
     return true;
 }
@@ -1329,6 +1323,7 @@ static inline void jit_count_fragment(Context *ctx, const HeapFragment *previous
     // Without previous fragments, those counted so far were merged by a
     // collection.
     ctx->fragments_size = (previous != NULL ? ctx->fragments_size : 0) + size;
+    context_fragment_attached(ctx);
 }
 
 static inline void jit_attach_fragment(Context *ctx, Heap *heap)
@@ -3385,14 +3380,13 @@ static term jit_put_map_assoc_one(Context *ctx, JITState *jit_state, term src, t
 // Whether a single-key map update can go straight to the update: there is room
 // for it, there are no fragments to merge, and no extended registers to trim.
 //
-// The probe keeps memory_ensure_free's shrinking policy: this returns false the
-// first time the heap block is used, so that the growth strategy is consulted,
-// and only skips the consultation once it has decided to keep the block (see
-// jit_test_heap).
+// This keeps memory_ensure_free's shrinking policy: it returns false when the
+// growth strategy was not asked whether to shrink the heap since the last
+// collection, or when fragments were attached since then (see jit_test_heap).
 static inline bool jit_put_map_one_has_room(Context *ctx, size_t heap_need)
 {
-    return ctx->heap.heap_end == ctx->shrink_probe_heap_end && ctx->heap.root->next == NULL
-        && context_avail_free_memory(ctx) >= heap_need && list_is_empty(&ctx->extended_x_regs);
+    return ctx->heap_slack_limit == HEAP_SLACK_LIMIT_CHECKED && context_avail_free_memory(ctx) >= heap_need
+        && list_is_empty(&ctx->extended_x_regs);
 }
 
 // The slow side of the above: trim the extended registers and make room, which
@@ -3416,7 +3410,7 @@ static NOINLINE bool jit_put_map_one_make_room(Context *ctx, JITState *jit_state
     }
     memcpy(ctx->x, roots, live * sizeof(term));
     memcpy(operands, roots + live, 3 * sizeof(term));
-    ctx->shrink_probe_heap_end = ctx->heap.heap_end;
+    ctx->heap_slack_limit = HEAP_SLACK_LIMIT_CHECKED;
     return true;
 }
 

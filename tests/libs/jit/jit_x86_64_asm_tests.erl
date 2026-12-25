@@ -577,6 +577,12 @@ ja_rel32_test_() ->
         ?_assertEqual({2, <<16#0F, 16#87, 16#C8, 0, 0, 0>>}, jit_x86_64_asm:ja_rel32(206))
     ].
 
+jae_rel32_test_() ->
+    [
+        ?_assertEqual({2, <<16#0F, 16#83, 0:32/little>>}, jit_x86_64_asm:jae_rel32(6)),
+        ?_assertEqual({2, <<16#0F, 16#83, 16#C8, 0, 0, 0>>}, jit_x86_64_asm:jae_rel32(206))
+    ].
+
 jl_rel32_test_() ->
     [
         ?_assertEqual({2, <<16#0F, 16#8C, 0:32/little>>}, jit_x86_64_asm:jl_rel32(6)),
@@ -706,6 +712,19 @@ andl_test_() ->
 
 cmpq_test_() ->
     [
+        ?_assertAsmEqual(
+            <<16#49, 16#3B, 16#86, 16#1A0:32/little>>,
+            "cmpq 0x1a0(%r14),%rax",
+            jit_x86_64_asm:cmpq({16#1A0, r14}, rax)
+        ),
+        ?_assertAsmEqual(
+            <<16#4D, 16#3B, 16#5E, 16#08>>,
+            "cmpq 0x8(%r14),%r11",
+            jit_x86_64_asm:cmpq({8, r14}, r11)
+        ),
+        ?_assertAsmEqual(
+            <<16#48, 16#3B, 16#00>>, "cmpq (%rax),%rax", jit_x86_64_asm:cmpq({0, rax}, rax)
+        ),
         ?_assertAsmEqual(<<16#48, 16#39, 16#C1>>, "cmpq %rax, %rcx", jit_x86_64_asm:cmpq(rax, rcx)),
         ?_assertAsmEqual(<<16#49, 16#39, 16#C2>>, "cmpq %rax, %r10", jit_x86_64_asm:cmpq(rax, r10)),
         ?_assertAsmEqual(<<16#49, 16#39, 16#C3>>, "cmpq %rax, %r11", jit_x86_64_asm:cmpq(rax, r11)),

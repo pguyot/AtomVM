@@ -47,3 +47,8 @@
 -define(LOAD_FAR_LITERAL_OPCODES,
     <<64, 16#47, 16#E8, 16#D0, 16#04>>
 ).
+
+%% test_heap 2 1
+-define(TEST_HEAP_OPCODES,
+    <<16, 16#20, 16#10>>
+).

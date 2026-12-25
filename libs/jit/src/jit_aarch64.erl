@@ -61,7 +61,6 @@
     move_array_elements_pair/5,
     move_to_vm_registers_pair/4,
     move_to_array_elements_pair/5,
-    or_shifted_arith/4,
     get_array_elements_pair/3,
     extract_bits/4,
     copy_array_elements/5,
@@ -130,7 +129,6 @@
     shift_left_reg/3,
     read_avail_heap_memory/1,
     read_heap_fragments/1,
-    read_shrink_probe_mismatch/1,
     allocate_frame_fast/2,
     shift_right_arith/3,
     decrement_reductions_and_maybe_schedule_next/1,
@@ -324,6 +322,7 @@
     | {'(bool)', maybe_free_aarch64_register(), '==', false}
     | {'(bool)', maybe_free_aarch64_register(), '!=', false}
     | {'(unsigned)', maybe_free_aarch64_register(), '<', aarch64_register()}
+    | {{free, aarch64_register()}, '(uint)>=', heap_slack_limit}
     | {maybe_free_aarch64_register(), '&', non_neg_integer(), '!=', integer()}
     | {{free, aarch64_register()}, '==', {free, aarch64_register()}}.
 
@@ -372,6 +371,7 @@
 -define(HEAP_PTR, {?CTX_REG, 16#18}).
 -define(X_REG(N), {?CTX_REG, 16#58 + (N * ?WORD_SIZE)}).
 -define(CP, {?CTX_REG, 16#E0}).
+-define(HEAP_SLACK_LIMIT, {?CTX_REG, 16#1A0}).
 -define(FP_REGS, {?JITSTATE_REG, 16#18}).
 -define(FP_REG_OFFSET(State, F),
     (F *
@@ -2222,6 +2222,18 @@ if_block_cond(
     State1 = if_block_free_reg(RegOrTuple, State0),
     State2 = State1#state{stream = Stream1},
     {State2, ge, byte_size(I1)};
+% See jit:op_test_heap/4
+if_block_cond(
+    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State0,
+    {{free, Reg} = RegTuple, '(uint)>=', heap_slack_limit}
+) ->
+    Temp = first_avail(jit_regs:available_regs(Regs0)),
+    I1 = jit_aarch64_asm:ldr(Temp, ?HEAP_SLACK_LIMIT),
+    I2 = jit_aarch64_asm:cmp(Reg, Temp),
+    I3 = jit_aarch64_asm:bcc(cc, 0),
+    Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary, I3/binary>>),
+    State1 = State0#state{stream = Stream1, regs = jit_regs:invalidate_reg(Regs0, Temp)},
+    {if_block_free_reg(RegTuple, State1), cc, byte_size(I1) + byte_size(I2)};
 if_block_cond(
     #state{stream_module = StreamModule, stream = Stream0} = State0,
     {'(unsigned)', RegOrTuple, '<', RegB}
@@ -4492,24 +4504,6 @@ get_array_elements_pair_slow(State0, Reg, Index) ->
     {State2, R1, R2}.
 
 %%-----------------------------------------------------------------------------
-%% @doc `Dest = Dest bor (Src asr Shift)' in one instruction.
-%%
-%% AArch64 ALU instructions carry a shift on their second source at no cost, so
-%% a shift feeding an ORR does not need its own instruction -- nor does the copy
-%% the two-operand shift would otherwise need, since the shifted-register form
-%% reads Src without destroying it.
-%% @end
-%%-----------------------------------------------------------------------------
--spec or_shifted_arith(state(), aarch64_register(), aarch64_register(), 0..63) -> state().
-or_shifted_arith(
-    #state{stream_module = SM, stream = Stream0, regs = Regs0} = State0, Dest, Src, Shift
-) when ?IS_GPR(Dest), ?IS_GPR(Src), is_integer(Shift) ->
-    I = jit_aarch64_asm:orr_asr(Dest, Dest, Src, Shift),
-    State0#state{
-        stream = SM:append(Stream0, I), regs = jit_regs:invalidate_reg(Regs0, Dest)
-    }.
-
-%%-----------------------------------------------------------------------------
 %% @doc `(Value bsr Lsb) band ((1 bsl Width) - 1)' in one `ubfx'.
 %%
 %% Saves the mask-then-shift pair the frontend would otherwise emit.
@@ -5447,40 +5441,6 @@ read_heap_fragments(
     I2 = jit_aarch64_asm:ldr(Reg, {Reg, 0}),
     Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary>>),
     Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
-    {
-        State#state{stream = Stream1, regs = jit_regs:alloc_reg(Regs1, reg_bit(Reg))},
-        Reg
-    }.
-
-%% ctx->heap.root->next | (ctx->heap.heap_end ^ ctx->shrink_probe_heap_end),
-%% in a freshly allocated register: zero exactly when no heap fragments are
-%% pending and the shrink probe already ran for this root block, i.e. when a
-%% test_heap whose free space exceeds the shrink corridor can skip the
-%% primitive call entirely (mirrors the probe short-circuit in jit_test_heap).
--spec read_shrink_probe_mismatch(state()) -> {state(), aarch64_register()}.
-read_shrink_probe_mismatch(
-    #state{
-        stream_module = StreamModule,
-        stream = Stream0,
-        regs = Regs0
-    } = State
-) ->
-    Available = jit_regs:available_regs(Regs0),
-    Reg = first_avail(Available),
-    Tmp1 = first_avail(Available band (bnot reg_bit(Reg))),
-    Tmp2 = first_avail(Available band (bnot (reg_bit(Reg) bor reg_bit(Tmp1)))),
-    I1 = jit_aarch64_asm:ldr(Reg, {?CTX_REG, 16#8}),
-    I2 = jit_aarch64_asm:ldr(Reg, {Reg, 0}),
-    I3 = jit_aarch64_asm:ldr(Tmp1, {?CTX_REG, 16#20}),
-    I4 = jit_aarch64_asm:ldr(Tmp2, {?CTX_REG, 16#1A0}),
-    I5 = jit_aarch64_asm:eor(Tmp1, Tmp1, Tmp2),
-    I6 = jit_aarch64_asm:orr(Reg, Reg, Tmp1),
-    Stream1 = StreamModule:append(
-        Stream0, <<I1/binary, I2/binary, I3/binary, I4/binary, I5/binary, I6/binary>>
-    ),
-    Regs1 = jit_regs:invalidate_reg(
-        jit_regs:invalidate_reg(jit_regs:invalidate_reg(Regs0, Reg), Tmp1), Tmp2
-    ),
     {
         State#state{stream = Stream1, regs = jit_regs:alloc_reg(Regs1, reg_bit(Reg))},
         Reg

@@ -1227,6 +1227,7 @@ static term module_decode_record_default_bigint(Context *ctx, const uint8_t *pc)
             return term_invalid_term();
         }
         memory_heap_append_heap(&ctx->heap, &heap);
+        context_fragment_attached(ctx);
         return term_make_maybe_boxed_int64(value, &heap);
     }
 
@@ -1239,6 +1240,7 @@ static term module_decode_record_default_bigint(Context *ctx, const uint8_t *pc)
     term bigint_term = term_create_uninitialized_bigint(intn_data_size, (term_integer_sign_t) sign, &heap);
     term_initialize_bigint(bigint_term, bigint, (size_t) count, rounded_res_len);
     memory_heap_append_heap(&ctx->heap, &heap);
+    context_fragment_attached(ctx);
     return bigint_term;
 }
 
@@ -1313,6 +1315,7 @@ term module_decode_record_default(Module *mod, Context *ctx, const uint8_t *pc)
                     return term_invalid_term();
                 }
                 memory_heap_append_heap(&ctx->heap, &heap);
+                context_fragment_attached(ctx);
                 return term_make_maybe_boxed_int64(value, &heap);
             }
             return term_invalid_term();

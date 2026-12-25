@@ -106,7 +106,6 @@
     heap_bump_alloc/2,
     supports_select_val_ranges/0,
     read_avail_heap_memory/1,
-    read_shrink_probe_mismatch/1,
     get_list_head_tail/4,
     call_primitive_direct/3,
     call_ext_last_direct/5,
@@ -261,6 +260,7 @@
     | {'(bool)', maybe_free_riscv32_register(), '==', false}
     | {'(bool)', maybe_free_riscv32_register(), '!=', false}
     | {'(unsigned)', maybe_free_riscv32_register(), '<', riscv32_register()}
+    | {{free, riscv32_register()}, '(uint)>=', heap_slack_limit}
     | {maybe_free_riscv32_register(), '&', non_neg_integer(), '!=', integer()}
     | {{free, riscv32_register()}, '==', {free, riscv32_register()}}.
 
@@ -284,11 +284,8 @@
 -define(E_REG, s4).
 %% ctx->heap.heap_ptr, for inline bump allocation.
 -define(HEAP_PTR_OFFSET, 16#C).
-%% ctx->heap.root, ctx->heap.heap_end and ctx->shrink_probe_heap_end, for the
-%% inlined test_heap corridor check (offsets asserted in jit.c).
--define(HEAP_ROOT_OFFSET, 16#4).
--define(HEAP_END_OFFSET, 16#10).
--define(SHRINK_PROBE_OFFSET, 16#DC).
+%% ctx->heap_slack_limit, for test_heap (offset asserted in jit.c).
+-define(HEAP_SLACK_LIMIT_OFFSET, 16#DC).
 -define(Y_REGS, {?CTX_REG, 16#28}).
 -define(X_REG(N), {?CTX_REG, 16#2C + (N * 4)}).
 -define(CP, {?CTX_REG, 16#70}).

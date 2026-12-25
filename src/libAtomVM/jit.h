@@ -433,7 +433,7 @@ enum TrapAndLoadResult
 #define JIT_PUT_MAP_EXACT_ERROR ((term) 1)
 #define JIT_PUT_MAP_EXACT_KEY_NOT_FOUND ((term) 3)
 
-#define JIT_FORMAT_VERSION 14
+#define JIT_FORMAT_VERSION 15
 
 #define JIT_VARIANT_PIC 1
 #define JIT_VARIANT_FLOAT32 2

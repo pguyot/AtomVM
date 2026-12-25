@@ -3649,6 +3649,46 @@ root_counts0([MovR1, MovR2 | Tail], Counts) ->
 root_counts0(_, _Counts) ->
     [].
 
+%% test_heap 2 1: ctx->heap_slack_limit is compared with what is free besides
+%% the 2 words, and the call of the primitive is after the function. The code
+%% after the branch is the handler of the final OP_INT_CALL_END.
+test_heap_test() ->
+    Code = jit_tests_common:compile_opcodes(?BACKEND, ?TEST_HEAP_OPCODES),
+    Dump =
+        <<
+            "   0:\tcb1602e7 \tsub\tx7, x23, x22\n"
+            "   4:\td10040e7 \tsub\tx7, x7, #0x10\n"
+            "   8:\tf940d2a8 \tldr\tx8, [x21, #0x1a0]\n"
+            "   c:\teb0800ff \tcmp\tx7, x8\n"
+            "  10:\t540000c2 \tb.hs\t0x28\n"
+            "  14:\tf9402a87 \tldr\tx7, [x20, #0x50]\n"
+            "  18:\tf9000eb6 \tstr\tx22, [x21, #0x18]\n"
+            "  1c:\tf9002ab7 \tstr\tx23, [x21, #0x50]\n"
+            "  20:\tb9001278 \tstr\tw24, [x19, #0x10]\n"
+            "  24:\td61f00e0 \tbr\tx7\n"
+            "  28:\tf9403290 \tldr\tx16, [x20, #0x60]\n"
+            "  2c:\td2800040 \tmov\tx0, #0x2\n"
+            "  30:\td2800021 \tmov\tx1, #0x1\n"
+            "  34:\tf9000eb6 \tstr\tx22, [x21, #0x18]\n"
+            "  38:\tf9002ab7 \tstr\tx23, [x21, #0x50]\n"
+            "  3c:\td63f0200 \tblr\tx16\n"
+            "  40:\tf9401a7e \tldr\tx30, [x19, #0x30]\n"
+            "  44:\tf9400eb6 \tldr\tx22, [x21, #0x18]\n"
+            "  48:\tf9402ab7 \tldr\tx23, [x21, #0x50]\n"
+            "  4c:\ta945eab9 \tldp\tx25, x26, [x21, #0x58]\n"
+            "  50:\ta946f2bb \tldp\tx27, x28, [x21, #0x68]\n"
+            "  54:\t36000040 \ttbz\tw0, #0x0, 0x5c\n"
+            "  58:\t17ffffef \tb\t0x14\n"
+            "  5c:\td2800407 \tmov\tx7, #0x20\n"
+            "  60:\tf9401a88 \tldr\tx8, [x20, #0x30]\n"
+            "  64:\taa0703e0 \tmov\tx0, x7\n"
+            "  68:\tf9000eb6 \tstr\tx22, [x21, #0x18]\n"
+            "  6c:\tf9002ab7 \tstr\tx23, [x21, #0x50]\n"
+            "  70:\tb9001278 \tstr\tw24, [x19, #0x10]\n"
+            "  74:\td61f0100 \tbr\tx8"
+        >>,
+    ?assertStream(aarch64, Dump, Code).
+
 load_literal_test_() ->
     [
         {"two literals", fun() ->

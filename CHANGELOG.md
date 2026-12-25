@@ -207,6 +207,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   aarch64 backend already did, instead of calling the runtime helper at every site: with
   `heap_ptr` and `e` in pinned registers the check is four ALU instructions and one
   predicted branch. ESTONE gains 10.7% and the benchmark app 3.1% on x86_64
+- The aarch64, x86_64, arm32, riscv32 and riscv64 JIT backends now check with a single comparison
+  whether `test_heap` has to call the runtime, and do so from the end of the module, which reduces
+  the size of generated code by 2.8% to 3.4%
 - `ets:info/2` now raises `badarg` for an item it does not know, as OTP does, instead of
   answering `undefined`: that answer is reserved for a table that does not exist, and
   overloading it made a missing item indistinguishable from a missing table

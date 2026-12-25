@@ -722,20 +722,42 @@ read_heap_fragments_test() ->
         >>,
     ?assertStream(x86_64, Dump, Stream).
 
-read_shrink_probe_mismatch_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
-    {State1, rax} = ?BACKEND:read_shrink_probe_mismatch(State0),
-    Stream = ?BACKEND:stream(State1),
+%% test_heap 2 1: ctx->heap_slack_limit is compared with what is free besides
+%% the 2 words, and the call of the primitive is after the function. The code
+%% after the branch is the handler of the final OP_INT_CALL_END.
+test_heap_test() ->
+    Code = jit_tests_common:compile_opcodes(?BACKEND, ?TEST_HEAP_OPCODES),
     Dump =
         <<
-            "   0:\t49 8b 46 08          \tmov    0x8(%r14),%rax\n"
-            "   4:\t48 8b 00             \tmov    (%rax),%rax\n"
-            "   7:\t4d 8b 5e 20          \tmov    0x20(%r14),%r11\n"
-            "   b:\t4d 8b 96 a0 01 00 00 \tmov    0x1a0(%r14),%r10\n"
-            "  12:\t4d 31 d3             \txor    %r10,%r11\n"
-            "  15:\t4c 09 d8             \tor     %r11,%rax"
+            "   0:\t4c 89 f8             \tmov    %r15,%rax\n"
+            "   3:\t4c 29 e0             \tsub    %r12,%rax\n"
+            "   6:\t48 83 e8 10          \tsub    $0x10,%rax\n"
+            "   a:\t49 3b 86 a0 01 00 00 \tcmp    0x1a0(%r14),%rax\n"
+            "  11:\t0f 83 0b 00 00 00    \tjae    0x22\n"
+            "  17:\t4d 89 66 18          \tmov    %r12,0x18(%r14)\n"
+            "  1b:\t4d 89 7e 50          \tmov    %r15,0x50(%r14)\n"
+            "  1f:\tff 63 50             \tjmp    *0x50(%rbx)\n"
+            "  22:\t50                   \tpush   %rax\n"
+            "  23:\tbf 02 00 00 00       \tmov    $0x2,%edi\n"
+            "  28:\tbe 01 00 00 00       \tmov    $0x1,%esi\n"
+            "  2d:\t4d 89 66 18          \tmov    %r12,0x18(%r14)\n"
+            "  31:\t4d 89 7e 50          \tmov    %r15,0x50(%r14)\n"
+            "  35:\t48 8b 43 60          \tmov    0x60(%rbx),%rax\n"
+            "  39:\tff d0                \tcall   *%rax\n"
+            "  3b:\t41 5b                \tpop    %r11\n"
+            "  3d:\t4d 8b 66 18          \tmov    0x18(%r14),%r12\n"
+            "  41:\t4d 8b 7e 50          \tmov    0x50(%r14),%r15\n"
+            "  45:\t84 c0                \ttest   %al,%al\n"
+            "  47:\t75 05                \tjne    0x4e\n"
+            "  49:\te9 02 00 00 00       \tjmp    0x50\n"
+            "  4e:\teb c7                \tjmp    0x17\n"
+            "  50:\tb8 23 00 00 00       \tmov    $0x23,%eax\n"
+            "  55:\t48 89 c7             \tmov    %rax,%rdi\n"
+            "  58:\t4d 89 66 18          \tmov    %r12,0x18(%r14)\n"
+            "  5c:\t4d 89 7e 50          \tmov    %r15,0x50(%r14)\n"
+            "  60:\tff 63 30             \tjmp    *0x30(%rbx)"
         >>,
-    ?assertStream(x86_64, Dump, Stream).
+    ?assertStream(x86_64, Dump, Code).
 
 allocate_frame_fast_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
