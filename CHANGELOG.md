@@ -392,6 +392,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed JIT code giving the garbage collector terms that no longer exist as roots, which could hang or
   crash the VM, when a function has 17 or more live registers
 - Fixed a process that exited before ever being scheduled staying in the scheduler's process list
+- Fixed JIT code crashing when it returns from a function that tests if an x register from x16 on,
+  such as the 17th argument, is a map, a float, a tuple or a fun
 - Fixed x86_64 JIT `if_else_block` emitting a `rel8` jump to skip the false block, which silently overflowed (and corrupted control flow) when that block exceeded 127 bytes, e.g. inline small-integer arithmetic with a bignum first operand
 - Fixed a bug where AtomVM could only have 256 loaded modules
 - Fixed JIT code writing to a wrong address, or crashing, when `swap` or `bs_get_tail` had an operand

@@ -467,6 +467,8 @@ compile_erlang(test_pids_ordering)
 compile_erlang(test_list_match)
 compile_erlang(test_match)
 compile_erlang(test_ordering_0)
+compile_erlang(test_extended_type_test)
+compile_erlang(test_extended_type_test_ext)
 compile_erlang(test_ordering_1)
 compile_erlang(test_improper_cmp)
 compile_erlang(profile_smoke)
@@ -1110,6 +1112,8 @@ set(erlang_test_beams
     test_list_match.beam
     test_match.beam
     test_ordering_0.beam
+    test_extended_type_test.beam
+    test_extended_type_test_ext.beam
     test_ordering_1.beam
     test_improper_cmp.beam
     profile_smoke.beam

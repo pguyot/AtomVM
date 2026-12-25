@@ -446,6 +446,7 @@ struct Test tests[] = {
     TEST_CASE_EXPECTED(test_list_match, 31),
     TEST_CASE(test_match),
     TEST_CASE_EXPECTED(test_ordering_0, 1),
+    TEST_CASE(test_extended_type_test),
     TEST_CASE_EXPECTED(test_ordering_1, 1),
     TEST_CASE(test_improper_cmp),
 #ifdef AVM_ENABLE_MSACC
