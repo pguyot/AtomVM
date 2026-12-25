@@ -417,6 +417,11 @@ enum TrapAndLoadResult
 #define CALL_EXT_NO_DEALLOC -1
 #define CALL_EXT_NO_DEALLOC_MFA -2
 
+// Combined with the enum MemoryAllocMode argument of memory_ensure_free_with_roots:
+// trim the extended registers first, as trim_live_regs does, with live being the
+// number of roots.
+#define JIT_MEMORY_TRIM_LIVE_REGS 4
+
 // What put_map_exact_one_gc returns instead of a map. A map is a boxed term
 // and has bit 0 clear, both of these have it set, so generated code finds out
 // about either with one bit test. term_invalid_term() would not do: bit 0 of 0

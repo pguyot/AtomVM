@@ -3439,3 +3439,33 @@ put_map_one_test_() ->
             ?assertStream(aarch64, Dump, Stream)
         end}
     ].
+
+%% Extended registers are trimmed by the call that makes room rather than by one
+%% of their own. The exception is an extra root parked after 16 live registers
+%% or more: the primitive would trim to the number of roots, one too many.
+trim_live_regs_test_() ->
+    XReg = <<16#03>>,
+    Literal = <<16#47, 16#10>>,
+    [
+        ?_assertEqual({0, 1, 0}, trim_calls(XReg, <<16#30>>)),
+        ?_assertEqual({0, 1, 0}, trim_calls(Literal, <<16#30>>)),
+        ?_assertEqual({0, 1, 0}, trim_calls(Literal, <<16#F0>>)),
+        ?_assertEqual({1, 0, 1}, trim_calls(Literal, <<16#08, 16>>)),
+        ?_assertEqual({1, 0, 1}, trim_calls(Literal, <<16#08, 17>>))
+    ].
+
+%% Src#{{x, 1} := {x, 2}, {x, 2} := {x, 1}} with Live registers: the number of
+%% calls that trim, and of calls that make room, with and without trimming.
+trim_calls(Src, Live) ->
+    Stream = jit_tests_common:compile_opcodes(
+        ?BACKEND,
+        <<155, 16#05, Src/binary, 16#04, Live/binary, 16#17, 16#40, 16#13, 16#23, 16#23, 16#13>>
+    ),
+    Count = fun(Instruction) ->
+        length([I || <<I:4/binary>> <= Stream, I =:= Instruction])
+    end,
+    {
+        Count(jit_aarch64_asm:ldr(r16, {r20, ?PRIM_TRIM_LIVE_REGS * 8})),
+        Count(jit_aarch64_asm:mov(r2, ?MEMORY_CAN_SHRINK bor ?MEMORY_TRIM_LIVE_REGS)),
+        Count(jit_aarch64_asm:mov(r2, ?MEMORY_CAN_SHRINK))
+    }.

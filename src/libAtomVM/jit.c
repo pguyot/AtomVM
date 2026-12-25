@@ -194,6 +194,12 @@ _Static_assert(
 _Static_assert(
     CALL_EXT_NO_DEALLOC_MFA == -2, "CALL_EXT_NO_DEALLOC_MFA is -2 in libs/jit/src/primitives.hrl");
 
+// Verify the flag of memory_ensure_free_with_roots in primitives.hrl, and that
+// it is not part of an allocation mode
+_Static_assert(JIT_MEMORY_TRIM_LIVE_REGS == 4, "MEMORY_TRIM_LIVE_REGS is 4 in libs/jit/src/primitives.hrl");
+_Static_assert(((MEMORY_NO_SHRINK | MEMORY_CAN_SHRINK | MEMORY_FORCE_SHRINK | MEMORY_NO_GC) & JIT_MEMORY_TRIM_LIVE_REGS) == 0,
+    "JIT_MEMORY_TRIM_LIVE_REGS overlaps enum MemoryAllocMode");
+
 // Verify the failure results of put_map_exact_one_gc in primitives.hrl, and
 // that the bit the generated code tests tells them from a map
 _Static_assert(JIT_PUT_MAP_EXACT_ERROR == 1, "PUT_MAP_EXACT_ERROR is 1 in libs/jit/src/primitives.hrl");
@@ -2306,6 +2312,10 @@ static void jit_try_case(Context *ctx)
 static bool jit_memory_ensure_free_with_roots(Context *ctx, JITState *jit_state, int sz, int live, int flags)
 {
     TRACE("jit_memory_ensure_free_with_roots: sz=%d live=%d flags=%d\n", sz, live, flags);
+    if (flags & JIT_MEMORY_TRIM_LIVE_REGS) {
+        flags &= ~JIT_MEMORY_TRIM_LIVE_REGS;
+        TRIM_LIVE_REGS(live);
+    }
     if (UNLIKELY(memory_ensure_free_with_roots(ctx, sz, live, ctx->x, flags) != MEMORY_GC_OK)) {
         set_error(ctx, jit_state, 0, OUT_OF_MEMORY_ATOM);
         return false;

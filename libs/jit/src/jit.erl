@@ -2642,10 +2642,8 @@ emit_pass(<<?OP_PUT_MAP_ASSOC, Rest0/binary>>, MMod, MSt0, State0) ->
             {MSt6, SrcSizeReg} = MMod:call_primitive(MSt4, ?PRIM_PUT_MAP_HEAP_NEED, [
                 ctx, Src, NewEntriesReg, NumElements
             ]),
-            {MSt7, TrimResultReg} = MMod:call_primitive(MSt6, ?PRIM_TRIM_LIVE_REGS, [ctx, Live]),
-            MSt8 = MMod:free_native_registers(MSt7, [TrimResultReg]),
-            {MSt9, NewSrc} = memory_ensure_free_with_extra_root(
-                Src, Live, {free, SrcSizeReg}, MMod, MSt8
+            {MSt9, NewSrc} = trim_and_ensure_free_with_extra_root(
+                Src, Live, {free, SrcSizeReg}, MMod, MSt6
             ),
             % Second iteration to prepare KV pairs
             {MSt10, KVReg} = MMod:call_primitive(MSt9, ?PRIM_MALLOC, [
@@ -2727,10 +2725,8 @@ emit_pass(<<?OP_PUT_MAP_EXACT, Rest0/binary>>, MMod, MSt0, State0) ->
             {MSt4, SrcSizeReg} = MMod:call_primitive(MSt3, ?PRIM_PUT_MAP_HEAP_NEED, [
                 ctx, Src, 0, NumElements
             ]),
-            {MSt5, TrimResultReg} = MMod:call_primitive(MSt4, ?PRIM_TRIM_LIVE_REGS, [ctx, Live]),
-            MSt6 = MMod:free_native_registers(MSt5, [TrimResultReg]),
-            {MSt7, NewSrc} = memory_ensure_free_with_extra_root(
-                Src, Live, {free, SrcSizeReg}, MMod, MSt6
+            {MSt7, NewSrc} = trim_and_ensure_free_with_extra_root(
+                Src, Live, {free, SrcSizeReg}, MMod, MSt4
             ),
             {MSt8, KVReg} = MMod:call_primitive(MSt7, ?PRIM_MALLOC, [
                 ctx, jit_state, ListSize * MMod:word_size()
@@ -3220,8 +3216,6 @@ emit_pass(
                 end),
                 {MMod:free_native_registers(MSt5, [LitReg]), BinaryRegSize}
         end,
-    {MSt7, TrimResultReg} = MMod:call_primitive(MSt6, ?PRIM_TRIM_LIVE_REGS, [ctx, Live]),
-    MSt8 = MMod:free_native_registers(MSt7, [TrimResultReg]),
     {MSt19, BinaryTotalSizeInBytes, AllocSize, WrapInfo} =
         if
             is_integer(BinaryTotalSize) ->
@@ -3234,12 +3228,12 @@ emit_pass(
                     end,
                 MSt9 =
                     case ByteSize > MaxBinarySize of
-                        true -> raise_system_limit(MMod, MSt8);
-                        false -> MSt8
+                        true -> raise_system_limit(MMod, MSt6);
+                        false -> MSt6
                     end,
                 {MSt9, ByteSize, term_binary_heap_size(ByteSize, MMod) + Alloc + Extra, Wrap};
             true ->
-                {MSt9, SevenReg} = MMod:move_to_native_register(MSt8, 7),
+                {MSt9, SevenReg} = MMod:move_to_native_register(MSt6, 7),
                 MSt10 = MMod:add(MSt9, BinaryTotalSize, SevenReg),
                 MSt11 = MMod:if_block(MSt10, {'(unsigned)', BinaryTotalSize, '<', SevenReg}, fun(
                     BSt0
@@ -3263,7 +3257,7 @@ emit_pass(
         end,
     {MSt20, MemoryEnsureFreeReg} = MMod:call_primitive(
         MSt19, ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS, [
-            ctx, jit_state, {free, AllocSize}, Live, ?MEMORY_CAN_SHRINK
+            ctx, jit_state, {free, AllocSize}, Live, ?MEMORY_CAN_SHRINK bor ?MEMORY_TRIM_LIVE_REGS
         ]
     ),
     MSt21 = handle_error_if({'(bool)', {free, MemoryEnsureFreeReg}, '==', false}, MMod, MSt20),
@@ -8100,11 +8094,9 @@ term_alloc_bin_match_state(Live, Src, Dest, MMod, MSt0) ->
             MMod:free_native_registers(BSt1, [Src])
         end,
         fun(BSt0) ->
-            {BSt1, TrimResultReg} = MMod:call_primitive(BSt0, ?PRIM_TRIM_LIVE_REGS, [ctx, Live]),
-            BSt2 = MMod:free_native_registers(BSt1, [TrimResultReg]),
             % Write Src to x_reg to have it as a gc root
-            {BSt3, NewSrc} = memory_ensure_free_with_extra_root(
-                Src, Live, ?TERM_BOXED_BIN_MATCH_STATE_SIZE, MMod, BSt2
+            {BSt3, NewSrc} = trim_and_ensure_free_with_extra_root(
+                Src, Live, ?TERM_BOXED_BIN_MATCH_STATE_SIZE, MMod, BSt0
             ),
             {BSt4, AllocMatchStateReg} = MMod:call_primitive(
                 BSt3, ?PRIM_TERM_ALLOC_BIN_MATCH_STATE, [ctx, NewSrc, 0]
@@ -9157,9 +9149,7 @@ put_record_resolved(Fail, Rest2, #{index := RecIdx, fields := FieldAtoms}, MMod,
     ?TRACE("OP_PUT_RECORD (resolved idx=~p) Src=~p Dest=~p Live=~p\n", [RecIdx, Src, Dest, Live]),
     NumPairs = ListLen div 2,
 
-    {MSt3, TrimReg} = MMod:call_primitive(MSt2, ?PRIM_TRIM_LIVE_REGS, [ctx, Live]),
-    MSt4 = MMod:free_native_registers(MSt3, [TrimReg]),
-    {MSt5, NewSrc} = memory_ensure_free_with_extra_root(Src, Live, HeapNeed, MMod, MSt4),
+    {MSt5, NewSrc} = trim_and_ensure_free_with_extra_root(Src, Live, HeapNeed, MMod, MSt2),
     {MSt6, KVReg} =
         if
             NumPairs > 0 ->
@@ -9610,9 +9600,9 @@ put_record_generic(Fail, Rest1, MMod, MSt0, State0) ->
         ctx, jit_state, {free, Id}, Src
     ]),
     MSt6 = MMod:add(MSt4, ArityReg, 2),
-    {MSt7, TrimReg} = MMod:call_primitive(MSt6, ?PRIM_TRIM_LIVE_REGS, [ctx, Live]),
-    MSt8 = MMod:free_native_registers(MSt7, [TrimReg]),
-    {MSt8a, NewSrc} = memory_ensure_free_with_extra_root(Src, Live, {free, ArityReg}, MMod, MSt8),
+    {MSt8a, NewSrc} = trim_and_ensure_free_with_extra_root(
+        Src, Live, {free, ArityReg}, MMod, MSt6
+    ),
     {MSt9, NewId, _} = decode_compact_term(Rest1, MMod, MSt8a, State0),
     {MSt10, KVReg} =
         if
@@ -9863,13 +9853,37 @@ bif_faillabel_test(0, MMod, MSt0, {free, ResultReg}, {free, Dest}, SiteOffset) -
     MSt2 = MMod:move_to_vm_register(MSt1, ResultReg, Dest),
     MMod:free_native_registers(MSt2, [ResultReg, Dest]).
 
-memory_ensure_free_with_extra_root({x_reg, N} = ExtraRoot, Live, Size, MMod, MSt0) when N < Live ->
+%% @doc As memory_ensure_free_with_extra_root/5, trimming the extended registers
+%% that are not live first. ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS does both when
+%% told to, which saves a transition to C.
+%%
+%% What the primitive trims to is the number of roots, and that is Live + 1 when
+%% the extra root was parked after the live registers. Extended registers start
+%% at ?MAX_REG, so up to there they are all trimmed either way. Beyond, one too
+%% many would be kept, and the two calls remain.
+trim_and_ensure_free_with_extra_root(ExtraRoot, Live, Size, MMod, MSt0) when Live < ?MAX_REG ->
+    memory_ensure_free_with_extra_root(
+        ExtraRoot, Live, Size, ?MEMORY_CAN_SHRINK bor ?MEMORY_TRIM_LIVE_REGS, MMod, MSt0
+    );
+trim_and_ensure_free_with_extra_root(ExtraRoot, Live, Size, MMod, MSt0) ->
+    {MSt1, TrimResultReg} = MMod:call_primitive(MSt0, ?PRIM_TRIM_LIVE_REGS, [ctx, Live]),
+    MSt2 = MMod:free_native_registers(MSt1, [TrimResultReg]),
+    memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, MMod, MSt2).
+
+memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, MMod, MSt0) ->
+    memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, ?MEMORY_CAN_SHRINK, MMod, MSt0).
+
+memory_ensure_free_with_extra_root({x_reg, N} = ExtraRoot, Live, Size, Flags, MMod, MSt0) when
+    N < Live
+->
     {MSt1, MemoryEnsureFreeReg} = MMod:call_primitive(MSt0, ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS, [
-        ctx, jit_state, Size, Live, ?MEMORY_CAN_SHRINK
+        ctx, jit_state, Size, Live, Flags
     ]),
     MSt2 = handle_error_if({'(bool)', {free, MemoryEnsureFreeReg}, '==', false}, MMod, MSt1),
     {MSt2, ExtraRoot};
-memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, MMod, MSt0) when is_atom(ExtraRoot) ->
+memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, Flags, MMod, MSt0) when
+    is_atom(ExtraRoot)
+->
     ExtraRootXReg =
         if
             Live < ?MAX_REG ->
@@ -9880,17 +9894,21 @@ memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, MMod, MSt0) when is_at
     MSt1 = MMod:move_to_vm_register(MSt0, ExtraRoot, ExtraRootXReg),
     MSt2 = MMod:free_native_registers(MSt1, [ExtraRoot]),
     {MSt3, MemoryEnsureFreeReg} = MMod:call_primitive(MSt2, ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS, [
-        ctx, jit_state, Size, Live + 1, ?MEMORY_CAN_SHRINK
+        ctx, jit_state, Size, Live + 1, Flags
     ]),
     MSt4 = handle_error_if({'(bool)', {free, MemoryEnsureFreeReg}, '==', false}, MMod, MSt3),
     MMod:move_to_native_register(MSt4, ExtraRootXReg);
-memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, MMod, MSt0) when is_integer(ExtraRoot) ->
+memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, Flags, MMod, MSt0) when
+    is_integer(ExtraRoot)
+->
     {MSt1, MemoryEnsureFreeReg} = MMod:call_primitive(MSt0, ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS, [
-        ctx, jit_state, Size, Live, ?MEMORY_CAN_SHRINK
+        ctx, jit_state, Size, Live, Flags
     ]),
     MSt2 = handle_error_if({'(bool)', {free, MemoryEnsureFreeReg}, '==', false}, MMod, MSt1),
     {MSt2, ExtraRoot};
-memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, MMod, MSt0) when is_tuple(ExtraRoot) ->
+memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, Flags, MMod, MSt0) when
+    is_tuple(ExtraRoot)
+->
     ExtraRootXReg =
         if
             Live < ?MAX_REG ->
@@ -9900,7 +9918,7 @@ memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, MMod, MSt0) when is_tu
         end,
     MSt1 = MMod:move_to_vm_register(MSt0, ExtraRoot, ExtraRootXReg),
     {MSt2, MemoryEnsureFreeReg} = MMod:call_primitive(MSt1, ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS, [
-        ctx, jit_state, Size, Live + 1, ?MEMORY_CAN_SHRINK
+        ctx, jit_state, Size, Live + 1, Flags
     ]),
     MSt3 = handle_error_if({'(bool)', {free, MemoryEnsureFreeReg}, '==', false}, MMod, MSt2),
     MSt4 = MMod:move_to_vm_register(MSt3, ExtraRootXReg, ExtraRoot),
