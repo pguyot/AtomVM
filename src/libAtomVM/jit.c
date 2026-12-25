@@ -125,6 +125,80 @@ typedef struct
 // #define ENABLE_TRACE
 #include "trace.h"
 
+// JIT_ENTRY_SHIM: attributes of the entry shims of the pinned-register
+// convention. They keep instrumentation out of the shims, where it would run
+// before the pinned registers are read: see the comment above JS_READ for
+// what this covers and what it does not. None of them changes the code of a
+// build without instrumentation. It can be defined on the command line, for
+// PGO builds that reserve the pinned registers instead (same comment).
+#ifdef __has_attribute
+#define JIT_HAS_ATTRIBUTE(attribute) __has_attribute(attribute)
+#else
+#define JIT_HAS_ATTRIBUTE(attribute) 0
+#endif
+
+// clang never inlines across a difference in this attribute, even without
+// profiling, so it is set there only when counters are being emitted.
+#if JIT_HAS_ATTRIBUTE(no_profile_instrument_function) \
+    && (!defined(__clang__) || defined(__LLVM_INSTR_PROFILE_GENERATE))
+#define JIT_SHIM_NO_PROFILE __attribute__((no_profile_instrument_function))
+#else
+#define JIT_SHIM_NO_PROFILE
+#endif
+
+// -finstrument-functions and -pg
+#if JIT_HAS_ATTRIBUTE(no_instrument_function)
+#define JIT_SHIM_NO_INSTRUMENT __attribute__((no_instrument_function))
+#else
+#define JIT_SHIM_NO_INSTRUMENT
+#endif
+
+// With clang, no_sanitize("thread") keeps the call to __tsan_func_entry.
+#if JIT_HAS_ATTRIBUTE(disable_sanitizer_instrumentation)
+#define JIT_SHIM_NO_SANITIZE __attribute__((disable_sanitizer_instrumentation))
+#elif JIT_HAS_ATTRIBUTE(no_sanitize)
+#define JIT_SHIM_NO_SANITIZE __attribute__((no_sanitize("address", "thread", "undefined")))
+#else
+#define JIT_SHIM_NO_SANITIZE
+#endif
+
+#if JIT_HAS_ATTRIBUTE(no_sanitize_coverage)
+#define JIT_SHIM_NO_SANITIZE_COVERAGE __attribute__((no_sanitize_coverage))
+#else
+#define JIT_SHIM_NO_SANITIZE_COVERAGE
+#endif
+
+#ifndef JIT_ENTRY_SHIM
+#ifdef JIT_PINNED_JIT_STATE
+#define JIT_ENTRY_SHIM     \
+    JIT_SHIM_NO_PROFILE    \
+    JIT_SHIM_NO_INSTRUMENT \
+    JIT_SHIM_NO_SANITIZE   \
+    JIT_SHIM_NO_SANITIZE_COVERAGE
+#else
+#define JIT_ENTRY_SHIM
+#endif
+#endif
+
+// JIT_INLINE_IN_SHIM: a function that must be inlined in its entry shim. It
+// takes the attributes of the shim, as GCC refuses to compile a call to an
+// always_inline function that differs in no_profile_instrument_function when
+// only its early inliner runs (-O0, -Og). A sanitizer would not see the
+// atomic accesses of a function inlined in a shim: it stays out of line
+// there, and also in unoptimized builds, for coverage.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define JIT_SANITIZED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define JIT_SANITIZED 1
+#endif
+#endif
+#if defined(__OPTIMIZE__) && !defined(JIT_SANITIZED)
+#define JIT_INLINE_IN_SHIM inline __attribute__((always_inline)) JIT_ENTRY_SHIM
+#else
+#define JIT_INLINE_IN_SHIM
+#endif
+
 // The inline bs_get_integer fast path resolves refc binary data pointers in
 // generated code; verify the layout constants mirrored in libs/jit/src/term.hrl.
 _Static_assert(offsetof(struct RefcBinary, data) == 5 * sizeof(term),
@@ -1984,7 +2058,7 @@ static NOINLINE Context *jit_direct_nif_fragments(Context *ctx, JITState *jit_st
 // Non-tail call of an ordinary NIF: the steps of the NIF case of
 // jit_call_ext0, without its prologue and type dispatch, which cost as much
 // as a small NIF. Out of line, its own call and prologue cost as much again.
-static inline __attribute__((always_inline)) uintptr_t jit_call_nif_direct(Context *ctx, JITState *jit_state, const struct ExportedFunction *func, int offset, int arity, int index)
+static JIT_INLINE_IN_SHIM uintptr_t jit_call_nif_direct(Context *ctx, JITState *jit_state, const struct ExportedFunction *func, int offset, int arity, int index)
 {
     ctx->nif_call_arity = arity;
     term result = EXPORTED_FUNCTION_TO_NIF(func)->nif_ptr(ctx, arity, ctx->x);
@@ -2083,7 +2157,7 @@ static NOINLINE uintptr_t jit_call_ext_last_direct(Context *ctx, JITState *jit_s
 
 // Every call_ext goes through jit_call_ext_direct_pin: this must stay
 // inlined in it, which the NIF branch would otherwise prevent.
-static inline __attribute__((always_inline)) uintptr_t jit_call_ext_direct(Context *ctx, JITState *jit_state, int offset, int arity, int index, int n_words)
+static JIT_INLINE_IN_SHIM uintptr_t jit_call_ext_direct(Context *ctx, JITState *jit_state, int offset, int arity, int index, int n_words)
 {
     jit_state->continuation = 0;
     const struct ExportedFunction *func = NULL;
@@ -3341,6 +3415,31 @@ static void jit_set_tuple_element(Context *ctx, term tuple, uint32_t position, t
 // there is nothing to load, but at -O0 the shim really does emit
 // `mov -0x18(%rbp), %r14' and hands the callee garbage. With "=r" the value
 // only ever flows out of the register.
+//
+// This is correct only while nothing has written the pinned registers since
+// the entry of the shim. A register variable does not reserve its register:
+// outside of the asm statements that use it, the compiler can allocate that
+// register to anything. Nothing comes before the read in an ordinary build,
+// but instrumentation does. With -fprofile-generate -fprofile-update=atomic
+// on aarch64, GCC calls __aarch64_ldadd8_relax to count the entry, and keeps
+// the address of the counters and the arguments of the shim in callee-saved
+// registers across that call, x19 and x21 included. JIT_ENTRY_SHIM keeps
+// profile and coverage counters, -finstrument-functions, -pg, the address,
+// thread and undefined behaviour sanitizers and sanitizer coverage out of the
+// shims. An instrumented implementation is then inlined after the read, or
+// called. -fstack-protector-all needs nothing: it only uses scratch registers.
+//
+// Not covered: clang with --coverage -fprofile-update=atomic where 64-bit
+// atomics are library calls, as no macro tells that build from an ordinary
+// one, and -fsanitize=hwaddress.
+//
+// A shim without counters has no profile either, which makes a PGO build with
+// GCC worse: the implementations inlined before the profile is read lose
+// theirs, and no shim is placed with the hot code. PGO builds with GCC should
+// define JIT_ENTRY_SHIM as empty (-DJIT_ENTRY_SHIM=) both to generate and to
+// use the profile, and reserve the pinned registers in the build that
+// generates it, including when linking with LTO: on aarch64,
+// -ffixed-x19 -ffixed-x21.
 #define JS_READ()                                                   \
     register JITState *jit_state __asm__(JIT_PINNED_JIT_STATE_REG); \
     __asm__ volatile(""                                             \
@@ -3350,586 +3449,586 @@ static void jit_set_tuple_element(Context *ctx, term tuple, uint32_t position, t
     __asm__ volatile(""                                \
                      : "=r"(ctx))
 
-static Context *jit_raise_error_pin(int a1, term a2)
+static JIT_ENTRY_SHIM Context *jit_raise_error_pin(int a1, term a2)
 {
     CTX_READ();
     JS_READ();
     return jit_raise_error(ctx, jit_state, a1, a2);
 }
 
-static Context *jit_return_pin(void)
+static JIT_ENTRY_SHIM Context *jit_return_pin(void)
 {
     CTX_READ();
     JS_READ();
     return jit_return(ctx, jit_state);
 }
 
-static Context *jit_schedule_next_cp_pin(void)
+static JIT_ENTRY_SHIM Context *jit_schedule_next_cp_pin(void)
 {
     CTX_READ();
     JS_READ();
     return jit_schedule_next_cp(ctx, jit_state);
 }
 
-static Context *jit_call_ext_pin(int a1, int a2, int a3, int a4)
+static JIT_ENTRY_SHIM Context *jit_call_ext_pin(int a1, int a2, int a3, int a4)
 {
     CTX_READ();
     JS_READ();
     return jit_call_ext(ctx, jit_state, a1, a2, a3, a4);
 }
 
-static bool jit_allocate_pin(uint32_t a1, uint32_t a2, uint32_t a3)
+static JIT_ENTRY_SHIM bool jit_allocate_pin(uint32_t a1, uint32_t a2, uint32_t a3)
 {
     CTX_READ();
     JS_READ();
     return jit_allocate(ctx, jit_state, a1, a2, a3);
 }
 
-static Context *jit_handle_error_pin(int a1)
+static JIT_ENTRY_SHIM Context *jit_handle_error_pin(int a1)
 {
     CTX_READ();
     JS_READ();
     return jit_handle_error(ctx, jit_state, a1);
 }
 
-static bool jit_deallocate_pin(uint32_t a1)
+static JIT_ENTRY_SHIM bool jit_deallocate_pin(uint32_t a1)
 {
     CTX_READ();
     JS_READ();
     return jit_deallocate(ctx, jit_state, a1);
 }
 
-static Context *jit_terminate_context_pin(void)
+static JIT_ENTRY_SHIM Context *jit_terminate_context_pin(void)
 {
     CTX_READ();
     JS_READ();
     return jit_terminate_context(ctx, jit_state);
 }
 
-static TermCompareResult jit_term_compare_pin(term a1, term a2, TermCompareOpts a3)
+static JIT_ENTRY_SHIM TermCompareResult jit_term_compare_pin(term a1, term a2, TermCompareOpts a3)
 {
     CTX_READ();
     JS_READ();
     return jit_term_compare(ctx, jit_state, a1, a2, a3);
 }
 
-static bool jit_test_heap_pin(uint32_t a1, uint32_t a2)
+static JIT_ENTRY_SHIM bool jit_test_heap_pin(uint32_t a1, uint32_t a2)
 {
     CTX_READ();
     JS_READ();
     return jit_test_heap(ctx, jit_state, a1, a2);
 }
 
-static term jit_module_load_literal_pin(int a1)
+static JIT_ENTRY_SHIM term jit_module_load_literal_pin(int a1)
 {
     CTX_READ();
     JS_READ();
     return jit_module_load_literal(ctx, jit_state, a1);
 }
 
-static bool jit_send_pin(void)
+static JIT_ENTRY_SHIM bool jit_send_pin(void)
 {
     CTX_READ();
     JS_READ();
     return jit_send(ctx, jit_state);
 }
 
-static Context *jit_raise_error_tuple_pin(int a1, term a2, term a3)
+static JIT_ENTRY_SHIM Context *jit_raise_error_tuple_pin(int a1, term a2, term a3)
 {
     CTX_READ();
     JS_READ();
     return jit_raise_error_tuple(ctx, jit_state, a1, a2, a3);
 }
 
-static term jit_term_alloc_fun_pin(uint32_t a1, uint32_t a2)
+static JIT_ENTRY_SHIM term jit_term_alloc_fun_pin(uint32_t a1, uint32_t a2)
 {
     CTX_READ();
     JS_READ();
     return jit_term_alloc_fun(ctx, jit_state, a1, a2);
 }
 
-static Context *jit_process_signal_messages_pin(void)
+static JIT_ENTRY_SHIM Context *jit_process_signal_messages_pin(void)
 {
     CTX_READ();
     JS_READ();
     return jit_process_signal_messages(ctx, jit_state);
 }
 
-static Context *jit_raise_pin(term a1, term a2)
+static JIT_ENTRY_SHIM Context *jit_raise_pin(term a1, term a2)
 {
     CTX_READ();
     JS_READ();
     return jit_raise(ctx, jit_state, a1, a2);
 }
 
-static Context *jit_schedule_wait_cp_pin(void)
+static JIT_ENTRY_SHIM Context *jit_schedule_wait_cp_pin(void)
 {
     CTX_READ();
     JS_READ();
     return jit_schedule_wait_cp(ctx, jit_state);
 }
 
-static Context *jit_wait_timeout_pin(term a1, int a2)
+static JIT_ENTRY_SHIM Context *jit_wait_timeout_pin(term a1, int a2)
 {
     CTX_READ();
     JS_READ();
     return jit_wait_timeout(ctx, jit_state, a1, a2);
 }
 
-static Context *jit_wait_timeout_trap_handler_pin(int a1)
+static JIT_ENTRY_SHIM Context *jit_wait_timeout_trap_handler_pin(int a1)
 {
     CTX_READ();
     JS_READ();
     return jit_wait_timeout_trap_handler(ctx, jit_state, a1);
 }
 
-static Context *jit_call_fun_pin(int a1, term a2, unsigned int a3)
+static JIT_ENTRY_SHIM Context *jit_call_fun_pin(int a1, term a2, unsigned int a3)
 {
     CTX_READ();
     JS_READ();
     return jit_call_fun(ctx, jit_state, a1, a2, a3);
 }
 
-static term jit_term_from_float_pin(int a1)
+static JIT_ENTRY_SHIM term jit_term_from_float_pin(int a1)
 {
     CTX_READ();
     JS_READ();
     return jit_term_from_float(ctx, jit_state, a1);
 }
 
-static bool jit_catch_end_pin(void)
+static JIT_ENTRY_SHIM bool jit_catch_end_pin(void)
 {
     CTX_READ();
     JS_READ();
     return jit_catch_end(ctx, jit_state);
 }
 
-static bool jit_memory_ensure_free_with_roots_pin(int a1, int a2, int a3)
+static JIT_ENTRY_SHIM bool jit_memory_ensure_free_with_roots_pin(int a1, int a2, int a3)
 {
     CTX_READ();
     JS_READ();
     return jit_memory_ensure_free_with_roots(ctx, jit_state, a1, a2, a3);
 }
 
-static term jit_bitstring_extract_integer_pin(term *a1, size_t a2, size_t a3, int a4)
+static JIT_ENTRY_SHIM term jit_bitstring_extract_integer_pin(term *a1, size_t a2, size_t a3, int a4)
 {
     CTX_READ();
     JS_READ();
     return jit_bitstring_extract_integer(ctx, jit_state, a1, a2, a3, a4);
 }
 
-static int jit_decode_flags_list_pin(term a1)
+static JIT_ENTRY_SHIM int jit_decode_flags_list_pin(term a1)
 {
     CTX_READ();
     JS_READ();
     return jit_decode_flags_list(ctx, jit_state, a1);
 }
 
-static void jit_bitstring_copy_module_str_pin(term a1, size_t a2, int a3, size_t a4)
+static JIT_ENTRY_SHIM void jit_bitstring_copy_module_str_pin(term a1, size_t a2, int a3, size_t a4)
 {
     CTX_READ();
     JS_READ();
     jit_bitstring_copy_module_str(ctx, jit_state, a1, a2, a3, a4);
 }
 
-static Context *jit_apply_pin(int a1, term a2, term a3, unsigned int a4)
+static JIT_ENTRY_SHIM Context *jit_apply_pin(int a1, term a2, term a3, unsigned int a4)
 {
     CTX_READ();
     JS_READ();
     return jit_apply(ctx, jit_state, a1, a2, a3, a4);
 }
 
-static void *jit_malloc_pin(size_t a1)
+static JIT_ENTRY_SHIM void *jit_malloc_pin(size_t a1)
 {
     CTX_READ();
     JS_READ();
     return jit_malloc(ctx, jit_state, a1);
 }
 
-static term jit_put_map_assoc_pin(term a1, size_t a2, size_t a3, term *a4)
+static JIT_ENTRY_SHIM term jit_put_map_assoc_pin(term a1, size_t a2, size_t a3, term *a4)
 {
     CTX_READ();
     JS_READ();
     return jit_put_map_assoc(ctx, jit_state, a1, a2, a3, a4);
 }
 
-static bool jit_bitstring_match_module_str_pin(term a1, size_t a2, int a3, size_t a4)
+static JIT_ENTRY_SHIM bool jit_bitstring_match_module_str_pin(term a1, size_t a2, int a3, size_t a4)
 {
     CTX_READ();
     JS_READ();
     return jit_bitstring_match_module_str(ctx, jit_state, a1, a2, a3, a4);
 }
 
-static Context *jit_raw_raise_pin(void)
+static JIT_ENTRY_SHIM Context *jit_raw_raise_pin(void)
 {
     CTX_READ();
     JS_READ();
     return jit_raw_raise(ctx, jit_state);
 }
 
-static Context *jit_raise_error_mfa_pin(int a1, int a2, int a3)
+static JIT_ENTRY_SHIM Context *jit_raise_error_mfa_pin(int a1, int a2, int a3)
 {
     CTX_READ();
     JS_READ();
     return jit_raise_error_mfa(ctx, jit_state, a1, a2, a3);
 }
 
-static uint32_t jit_record_def_arity_pin(term a1, term a2)
+static JIT_ENTRY_SHIM uint32_t jit_record_def_arity_pin(term a1, term a2)
 {
     CTX_READ();
     JS_READ();
     return jit_record_def_arity(ctx, jit_state, a1, a2);
 }
 
-static term jit_put_record_pin(term a1, term a2, uint32_t a3, term *a4)
+static JIT_ENTRY_SHIM term jit_put_record_pin(term a1, term a2, uint32_t a3, term *a4)
 {
     CTX_READ();
     JS_READ();
     return jit_put_record(ctx, jit_state, a1, a2, a3, a4);
 }
 
-static uint32_t jit_is_record_accessible_pin(term a1, term a2)
+static JIT_ENTRY_SHIM uint32_t jit_is_record_accessible_pin(term a1, term a2)
 {
     CTX_READ();
     JS_READ();
     return jit_is_record_accessible(ctx, jit_state, a1, a2);
 }
 
-static term jit_put_record_resolved_pin(uint32_t a1, term a2, uint32_t a3, term *a4)
+static JIT_ENTRY_SHIM term jit_put_record_resolved_pin(uint32_t a1, term a2, uint32_t a3, term *a4)
 {
     CTX_READ();
     JS_READ();
     return jit_put_record_resolved(ctx, jit_state, a1, a2, a3, a4);
 }
 
-static BifImpl0 jit_get_imported_gcbif_pin(uint32_t a1, uint32_t a2)
+static JIT_ENTRY_SHIM BifImpl0 jit_get_imported_gcbif_pin(uint32_t a1, uint32_t a2)
 {
     CTX_READ();
     JS_READ();
     return jit_get_imported_gcbif(ctx, jit_state, a1, a2);
 }
 
-static uintptr_t jit_call_fun_direct_pin(int a1, term a2, unsigned int a3)
+static JIT_ENTRY_SHIM uintptr_t jit_call_fun_direct_pin(int a1, term a2, unsigned int a3)
 {
     CTX_READ();
     JS_READ();
     return jit_call_fun_direct(ctx, jit_state, a1, a2, a3);
 }
 
-static uintptr_t jit_call_ext_direct_pin(int a1, int a2, int a3, int a4)
+static JIT_ENTRY_SHIM uintptr_t jit_call_ext_direct_pin(int a1, int a2, int a3, int a4)
 {
     CTX_READ();
     JS_READ();
     return jit_call_ext_direct(ctx, jit_state, a1, a2, a3, a4);
 }
 
-static uintptr_t jit_return_direct_pin(void)
+static JIT_ENTRY_SHIM uintptr_t jit_return_direct_pin(void)
 {
     CTX_READ();
     JS_READ();
     return jit_return_direct(ctx, jit_state);
 }
 
-static void jit_trim_live_regs_pin(uint32_t a1)
+static JIT_ENTRY_SHIM void jit_trim_live_regs_pin(uint32_t a1)
 {
     CTX_READ();
     jit_trim_live_regs(ctx, a1);
 }
 
-static term jit_put_list_pin(term a1, term a2)
+static JIT_ENTRY_SHIM term jit_put_list_pin(term a1, term a2)
 {
     CTX_READ();
     return jit_put_list(ctx, a1, a2);
 }
 
-static term jit_alloc_boxed_integer_fragment_pin(avm_int64_t a1)
+static JIT_ENTRY_SHIM term jit_alloc_boxed_integer_fragment_pin(avm_int64_t a1)
 {
     CTX_READ();
     return jit_alloc_boxed_integer_fragment(ctx, a1);
 }
 
-static term jit_term_alloc_tuple_pin(uint32_t a1)
+static JIT_ENTRY_SHIM term jit_term_alloc_tuple_pin(uint32_t a1)
 {
     CTX_READ();
     return jit_term_alloc_tuple(ctx, a1);
 }
 
-static term *jit_extended_register_ptr_pin(unsigned int a1)
+static JIT_ENTRY_SHIM term *jit_extended_register_ptr_pin(unsigned int a1)
 {
     CTX_READ();
     return jit_extended_register_ptr(ctx, a1);
 }
 
-static void jit_recv_marker_reserve_pin(void)
+static JIT_ENTRY_SHIM void jit_recv_marker_reserve_pin(void)
 {
     CTX_READ();
     jit_recv_marker_reserve(ctx);
 }
 
-static void jit_recv_marker_use_pin(void)
+static JIT_ENTRY_SHIM void jit_recv_marker_use_pin(void)
 {
     CTX_READ();
     jit_recv_marker_use(ctx);
 }
 
-static void jit_recv_marker_clear_pin(void)
+static JIT_ENTRY_SHIM void jit_recv_marker_clear_pin(void)
 {
     CTX_READ();
     jit_recv_marker_clear(ctx);
 }
 
-static void jit_remove_message_keep_pin(void)
+static JIT_ENTRY_SHIM void jit_remove_message_keep_pin(void)
 {
     CTX_READ();
     jit_remove_message_keep(ctx);
 }
 
-static bool jit_forward_message_pin(void)
+static JIT_ENTRY_SHIM bool jit_forward_message_pin(void)
 {
     CTX_READ();
     JS_READ();
     return jit_forward_message(ctx, jit_state);
 }
 
-static term jit_mailbox_peek_pin(void)
+static JIT_ENTRY_SHIM term jit_mailbox_peek_pin(void)
 {
     CTX_READ();
     return jit_mailbox_peek(ctx);
 }
 
-static void jit_mailbox_remove_message_pin(void)
+static JIT_ENTRY_SHIM void jit_mailbox_remove_message_pin(void)
 {
     CTX_READ();
     jit_mailbox_remove_message(ctx);
 }
 
-static void jit_timeout_pin(void)
+static JIT_ENTRY_SHIM void jit_timeout_pin(void)
 {
     CTX_READ();
     jit_timeout(ctx);
 }
 
-static void jit_mailbox_next_pin(void)
+static JIT_ENTRY_SHIM void jit_mailbox_next_pin(void)
 {
     CTX_READ();
     jit_mailbox_next(ctx);
 }
 
-static void jit_cancel_timeout_pin(void)
+static JIT_ENTRY_SHIM void jit_cancel_timeout_pin(void)
 {
     CTX_READ();
     jit_cancel_timeout(ctx);
 }
 
-static void jit_clear_timeout_flag_pin(void)
+static JIT_ENTRY_SHIM void jit_clear_timeout_flag_pin(void)
 {
     CTX_READ();
     jit_clear_timeout_flag(ctx);
 }
 
-static int context_get_flags_pin(int a1)
+static JIT_ENTRY_SHIM int context_get_flags_pin(int a1)
 {
     CTX_READ();
     return context_get_flags(ctx, a1);
 }
 
-static term jit_term_alloc_bin_match_state_pin(term a1, int a2)
+static JIT_ENTRY_SHIM term jit_term_alloc_bin_match_state_pin(term a1, int a2)
 {
     CTX_READ();
     return jit_term_alloc_bin_match_state(ctx, a1, a2);
 }
 
-static term jit_term_maybe_create_sub_binary_pin(term a1, size_t a2, size_t a3)
+static JIT_ENTRY_SHIM term jit_term_maybe_create_sub_binary_pin(term a1, size_t a2, size_t a3)
 {
     CTX_READ();
     return jit_term_maybe_create_sub_binary(ctx, a1, a2, a3);
 }
 
-static int jit_term_find_map_pos_pin(term a1, term a2)
+static JIT_ENTRY_SHIM int jit_term_find_map_pos_pin(term a1, term a2)
 {
     CTX_READ();
     return jit_term_find_map_pos(ctx, a1, a2);
 }
 
-static term jit_term_create_empty_binary_pin(size_t a1)
+static JIT_ENTRY_SHIM term jit_term_create_empty_binary_pin(size_t a1)
 {
     CTX_READ();
     return jit_term_create_empty_binary(ctx, a1);
 }
 
-static term jit_bitstring_extract_float_pin(term *a1, size_t a2, int a3, int a4)
+static JIT_ENTRY_SHIM term jit_bitstring_extract_float_pin(term *a1, size_t a2, int a3, int a4)
 {
     CTX_READ();
     JS_READ();
     return jit_bitstring_extract_float(ctx, jit_state, a1, a2, a3, a4);
 }
 
-static term term_copy_map_pin(term a1)
+static JIT_ENTRY_SHIM term term_copy_map_pin(term a1)
 {
     CTX_READ();
     return term_copy_map(ctx, a1);
 }
 
-static term jit_stacktrace_build_pin(void)
+static JIT_ENTRY_SHIM term jit_stacktrace_build_pin(void)
 {
     CTX_READ();
     return jit_stacktrace_build(ctx);
 }
 
-static term jit_term_reuse_binary_pin(term a1, size_t a2)
+static JIT_ENTRY_SHIM term jit_term_reuse_binary_pin(term a1, size_t a2)
 {
     CTX_READ();
     return jit_term_reuse_binary(ctx, a1, a2);
 }
 
-static term jit_term_reuse_or_clone_binary_pin(term a1, size_t a2)
+static JIT_ENTRY_SHIM term jit_term_reuse_or_clone_binary_pin(term a1, size_t a2)
 {
     CTX_READ();
     return jit_term_reuse_or_clone_binary(ctx, a1, a2);
 }
 
-static term jit_alloc_big_integer_fragment_pin(size_t a1, term_integer_sign_t a2)
+static JIT_ENTRY_SHIM term jit_alloc_big_integer_fragment_pin(size_t a1, term_integer_sign_t a2)
 {
     CTX_READ();
     return jit_alloc_big_integer_fragment(ctx, a1, a2);
 }
 
-static void jit_try_case_pin(void)
+static JIT_ENTRY_SHIM void jit_try_case_pin(void)
 {
     CTX_READ();
     jit_try_case(ctx);
 }
 
-static term jit_get_record_field_pin(uint32_t a1, term a2, term a3, term a4)
+static JIT_ENTRY_SHIM term jit_get_record_field_pin(uint32_t a1, term a2, term a3, term a4)
 {
     CTX_READ();
     JS_READ();
     return jit_get_record_field(ctx, jit_state, a1, a2, a3, a4);
 }
 
-static void jit_set_tuple_element_pin(term a1, uint32_t a2, term a3)
+static JIT_ENTRY_SHIM void jit_set_tuple_element_pin(term a1, uint32_t a2, term a3)
 {
     CTX_READ();
     jit_set_tuple_element(ctx, a1, a2, a3);
 }
 
-static size_t jit_put_map_exact_one_heap_need_pin(term a1)
+static JIT_ENTRY_SHIM size_t jit_put_map_exact_one_heap_need_pin(term a1)
 {
     CTX_READ();
     return jit_put_map_exact_one_heap_need(ctx, a1);
 }
 
-static term jit_put_map_exact_one_pin(term a1, int a2, term a3, term a4)
+static JIT_ENTRY_SHIM term jit_put_map_exact_one_pin(term a1, int a2, term a3, term a4)
 {
     CTX_READ();
     JS_READ();
     return jit_put_map_exact_one(ctx, jit_state, a1, a2, a3, a4);
 }
 
-static size_t jit_put_map_one_heap_need_pin(term a1)
+static JIT_ENTRY_SHIM size_t jit_put_map_one_heap_need_pin(term a1)
 {
     CTX_READ();
     return jit_put_map_one_heap_need(ctx, a1);
 }
 
-static term jit_put_map_assoc_one_pin(term a1, term a2, term a3)
+static JIT_ENTRY_SHIM term jit_put_map_assoc_one_pin(term a1, term a2, term a3)
 {
     CTX_READ();
     JS_READ();
     return jit_put_map_assoc_one(ctx, jit_state, a1, a2, a3);
 }
 
-static size_t jit_put_map_heap_need_pin(term a1, size_t a2, size_t a3)
+static JIT_ENTRY_SHIM size_t jit_put_map_heap_need_pin(term a1, size_t a2, size_t a3)
 {
     CTX_READ();
     return jit_put_map_heap_need(ctx, a1, a2, a3);
 }
 
-static term jit_map_get_value_pin(term a1, int a2)
+static JIT_ENTRY_SHIM term jit_map_get_value_pin(term a1, int a2)
 {
     CTX_READ();
     return jit_map_get_value(ctx, a1, a2);
 }
 
-static term jit_term_get_map_assoc_pin(term a1, term a2)
+static JIT_ENTRY_SHIM term jit_term_get_map_assoc_pin(term a1, term a2)
 {
     CTX_READ();
     return jit_term_get_map_assoc(ctx, a1, a2);
 }
 
-static int jit_term_get_map_assoc_miss_pin(term a1, term a2)
+static JIT_ENTRY_SHIM int jit_term_get_map_assoc_miss_pin(term a1, term a2)
 {
     CTX_READ();
     return jit_term_get_map_assoc_miss(ctx, a1, a2);
 }
 
-static term jit_bitstring_create_tail_pin(term a1, size_t a2)
+static JIT_ENTRY_SHIM term jit_bitstring_create_tail_pin(term a1, size_t a2)
 {
     CTX_READ();
     return jit_bitstring_create_tail(ctx, a1, a2);
 }
 
-static term jit_bs_create_bin_wrap_pin(term a1, size_t a2)
+static JIT_ENTRY_SHIM term jit_bs_create_bin_wrap_pin(term a1, size_t a2)
 {
     CTX_READ();
     return jit_bs_create_bin_wrap(ctx, a1, a2);
 }
 
-static term jit_bitstring_slice_pin(term a1, size_t a2, size_t a3)
+static JIT_ENTRY_SHIM term jit_bitstring_slice_pin(term a1, size_t a2, size_t a3)
 {
     CTX_READ();
     return jit_bitstring_slice(ctx, a1, a2, a3);
 }
 
-static term jit_module_get_atom_term_by_id_pin(int a1)
+static JIT_ENTRY_SHIM term jit_module_get_atom_term_by_id_pin(int a1)
 {
     JS_READ();
     return jit_module_get_atom_term_by_id(jit_state, a1);
 }
 
-static BifImpl0 jit_get_imported_bif_pin(uint32_t a1)
+static JIT_ENTRY_SHIM BifImpl0 jit_get_imported_bif_pin(uint32_t a1)
 {
     JS_READ();
     return jit_get_imported_bif(jit_state, a1);
 }
 
-static void jit_ensure_fpregs_pin(void)
+static JIT_ENTRY_SHIM void jit_ensure_fpregs_pin(void)
 {
     JS_READ();
     jit_ensure_fpregs(jit_state);
 }
 
-static void jit_term_conv_to_float_pin(term a1, int a2)
+static JIT_ENTRY_SHIM void jit_term_conv_to_float_pin(term a1, int a2)
 {
     JS_READ();
     jit_term_conv_to_float(jit_state, a1, a2);
 }
 
-static bool jit_fadd_pin(int a1, int a2, int a3)
+static JIT_ENTRY_SHIM bool jit_fadd_pin(int a1, int a2, int a3)
 {
     JS_READ();
     return jit_fadd(jit_state, a1, a2, a3);
 }
 
-static bool jit_fsub_pin(int a1, int a2, int a3)
+static JIT_ENTRY_SHIM bool jit_fsub_pin(int a1, int a2, int a3)
 {
     JS_READ();
     return jit_fsub(jit_state, a1, a2, a3);
 }
 
-static bool jit_fmul_pin(int a1, int a2, int a3)
+static JIT_ENTRY_SHIM bool jit_fmul_pin(int a1, int a2, int a3)
 {
     JS_READ();
     return jit_fmul(jit_state, a1, a2, a3);
 }
 
-static bool jit_fdiv_pin(int a1, int a2, int a3)
+static JIT_ENTRY_SHIM bool jit_fdiv_pin(int a1, int a2, int a3)
 {
     JS_READ();
     return jit_fdiv(jit_state, a1, a2, a3);
 }
 
-static void jit_fnegate_pin(int a1, int a2)
+static JIT_ENTRY_SHIM void jit_fnegate_pin(int a1, int a2)
 {
     JS_READ();
     jit_fnegate(jit_state, a1, a2);
