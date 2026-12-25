@@ -2329,3 +2329,35 @@ type_test_of_literal_dump_test() ->
 
 type_test_of_literal_body(Op) ->
     <<12, 16, 0, Op, 21, 71, 0, 7, 0, 48, 18, 16, 19>>.
+
+%% A loop: is_nonempty_list {f,1} {x,0}, get_tl {x,0} {x,0} and call_only of the
+%% function itself. x0-x3 are in registers at every label and are not copied to
+%% other ones. x4 is loaded before the loop, in a register that its instructions
+%% do not take, and the branch is to the instruction after it.
+loop_registers_test_() ->
+    [
+        {integer_to_list(Arity) ++ " arguments", fun() ->
+            Body =
+                <<?OP_IS_NONEMPTY_LIST, 21, 3, ?OP_GET_TL, 3, 3, ?OP_CALL_ONLY, Arity:4, 0:4, 37>>,
+            ?assertStream(aarch64, Dump, function_code(jit_aarch64, Body, {16#3c, End}))
+        end}
+     || {Arity, End, Dump} <- [
+            {2, 16#54, <<
+                "   0:	370ffeb9 	tbnz	w25, #1, 0xffffffffffffffd4\n"
+                "   4:	927ef727 	and	x7, x25, #0xfffffffffffffffc\n"
+                "   8:	f94000f9 	ldr	x25, [x7]\n"
+                "   c:	f9002eb9 	str	x25, [x21, #88]\n"
+                "  10:	f1000718 	subs	x24, x24, #0x1\n"
+                "  14:	54ffff61 	b.ne	0x0"
+            >>},
+            {5, 16#58, <<
+                "   0:	f9403eab 	ldr	x11, [x21, #120]\n"
+                "   4:	370ffe99 	tbnz	w25, #1, 0xffffffffffffffd4\n"
+                "   8:	927ef727 	and	x7, x25, #0xfffffffffffffffc\n"
+                "   c:	f94000f9 	ldr	x25, [x7]\n"
+                "  10:	f9002eb9 	str	x25, [x21, #88]\n"
+                "  14:	f1000718 	subs	x24, x24, #0x1\n"
+                "  18:	54ffff61 	b.ne	0x4"
+            >>}
+        ]
+    ].

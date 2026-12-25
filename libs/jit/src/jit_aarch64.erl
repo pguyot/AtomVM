@@ -472,6 +472,10 @@
     (?REG_BIT_R25 bor ?REG_BIT_R26 bor ?REG_BIT_R27 bor ?REG_BIT_R28)
 ).
 -define(X_HOME_COUNT, 4).
+%% Registers that hold the preloaded x registers of a loop, in order. They are
+%% not the first ones that an instruction takes as scratch registers, so what is
+%% preloaded is not lost with the first instruction of the loop.
+-define(LOOP_PRELOAD_REGS, [r11, r12, r13, r14, r15]).
 %% Largest array index an ldp can reach: its offset is a scaled 7-bit signed
 %% immediate, so 504 bytes, so 63 words.
 -define(LDP_MAX_INDEX, 63).
@@ -6256,6 +6260,10 @@ add_label(#state{} = StateP, Label) ->
 %% backward call_only sites can reconcile and branch past the loads (hot
 %% entry). Yield resumes and jump-table entries use the label itself, so
 %% memory stays authoritative on every other path.
+%%
+%% x0-x3 are left out: they already are in their home registers at every
+%% label, so preloading them would only copy them, at the label and again at
+%% every backward call.
 maybe_emit_loop_preload(#state{live_masks = undefined} = State, _Label) ->
     State;
 maybe_emit_loop_preload(
@@ -6267,21 +6275,20 @@ maybe_emit_loop_preload(
             Mask > 0 andalso Mask < 16#10000 andalso
             not maps:is_key(Label, Branches),
     Xs = [X || X <- lists:seq(0, 15), Mask band (1 bsl X) =/= 0],
-    case Eligible andalso length(Xs) =< 5 of
+    InMemory = [X || X <- Xs, X >= ?X_HOME_COUNT],
+    case Eligible andalso length(Xs) =< 5 andalso InMemory =/= [] of
         true ->
-            {State1, RevBindings} = lists:foldl(
-                fun(X, {Acc0, Bs}) ->
-                    {Acc1, Reg} = move_to_native_register(Acc0, {x_reg, X}),
-                    {Acc1, [{X, Reg} | Bs]}
+            {State1, RevBindings, _Regs} = lists:foldl(
+                fun(X, {Acc0, Bs, [Reg | Regs]}) ->
+                    {move_to_native_register(Acc0, {x_reg, X}, Reg), [{X, Reg} | Bs], Regs}
                 end,
-                {State0, []},
-                Xs
+                {State0, [], ?LOOP_PRELOAD_REGS},
+                InMemory
             ),
-            Bindings = lists:reverse(RevBindings),
-            State2 = free_native_registers(State1, [Reg || {_X, Reg} <- Bindings]),
-            #state{stream_module = SM, stream = Stream1, loop_entries = LE} = State2,
+            #state{stream_module = SM, stream = Stream1, loop_entries = LE} = State1,
             HotOffset = SM:offset(Stream1),
-            State2#state{loop_entries = LE#{Label => {HotOffset, Bindings}}};
+            Bindings = lists:reverse(RevBindings),
+            State1#state{loop_entries = LE#{Label => {HotOffset, Bindings}}};
         false ->
             State0
     end;

@@ -220,6 +220,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `erts_internal:map_next/3` nif hold several associations. A map comprehension or `sets:fold/3`
   over 1000 entries calls native code 32 times instead of 1001. `estdlib` and the VM have to be
   updated together, as there is no nif for `maps:next/1` any longer
+- The aarch64 JIT no longer copies `x0` to `x3` at the start and at the end of loops: they
+  already are in registers. Native code is 0.9% smaller
 
 ### Removed
 - Removed support for BEAM files compiled by OTP 26 with the `no_init_yregs`, `no_make_fun3`,
