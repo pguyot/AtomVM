@@ -26,6 +26,7 @@
 
 -include("jit/include/jit.hrl").
 -include("jit/src/opcodes.hrl").
+-include("jit_tests_common.hrl").
 
 -define(CODE_CHUNK_0,
     <<0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 177, 0, 0, 0, 7, 0, 0, 0, 3, 1, 16, 153, 16, 2, 18, 34, 0,
@@ -2211,3 +2212,79 @@ stack_frame_state_test() ->
         {unexpected_stack_frame_state, framed, frameless},
         compile_function(<<Allocate/binary, Call/binary, Return/binary>>)
     ).
+
+function_code(Backend, Body, {Start, End}) ->
+    Stream = compile_stream_for_backend(Backend, ?CODE_FUNCTION(Body), <<0, 0, 0, 0>>, <<>>),
+    <<_Header:20/binary, _:Start/binary, Code:(End - Start)/binary, _/binary>> = Stream,
+    Code.
+
+%% allocate 1 0, deallocate 1, return: the hot path is contiguous, up to the
+%% code of return. The branches are to the calls of the primitives, for a garbage
+%% collection or when there are heap fragments, at the end of the module.
+stack_frame_hot_path_test_() ->
+    [
+        {atom_to_list(Backend), fun() ->
+            ?assertStream(
+                Arch, Dump, function_code(Backend, <<12, 16, 0, 18, 16, 19>>, Range)
+            )
+        end}
+     || {Backend, Arch, Range, Dump} <- [
+            {jit_aarch64, aarch64, {16#3c, 16#6c}, stack_frame_hot_path_aarch64()},
+            {jit_arm32, arm32, {16#38, 16#78}, stack_frame_hot_path_arm32()},
+            {jit_x86_64, x86_64, {16#39, 16#77}, stack_frame_hot_path_x86_64()}
+        ]
+    ].
+
+stack_frame_hot_path_aarch64() ->
+    <<
+        "   0:	cb1602e7 	sub	x7, x23, x22\n"
+        "   4:	f10040ff 	cmp	x7, #0x10\n"
+        "   8:	540006ab 	b.lt	0xdc\n"
+        "   c:	d10042f7 	sub	x23, x23, #0x10\n"
+        "  10:	f94072a7 	ldr	x7, [x21, #224]\n"
+        "  14:	f90006e7 	str	x7, [x23, #8]\n"
+        "  18:	f94006a7 	ldr	x7, [x21, #8]\n"
+        "  1c:	f94000e7 	ldr	x7, [x7]\n"
+        "  20:	b50007a7 	cbnz	x7, 0x114\n"
+        "  24:	f94006e7 	ldr	x7, [x23, #8]\n"
+        "  28:	f90072a7 	str	x7, [x21, #224]\n"
+        "  2c:	910042f7 	add	x23, x23, #0x10"
+    >>.
+
+stack_frame_hot_path_arm32() ->
+    <<
+        "   0:	e597600c 	ldr	r6, [r7, #12]\n"
+        "   4:	e0486006 	sub	r6, r8, r6\n"
+        "   8:	e356000c 	cmp	r6, #12\n"
+        "   c:	ba000023 	blt	0xa0\n"
+        "  10:	e248800c 	sub	r8, r8, #12\n"
+        "  14:	e1c707d0 	ldrd	r0, [r7, #112]\n"
+        "  18:	e1c800f4 	strd	r0, [r8, #4]\n"
+        "  1c:	e5976004 	ldr	r6, [r7, #4]\n"
+        "  20:	e5966000 	ldr	r6, [r6]\n"
+        "  24:	e3560000 	cmp	r6, #0\n"
+        "  28:	1a00002e 	bne	0xe8\n"
+        "  2c:	e5986004 	ldr	r6, [r8, #4]\n"
+        "  30:	e5876070 	str	r6, [r7, #112]\n"
+        "  34:	e5986008 	ldr	r6, [r8, #8]\n"
+        "  38:	e5876074 	str	r6, [r7, #116]\n"
+        "  3c:	e288800c 	add	r8, r8, #12"
+    >>.
+
+stack_frame_hot_path_x86_64() ->
+    <<
+        "   0:	4c 89 f8             	mov    %r15,%rax\n"
+        "   3:	4c 29 e0             	sub    %r12,%rax\n"
+        "   6:	48 83 f8 10          	cmp    $0x10,%rax\n"
+        "   a:	0f 8c cb 00 00 00    	jl     0xdb\n"
+        "  10:	49 83 ef 10          	sub    $0x10,%r15\n"
+        "  14:	49 8b 86 e0 00 00 00 	mov    0xe0(%r14),%rax\n"
+        "  1b:	49 89 47 08          	mov    %rax,0x8(%r15)\n"
+        "  1f:	49 8b 46 08          	mov    0x8(%r14),%rax\n"
+        "  23:	48 8b 00             	mov    (%rax),%rax\n"
+        "  26:	48 85 c0             	test   %rax,%rax\n"
+        "  29:	0f 85 dd 00 00 00    	jne    0x10c\n"
+        "  2f:	49 8b 47 08          	mov    0x8(%r15),%rax\n"
+        "  33:	49 89 86 e0 00 00 00 	mov    %rax,0xe0(%r14)\n"
+        "  3a:	49 83 c7 10          	add    $0x10,%r15"
+    >>.

@@ -1459,7 +1459,7 @@ jump_to_label_cond(StateP, Cond, Label) ->
     case cond_direct_jcc(StateP, Cond) of
         unsupported ->
             if_block(StateP, Cond, fun(BSt0) -> jump_to_label(BSt0, Label) end);
-        {State0, CmpCode} ->
+        {State0, CmpCode, JumpCC} ->
             %% Same pending bookkeeping as jump_to_label: the taken edge
             %% must see stores whose register is in the label's live-in mask.
             #state{
@@ -1476,16 +1476,16 @@ jump_to_label_cond(StateP, Cond, Label) ->
                     Rel = LabelOffset - JccOffset,
                     I1 =
                         if
-                            Rel >= -126 andalso Rel =< 129 ->
+                            JumpCC =:= jnz andalso Rel >= -126 andalso Rel =< 129 ->
                                 jit_x86_64_asm:jnz(Rel);
                             true ->
-                                {_, I1Rel32} = jit_x86_64_asm:jnz_rel32(Rel),
+                                {_, I1Rel32} = jcc_rel32(JumpCC, Rel),
                                 I1Rel32
                         end,
                     Stream1 = StreamModule:append(Stream0, <<CmpCode/binary, I1/binary>>),
                     State#state{stream = Stream1};
                 _ ->
-                    {RelocOffset, I1} = jit_x86_64_asm:jnz_rel32(2),
+                    {RelocOffset, I1} = jcc_rel32(JumpCC, 2),
                     Stream1 = StreamModule:append(Stream0, <<CmpCode/binary, I1/binary>>),
                     BrEntry = {JccOffset + RelocOffset, 32},
                     ExistingBrs = maps:get(Label, AccBranches, []),
@@ -1498,8 +1498,9 @@ jump_to_label_cond(StateP, Cond, Label) ->
 
 %% @private
 %% Compare emission for jump_to_label_cond's fused shapes: returns the state
-%% (condition operands freed) and the compare code whose jnz takes the jump
-%% exactly when the condition holds. Non-fused shapes return `unsupported'.
+%% (condition operands freed), the compare code and the conditional jump (jnz or
+%% jl) that is taken exactly when the condition holds. Non-fused shapes return
+%% `unsupported'.
 cond_direct_jcc(State0, {RegOrTuple, '&', Mask, '!=', 0}) when ?IS_UINT8_T(Mask) ->
     Reg =
         case RegOrTuple of
@@ -1508,7 +1509,7 @@ cond_direct_jcc(State0, {RegOrTuple, '&', Mask, '!=', 0}) when ?IS_UINT8_T(Mask)
         end,
     I1 = jit_x86_64_asm:testb(Mask, Reg),
     State1 = if_block_free_reg(RegOrTuple, State0),
-    {State1, I1};
+    {State1, I1, jnz};
 cond_direct_jcc(#state{regs = Regs0} = State0, {{free, Reg} = RegTuple, '&', Mask, '!=', Val}) when
     ?IS_UINT8_T(Mask)
 ->
@@ -1516,7 +1517,7 @@ cond_direct_jcc(#state{regs = Regs0} = State0, {{free, Reg} = RegTuple, '&', Mas
     I2 = jit_x86_64_asm:cmpb(Val, Reg),
     Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
     State1 = if_block_free_reg(RegTuple, State0#state{regs = Regs1}),
-    {State1, <<I1/binary, I2/binary>>};
+    {State1, <<I1/binary, I2/binary>>, jnz};
 cond_direct_jcc(#state{regs = Regs0} = State0, {Reg, '&', Mask, '!=', Val}) when
     is_atom(Reg) andalso ?IS_UINT8_T(Mask)
 ->
@@ -1528,17 +1529,26 @@ cond_direct_jcc(#state{regs = Regs0} = State0, {Reg, '&', Mask, '!=', Val}) when
             I2 = jit_x86_64_asm:andb(Mask, Reg),
             I3 = jit_x86_64_asm:cmpb(Val, Reg),
             I4 = jit_x86_64_asm:popq(Reg),
-            {State0, <<I1/binary, I2/binary, I3/binary, I4/binary>>};
+            {State0, <<I1/binary, I2/binary, I3/binary, I4/binary>>, jnz};
         Avail ->
             Temp = first_avail(Avail),
             I1 = jit_x86_64_asm:movq(Reg, Temp),
             I2 = jit_x86_64_asm:andb(Mask, Temp),
             I3 = jit_x86_64_asm:cmpb(Val, Temp),
             Regs1 = jit_regs:invalidate_reg(Regs0, Temp),
-            {State0#state{regs = Regs1}, <<I1/binary, I2/binary, I3/binary>>}
+            {State0#state{regs = Regs1}, <<I1/binary, I2/binary, I3/binary>>, jnz}
     end;
+cond_direct_jcc(State0, {{free, Reg} = RegTuple, '!=', 0}) ->
+    {if_block_free_reg(RegTuple, State0), jit_x86_64_asm:testq(Reg, Reg), jnz};
+cond_direct_jcc(State0, {{free, Reg} = RegTuple, '<', Val}) when
+    Val =/= 0, ?IS_SINT32_T(Val)
+->
+    {if_block_free_reg(RegTuple, State0), jit_x86_64_asm:cmpq(Val, Reg), jl};
 cond_direct_jcc(_State0, _Cond) ->
     unsupported.
+
+jcc_rel32(jnz, Offset) -> jit_x86_64_asm:jnz_rel32(Offset);
+jcc_rel32(jl, Offset) -> jit_x86_64_asm:jl_rel32(Offset).
 
 %%-----------------------------------------------------------------------------
 %% @doc Cross-module return fast path: resolve the caller's module from the cp

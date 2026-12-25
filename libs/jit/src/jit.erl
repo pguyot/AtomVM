@@ -793,27 +793,20 @@ emit_pass(<<?OP_DEALLOCATE, Rest0/binary>>, MMod, MSt0, State0) ->
     MSt2 =
         case erlang:function_exported(MMod, read_heap_fragments, 1) of
             true ->
-                {MSt1a, FragReg} = MMod:read_heap_fragments(MSt0),
                 CpSize = 8 div MMod:word_size(),
-                MMod:if_else_block(
-                    MSt1a,
-                    {{free, FragReg}, '==', 0},
-                    fun(BSt0) ->
-                        BSt1 = MMod:move_to_cp(BSt0, {y_reg, NWords}),
-                        MMod:increment_sp(BSt1, NWords + CpSize)
-                    end,
-                    fun(BSt0) ->
-                        {BSt1, ResultReg} = MMod:call_primitive(BSt0, ?PRIM_DEALLOCATE, [
-                            ctx, jit_state, NWords
-                        ]),
-                        handle_error_if({'(bool)', {free, ResultReg}, '==', false}, MMod, BSt1)
+                outlined_cold_arm(
+                    MMod,
+                    MSt0,
+                    fun(CSt, Site) -> op_deallocate_call(MMod, CSt, NWords, Site) end,
+                    fun(HSt0, Cold) ->
+                        {HSt1, FragReg} = MMod:read_heap_fragments(HSt0),
+                        HSt2 = cond_jump_to_label({{free, FragReg}, '!=', 0}, Cold, MMod, HSt1),
+                        HSt3 = MMod:move_to_cp(HSt2, {y_reg, NWords}),
+                        MMod:increment_sp(HSt3, NWords + CpSize)
                     end
                 );
             false ->
-                {MSt1, ResultReg} = MMod:call_primitive(MSt0, ?PRIM_DEALLOCATE, [
-                    ctx, jit_state, NWords
-                ]),
-                handle_error_if({'(bool)', {free, ResultReg}, '==', false}, MMod, MSt1)
+                op_deallocate_call(MMod, MSt0, NWords, offset)
         end,
     ?ASSERT_ALL_NATIVE_FREE(MSt2),
     emit_pass(Rest1, MMod, MSt2, State0#state{frame = frameless});
@@ -6220,7 +6213,9 @@ alloc_tuple(MMod, MSt0, Size) ->
     end.
 
 %% OP_ALLOCATE / OP_ALLOCATE_HEAP. On aarch64 the room check and frame push
-%% are inlined; the primitive is only called when a GC is actually needed.
+%% are inlined; the primitive is only called when a GC is actually needed,
+%% from the module tail: a backend that exports allocate_frame_fast/2 (or
+%% read_heap_fragments/1, for deallocate) must have add_deferred_stub/2.
 %% The inline fast path intentionally skips the C version's eager
 %% heap-fragment compaction: with room available, deferring compaction to
 %% the next deallocate/test_heap slow path (which the GC accounts for
@@ -6232,31 +6227,37 @@ op_allocate(MMod, MSt0, StackNeed, HeapNeed, Live) when is_integer(HeapNeed) ->
             %% cp_t is 8 bytes on every target, so it spans two slots on 32-bit
             %% (CP_SIZE_IN_TERMS); the frame the callee pops must match.
             NeedBytes = (StackNeed + (8 div WordSize) + HeapNeed) * WordSize,
-            {MSt1, AvailReg} = MMod:read_avail_heap_memory(MSt0),
-            MMod:if_else_block(
-                MSt1,
-                {NeedBytes - 1, '<', {free, AvailReg}},
-                fun(BSt0) ->
-                    MMod:allocate_frame_fast(BSt0, StackNeed)
+            outlined_cold_arm(
+                MMod,
+                MSt0,
+                fun(CSt, Site) ->
+                    op_allocate_call(MMod, CSt, StackNeed, HeapNeed, Live, Site)
                 end,
-                fun(BSt0) ->
-                    {BSt1, ResultReg} = MMod:call_primitive(BSt0, ?PRIM_ALLOCATE, [
-                        ctx, jit_state, StackNeed, HeapNeed, Live
-                    ]),
-                    handle_error_if({'(bool)', {free, ResultReg}, '==', false}, MMod, BSt1)
+                fun(HSt0, Cold) ->
+                    {HSt1, AvailReg} = MMod:read_avail_heap_memory(HSt0),
+                    HSt2 = cond_jump_to_label(
+                        {{free, AvailReg}, '<', NeedBytes}, Cold, MMod, HSt1
+                    ),
+                    MMod:allocate_frame_fast(HSt2, StackNeed)
                 end
             );
         false ->
-            op_allocate_call(MMod, MSt0, StackNeed, HeapNeed, Live)
+            op_allocate_call(MMod, MSt0, StackNeed, HeapNeed, Live, offset)
     end;
 op_allocate(MMod, MSt0, StackNeed, HeapNeed, Live) ->
-    op_allocate_call(MMod, MSt0, StackNeed, HeapNeed, Live).
+    op_allocate_call(MMod, MSt0, StackNeed, HeapNeed, Live, offset).
 
-op_allocate_call(MMod, MSt0, StackNeed, HeapNeed, Live) ->
+op_allocate_call(MMod, MSt0, StackNeed, HeapNeed, Live, SiteOffset) ->
     {MSt1, ResultReg} = MMod:call_primitive(MSt0, ?PRIM_ALLOCATE, [
         ctx, jit_state, StackNeed, HeapNeed, Live
     ]),
-    handle_error_if({'(bool)', {free, ResultReg}, '==', false}, MMod, MSt1).
+    handle_error_if({'(bool)', {free, ResultReg}, '==', false}, MMod, MSt1, SiteOffset).
+
+op_deallocate_call(MMod, MSt0, NWords, SiteOffset) ->
+    {MSt1, ResultReg} = MMod:call_primitive(MSt0, ?PRIM_DEALLOCATE, [
+        ctx, jit_state, NWords
+    ]),
+    handle_error_if({'(bool)', {free, ResultReg}, '==', false}, MMod, MSt1, SiteOffset).
 
 % Platform-specific bounds for small integers
 -spec small_integer_bounds(module()) -> {integer(), integer()}.
