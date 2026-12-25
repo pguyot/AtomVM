@@ -481,6 +481,7 @@ struct Test tests[] = {
     TEST_CASE(test_jit_typed_eq),
     TEST_CASE(test_integer_compare_literal),
     TEST_CASE(test_operands_kept),
+    TEST_CASE(test_tuple_elements),
     TEST_CASE(test_exact_compare_constant),
     TEST_CASE(test_tuple_header_match),
     TEST_CASE_ATOMVM_ONLY(test_refc_binaries, 0),

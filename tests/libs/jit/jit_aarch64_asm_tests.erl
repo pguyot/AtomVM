@@ -249,6 +249,24 @@ br_test_() ->
         ?_assertAsmEqual(<<16#D61F01A0:32/little>>, "br x13", jit_aarch64_asm:br(r13))
     ].
 
+ldur_test_() ->
+    [
+        ?_assertAsmEqual(
+            <<16#F85FE327:32/little>>, "ldur x7, [x25, #-2]", jit_aarch64_asm:ldur(r7, {r25, -2})
+        ),
+        ?_assertAsmEqual(
+            <<16#F8406339:32/little>>, "ldur x25, [x25, #6]", jit_aarch64_asm:ldur(r25, {r25, 6})
+        ),
+        ?_assertAsmEqual(
+            <<16#F84FE0E8:32/little>>, "ldur x8, [x7, #254]", jit_aarch64_asm:ldur(r8, {r7, 254})
+        ),
+        ?_assertAsmEqual(
+            <<16#F85000E8:32/little>>, "ldur x8, [x7, #-256]", jit_aarch64_asm:ldur(r8, {r7, -256})
+        ),
+        ?_assertError(function_clause, jit_aarch64_asm:ldur(r8, {r7, 256})),
+        ?_assertError(function_clause, jit_aarch64_asm:ldur(r8, {r7, -257}))
+    ].
+
 ldr_test_() ->
     [
         ?_assertAsmEqual(

@@ -494,6 +494,7 @@ compile_erlang(test_jit_map_size)
 compile_erlang(test_jit_typed_eq)
 compile_erlang(test_integer_compare_literal)
 compile_erlang(test_operands_kept)
+compile_erlang(test_tuple_elements)
 compile_erlang(test_exact_compare_constant)
 compile_erlang(test_tuple_header_match)
 
@@ -1145,6 +1146,7 @@ set(erlang_test_beams
     test_jit_typed_eq.beam
     test_integer_compare_literal.beam
     test_operands_kept.beam
+    test_tuple_elements.beam
     test_exact_compare_constant.beam
     test_tuple_header_match.beam
 

@@ -57,6 +57,7 @@
     and_to_native_register/3,
     can_test_in_place/1,
     or_to_vm_register/4,
+    supports_boxed_base/1,
     move_array_elements_pair/5,
     move_to_vm_registers_pair/4,
     move_to_array_elements_pair/5,
@@ -306,6 +307,11 @@
 
 -type maybe_free_aarch64_register() ::
     {free, aarch64_register()} | aarch64_register().
+
+%% What the elements of an array are read from: the register that points to it or,
+%% for a boxed term, the term itself. See supports_boxed_base/1.
+-type element_base() :: aarch64_register() | {boxed, aarch64_register() | vm_register()}.
+-define(IS_BASE(Base), (is_atom(Base) orelse element(1, Base) =:= boxed)).
 
 -type condition() ::
     {aarch64_register(), '<', integer()}
@@ -3288,7 +3294,7 @@ with_temp(
 %%-----------------------------------------------------------------------------
 -spec move_array_element(
     state(),
-    aarch64_register(),
+    element_base(),
     non_neg_integer() | aarch64_register(),
     vm_register() | aarch64_register()
 ) -> state().
@@ -3362,7 +3368,7 @@ move_array_element(
     Reg,
     Index,
     {x_reg, X}
-) when X < ?MAX_REG andalso is_atom(Reg) andalso is_integer(Index) ->
+) when X < ?MAX_REG andalso ?IS_BASE(Reg) andalso is_integer(Index) ->
     #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} =
         State =
         pending_elide_prev(State0, X),
@@ -3374,7 +3380,7 @@ move_array_element(
             true -> x_home(X);
             false -> first_avail(jit_regs:available_regs(Regs0))
         end,
-    I1 = jit_aarch64_asm:ldr(Dest, {Reg, Index * ?WORD_SIZE}),
+    I1 = load_element(Dest, Reg, Index),
     I2 = jit_aarch64_asm:str(Dest, ?X_REG(X)),
     Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary>>),
     Regs1 = jit_regs:invalidate_vm_loc(Regs0, {x_reg, X}),
@@ -3386,10 +3392,10 @@ move_array_element(
     Reg,
     Index,
     {ptr, Dest}
-) when is_atom(Reg) andalso is_integer(Index) ->
+) when ?IS_BASE(Reg) andalso is_integer(Index) ->
     Available = jit_regs:available_regs(Regs0),
     Temp = first_avail(Available),
-    I1 = jit_aarch64_asm:ldr(Temp, {Reg, Index * ?WORD_SIZE}),
+    I1 = load_element(Temp, Reg, Index),
     I2 = jit_aarch64_asm:str(Temp, {Dest, 0}),
     Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary>>),
     Regs1 = jit_regs:invalidate_reg(Regs0, Temp),
@@ -3400,10 +3406,10 @@ move_array_element(
     Reg,
     Index,
     {y_reg, Y}
-) when is_atom(Reg) andalso is_integer(Index) ->
+) when ?IS_BASE(Reg) andalso is_integer(Index) ->
     Available = jit_regs:available_regs(Regs0),
     Temp2 = first_avail(Available),
-    I2 = jit_aarch64_asm:ldr(Temp2, {Reg, Index * ?WORD_SIZE}),
+    I2 = load_element(Temp2, Reg, Index),
     I3 = jit_aarch64_asm:str(Temp2, {?E_REG, Y * ?WORD_SIZE}),
     Code = <<I2/binary, I3/binary>>,
     Stream1 = StreamModule:append(Stream0, Code),
@@ -3506,7 +3512,7 @@ move_array_element(
 %% @return Updated backend state
 %%-----------------------------------------------------------------------------
 -spec get_array_element(
-    state(), aarch64_register() | {free, aarch64_register()}, non_neg_integer()
+    state(), element_base() | {free, element_base()}, non_neg_integer()
 ) ->
     {state(), aarch64_register()}.
 get_array_element(
@@ -3517,24 +3523,27 @@ get_array_element(
     } = State,
     {free, Reg},
     Index
-) ->
+) when is_atom(Reg) ->
     I1 = jit_aarch64_asm:ldr(Reg, {Reg, Index * ?WORD_SIZE}),
     Stream1 = StreamModule:append(Stream0, <<I1/binary>>),
     Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
     {State#state{stream = Stream1, regs = Regs1}, Reg};
+get_array_element(State0, {free, {boxed, Op} = Base}, Index) ->
+    {State1, ElemReg} = get_array_element(State0, Base, Index),
+    {free_native_register(State1, Op), ElemReg};
 get_array_element(
     #state{
         stream_module = StreamModule,
         stream = Stream0,
         regs = Regs0
     } = State,
-    Reg,
+    Base,
     Index
 ) ->
     Available = jit_regs:available_regs(Regs0),
     ElemReg = first_avail(Available),
     Bit = reg_bit(ElemReg),
-    I1 = jit_aarch64_asm:ldr(ElemReg, {Reg, Index * ?WORD_SIZE}),
+    I1 = load_element(ElemReg, Base, Index),
     Stream1 = StreamModule:append(Stream0, <<I1/binary>>),
     Regs1 = jit_regs:invalidate_reg(Regs0, ElemReg),
     {
@@ -3544,6 +3553,23 @@ get_array_element(
         },
         ElemReg
     }.
+
+%% @private
+%% Whether the words of a boxed term, up to MaxIndex, can be read through its tagged
+%% pointer: the offsets are then not multiples of 8, and have to fit in 9 bits.
+-spec supports_boxed_base(non_neg_integer()) -> boolean().
+supports_boxed_base(MaxIndex) ->
+    MaxIndex * ?WORD_SIZE - ?TERM_PRIMARY_BOXED < 256.
+
+%% @private
+%% Load a word of an array, or of a boxed term when the base is {boxed, Op}, where Op
+%% is a native register or an x register that has a home.
+load_element(Dest, {boxed, Op}, Index) ->
+    jit_aarch64_asm:ldur(
+        Dest, {resolve_test_operand(Op), Index * ?WORD_SIZE - ?TERM_PRIMARY_BOXED}
+    );
+load_element(Dest, Reg, Index) ->
+    jit_aarch64_asm:ldr(Dest, {Reg, Index * ?WORD_SIZE}).
 
 %%-----------------------------------------------------------------------------
 %% @doc Emit a move of a value (integer, vm register or native register) to an

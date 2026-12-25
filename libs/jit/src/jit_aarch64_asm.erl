@@ -52,6 +52,7 @@
     rev16/2,
     rev32_w/2,
     ldr/3,
+    ldur/2,
     lsl/3,
     lsr/3,
     asrv/3,
@@ -842,6 +843,16 @@ ldr(Reg, {Base}, Imm) when
     RegNum = reg_to_num(Reg),
     BaseNum = reg_to_num(Base),
     <<(16#F8400400 bor ((Imm band 16#1FF) bsl 12) bor (BaseNum bsl 5) bor RegNum):32/little>>.
+
+%% Emit a load register, unscaled offset (LDUR) instruction for 64-bit load from
+%% memory: the offset can be any integer that fits in 9 bits
+-spec ldur(aarch64_gpr_register(), {aarch64_gpr_register(), integer()}) -> binary().
+ldur(Dst, {Base, Offset}) when
+    is_atom(Dst), is_atom(Base), is_integer(Offset), Offset >= -256, Offset < 256
+->
+    DstNum = reg_to_num(Dst),
+    BaseNum = reg_to_num(Base),
+    <<(16#F8400000 bor ((Offset band 16#1FF) bsl 12) bor (BaseNum bsl 5) bor DstNum):32/little>>.
 
 %% Emit a store pair (STP) instruction for 64-bit registers
 %% stp(Rn, Rm, {Base}, Imm) -> binary()

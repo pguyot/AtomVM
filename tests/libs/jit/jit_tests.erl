@@ -981,13 +981,12 @@ fuse_tagged_tuple_single_aarch64_test() ->
     CompiledCode = compile_stream_for_backend(
         jit_aarch64, ?FUSE_TT_SINGLE_CODE, ?FUSE_TT_SINGLE_ATU8, <<>>
     ),
-    % Fused: tag atom read into scratch x9 keeps x8 (the pointer) live, then the
-    % field is read from x8 directly -- and straight into x0's home register,
-    % with no scratch in between.
-    %   09 05 40 f9    ldr  x9,  [x8, #8]     (tag atom into scratch)
-    %   19 09 40 f9    ldr  x25, [x8, #16]    (field read from kept pointer)
-    ?assertMatch({_, _}, binary:match(CompiledCode, <<16#09, 16#05, 16#40, 16#f9>>)),
-    ?assertMatch({_, _}, binary:match(CompiledCode, <<16#19, 16#09, 16#40, 16#f9>>)),
+    % Fused: the tag atom is read into scratch x8 and the field straight into x0's
+    % home register, both through the tagged pointer that is there.
+    %   28 63 40 f8    ldur  x8,  [x25, #6]
+    %   39 e3 40 f8    ldur  x25, [x25, #14]
+    ?assertMatch({_, _}, binary:match(CompiledCode, <<16#28, 16#63, 16#40, 16#f8>>)),
+    ?assertMatch({_, _}, binary:match(CompiledCode, <<16#39, 16#e3, 16#40, 16#f8>>)),
     ok.
 
 %%-----------------------------------------------------------------------------
@@ -2330,19 +2329,18 @@ type_test_of_literal_test_() ->
     ].
 
 type_test_of_literal_dump_test() ->
-    Code = function_code(jit_aarch64, type_test_of_literal_body(?OP_IS_MAP), {16#54, 16#7c}),
+    Code = function_code(jit_aarch64, type_test_of_literal_body(?OP_IS_MAP), {16#54, 16#78}),
     Dump =
         <<
             "   0:	f9400267 	ldr	x7, [x19]\n"
             "   4:	f94058e7 	ldr	x7, [x7, #176]\n"
             "   8:	f94008e7 	ldr	x7, [x7, #16]\n"
-            "   c:	b40011e7 	cbz	x7, 0x248\n"
+            "   c:	b40011c7 	cbz	x7, 0x244\n"
             "  10:	3707fd67 	tbnz	w7, #0, 0xffffffffffffffbc\n"
-            "  14:	927ef4e7 	and	x7, x7, #0xfffffffffffffffc\n"
-            "  18:	f94000e7 	ldr	x7, [x7]\n"
-            "  1c:	924014f0 	and	x16, x7, #0x3f\n"
-            "  20:	f100b21f 	cmp	x16, #0x2c\n"
-            "  24:	54fffcc1 	b.ne	0xffffffffffffffbc"
+            "  14:	f85fe0e8 	ldur	x8, [x7, #-2]\n"
+            "  18:	92401510 	and	x16, x8, #0x3f\n"
+            "  1c:	f100b21f 	cmp	x16, #0x2c\n"
+            "  20:	54fffce1 	b.ne	0xffffffffffffffbc"
         >>,
     ?assertStream(aarch64, Dump, Code).
 
@@ -2631,7 +2629,7 @@ tuple_header_dump_test_() ->
             )
         end}
      || {Backend, Arch, Range, Dump} <- [
-            {jit_aarch64, aarch64, {16#3c, 16#8c}, tuple_header_aarch64()},
+            {jit_aarch64, aarch64, {16#3c, 16#84}, tuple_header_aarch64()},
             {jit_arm32, arm32, {16#38, 16#9c}, tuple_header_arm32()},
             {jit_x86_64, x86_64, {16#39, 16#ab}, tuple_header_x86_64()}
         ]
@@ -2640,25 +2638,23 @@ tuple_header_dump_test_() ->
 tuple_header_aarch64() ->
     <<
         "   0:	3707feb9 	tbnz	w25, #0, 0xffffffffffffffd4\n"
-        "   4:	927ef727 	and	x7, x25, #0xfffffffffffffffc\n"
-        "   8:	f94000e8 	ldr	x8, [x7]\n"
-        "   c:	f103011f 	cmp	x8, #0xc0\n"
-        "  10:	54fffe21 	b.ne	0xffffffffffffffd4\n"
-        "  14:	f94004e7 	ldr	x7, [x7, #8]\n"
-        "  18:	f9400268 	ldr	x8, [x19]\n"
-        "  1c:	f9406d08 	ldr	x8, [x8, #216]\n"
-        "  20:	b9400508 	ldr	w8, [x8, #4]\n"
-        "  24:	d37ae508 	lsl	x8, x8, #6\n"
-        "  28:	91002d08 	add	x8, x8, #0xb\n"
-        "  2c:	eb0800ff 	cmp	x7, x8\n"
-        "  30:	54fffd21 	b.ne	0xffffffffffffffd4\n"
-        "  34:	927ef747 	and	x7, x26, #0xfffffffffffffffc\n"
-        "  38:	f94000e7 	ldr	x7, [x7]\n"
-        "  3c:	f10200ff 	cmp	x7, #0x80\n"
+        "   4:	f85fe327 	ldur	x7, [x25, #-2]\n"
+        "   8:	f10300ff 	cmp	x7, #0xc0\n"
+        "   c:	54fffe41 	b.ne	0xffffffffffffffd4\n"
+        "  10:	f8406327 	ldur	x7, [x25, #6]\n"
+        "  14:	f9400268 	ldr	x8, [x19]\n"
+        "  18:	f9406d08 	ldr	x8, [x8, #216]\n"
+        "  1c:	b9400508 	ldr	w8, [x8, #4]\n"
+        "  20:	d37ae508 	lsl	x8, x8, #6\n"
+        "  24:	91002d08 	add	x8, x8, #0xb\n"
+        "  28:	eb0800ff 	cmp	x7, x8\n"
+        "  2c:	54fffd41 	b.ne	0xffffffffffffffd4\n"
+        "  30:	f85fe347 	ldur	x7, [x26, #-2]\n"
+        "  34:	f10200ff 	cmp	x7, #0x80\n"
+        "  38:	54fffce0 	b.eq	0xffffffffffffffd4\n"
+        "  3c:	f10300ff 	cmp	x7, #0xc0\n"
         "  40:	54fffca0 	b.eq	0xffffffffffffffd4\n"
-        "  44:	f10300ff 	cmp	x7, #0xc0\n"
-        "  48:	54fffc60 	b.eq	0xffffffffffffffd4\n"
-        "  4c:	17ffffe2 	b	0xffffffffffffffd4"
+        "  44:	17ffffe4 	b	0xffffffffffffffd4"
     >>.
 
 tuple_header_arm32() ->
@@ -2866,28 +2862,27 @@ results_in_registers_dump_test_() ->
             ?assertStream(Arch, Dump, function_code(Backend, Body, ?ATOMS_FUNCTION, <<>>, Range))
         end}
      || {Backend, Arch, Range, Dump} <- [
-            {jit_aarch64, aarch64, {16#3c, 16#84}, results_in_registers_aarch64()}
+            {jit_aarch64, aarch64, {16#3c, 16#80}, results_in_registers_aarch64()}
         ]
     ].
 
 results_in_registers_aarch64() ->
     <<
         "   0:	3707feb9 	tbnz	w25, #0, 0xffffffffffffffd4\n"
-        "   4:	927ef727 	and	x7, x25, #0xfffffffffffffffc\n"
-        "   8:	f94000e7 	ldr	x7, [x7]\n"
-        "   c:	924014f0 	and	x16, x7, #0x3f\n"
-        "  10:	f100b21f 	cmp	x16, #0x2c\n"
-        "  14:	54fffe01 	b.ne	0xffffffffffffffd4\n"
-        "  18:	aa1603e7 	mov	x7, x22\n"
-        "  1c:	910042d6 	add	x22, x22, #0x10\n"
-        "  20:	a90064fa 	stp	x26, x25, [x7]\n"
-        "  24:	b24000fb 	orr	x27, x7, #0x1\n"
-        "  28:	d503201f 	nop\n"
-        "  2c:	aa1603e7 	mov	x7, x22\n"
-        "  30:	910062d6 	add	x22, x22, #0x18\n"
-        "  34:	d2801008 	mov	x8, #0x80\n"
-        "  38:	a90064e8 	stp	x8, x25, [x7]\n"
-        "  3c:	f90008fb 	str	x27, [x7, #16]\n"
-        "  40:	b27f00fa 	orr	x26, x7, #0x2\n"
-        "  44:	d503201f 	nop"
+        "   4:	f85fe327 	ldur	x7, [x25, #-2]\n"
+        "   8:	924014f0 	and	x16, x7, #0x3f\n"
+        "   c:	f100b21f 	cmp	x16, #0x2c\n"
+        "  10:	54fffe21 	b.ne	0xffffffffffffffd4\n"
+        "  14:	aa1603e7 	mov	x7, x22\n"
+        "  18:	910042d6 	add	x22, x22, #0x10\n"
+        "  1c:	a90064fa 	stp	x26, x25, [x7]\n"
+        "  20:	b24000fb 	orr	x27, x7, #0x1\n"
+        "  24:	d503201f 	nop\n"
+        "  28:	aa1603e7 	mov	x7, x22\n"
+        "  2c:	910062d6 	add	x22, x22, #0x18\n"
+        "  30:	d2801008 	mov	x8, #0x80\n"
+        "  34:	a90064e8 	stp	x8, x25, [x7]\n"
+        "  38:	f90008fb 	str	x27, [x7, #16]\n"
+        "  3c:	b27f00fa 	orr	x26, x7, #0x2\n"
+        "  40:	d503201f 	nop"
     >>.

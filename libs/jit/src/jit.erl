@@ -1338,8 +1338,8 @@ emit_pass(<<?OP_SELECT_TUPLE_ARITY, Rest0/binary>>, MMod, MSt0, State0) ->
     {ListSize, Rest3} = decode_extended_list_header(Rest2),
     ?TRACE("OP_SELECT_TUPLE_ARITY ~p, ~p", [SrcValue, DefaultLabel]),
     %% The source is a tuple: its header tells its arity (see ?TUPLE_HEADER).
-    {MSt2a, PtrReg} = boxed_ptr_to_native_register(MMod, MSt1, SrcValue),
-    {MSt2, Reg} = MMod:get_array_element(MSt2a, {free, PtrReg}, 0),
+    {MSt2a, Base} = boxed_base(MMod, MSt1, SrcValue, 0),
+    {MSt2, Reg} = MMod:get_array_element(MSt2a, {free, Base}, 0),
     {MSt3, Rest4} = lists:foldl(
         fun(_Index, {AccMSt0, AccRest0}) ->
             {CmpValue, AccRest1} = decode_literal(AccRest0),
@@ -1469,9 +1469,13 @@ emit_pass(<<?OP_GET_TUPLE_ELEMENT, Rest0/binary>>, MMod, MSt0, State0) ->
             true -> {[], Rest3, MSt2};
             false -> collect_get_tuple_elements(Rest3, Source, MMod, MSt2, State0)
         end,
-    {MSt4, Reg} = boxed_ptr_to_native_register(MMod, MSt2b, Source),
-    MSt5c = emit_tuple_element_run(MMod, MSt4, Reg, [{Element, Dest} | Others]),
-    MSt6 = MMod:free_native_registers(MSt5c, [Reg]),
+    {MSt4, Base} =
+        case Others of
+            [] -> boxed_base(MMod, MSt2b, Source, Element + 1);
+            _ -> boxed_ptr_to_native_register(MMod, MSt2b, Source)
+        end,
+    MSt5c = emit_tuple_element_run(MMod, MSt4, Base, [{Element, Dest} | Others]),
+    MSt6 = free_base(MMod, MSt5c, Base),
     ?ASSERT_ALL_NATIVE_FREE(MSt6),
     emit_pass(Rest4, MMod, MSt6, State0);
 % 67
@@ -2899,9 +2903,9 @@ emit_pass(
             ?ASSERT_ALL_NATIVE_FREE(MStFused),
             emit_pass(RestFused, MMod, MStFused, State0);
         not_fused ->
-            {MSt4, Reg} = record_ptr_to_native_register(MMod, MSt1, Arg1, KnownTuple, Label),
-            MSt9 = jump_unless_tuple_arity(MMod, MSt4, Reg, Arity, Label),
-            MSt10 = MMod:move_array_element(MSt9, Reg, 1, Reg),
+            {MSt4, Base} = record_base(MMod, MSt1, Arg1, KnownTuple, Label, 1),
+            MSt9 = jump_unless_tuple_arity(MMod, MSt4, Base, Arity, Label),
+            {MSt10, Reg} = last_element_of_base(MMod, MSt9, Base, 1),
             {MSt11, AtomReg} =
                 case maps:find(AtomResolver(AtomIndex), ?DEFAULT_ATOMS) of
                     error ->
@@ -8407,6 +8411,45 @@ boxed_ptr_to_native_register(MMod, MSt0, Value) ->
             MMod:and_(MSt1, {free, Reg}, ?TERM_PRIMARY_CLEAR_MASK)
     end.
 
+%% What get_array_element/3 and move_array_element/4 take to read the words of the
+%% boxed term Value, up to MaxIndex: the pointer without its tag or, for a backend
+%% that has loads for any offset, the term itself. free_base/3 releases it.
+boxed_base(MMod, MSt0, Value, MaxIndex) ->
+    case supports_boxed_base(MMod, MaxIndex) of
+        true ->
+            {MSt1, Op, _Own} = test_operand(MMod, MSt0, unwrap_typed(Value)),
+            {MSt1, {boxed, Op}};
+        false ->
+            boxed_ptr_to_native_register(MMod, MSt0, Value)
+    end.
+
+%% Same as boxed_base/4 for the operand that test_operand/3 returned.
+boxed_base_after_test(MMod, MSt, Op, Own, Value, MaxIndex) ->
+    case supports_boxed_base(MMod, MaxIndex) of
+        true -> {MSt, {boxed, Op}};
+        false -> untag_after_test(MMod, MSt, Op, Own, Value)
+    end.
+
+supports_boxed_base(MMod, MaxIndex) ->
+    erlang:function_exported(MMod, supports_boxed_base, 1) andalso
+        MMod:supports_boxed_base(MaxIndex).
+
+%% Load the last word that is read through a base, which is released: a pointer is
+%% replaced by the word.
+last_element_of_base(MMod, MSt, {boxed, _Op} = Base, Index) ->
+    MMod:get_array_element(MSt, {free, Base}, Index);
+last_element_of_base(MMod, MSt, Reg, Index) ->
+    {MMod:move_array_element(MSt, Reg, Index, Reg), Reg}.
+
+%% Freeing the home of an x register does nothing.
+free_base(MMod, MSt, {boxed, Op}) -> MMod:free_native_registers(MSt, [Op]);
+free_base(MMod, MSt, Reg) -> MMod:free_native_registers(MSt, [Reg]).
+
+%% Index of the last word that is_tuple&test_arity or is_tagged_tuple read, with the
+%% get_tuple_element that are fused with them: at least that of the first element.
+max_element_index(GetElements) ->
+    lists:max([1 | [Element + 1 || {Element, _Dest} <- GetElements]]).
+
 term_from_catch_label(Dest, Label, MMod, MSt0) ->
     {MSt1, Reg} = MMod:get_module_catch_labels_base(MSt0),
     MSt2 = MMod:add(MSt1, Reg, Label),
@@ -8490,8 +8533,8 @@ verify_is_boxed_with_tag(Label, FreeArg, BoxedTag, MMod, MSt0) ->
 verify_is_boxed_with_tag(Label, {free, Arg}, BoxedMask, BoxedTag, MMod, MSt0) ->
     {MSt1, Op, Own} = test_operand(MMod, MSt0, Arg),
     MSt2 = verify_is_boxed(MMod, MSt1, Op, Label),
-    {MSt3, Reg} = untag_after_test(MMod, MSt2, Op, Own, Arg),
-    MSt4 = MMod:move_array_element(MSt3, Reg, 0, Reg),
+    {MSt3, Base} = boxed_base_after_test(MMod, MSt2, Op, Own, Arg, 0),
+    {MSt4, Reg} = last_element_of_base(MMod, MSt3, Base, 0),
     cond_raise_badarg_or_jump_to_fail_label(
         {{free, Reg}, '&', BoxedMask, '!=', BoxedTag}, Label, MMod, MSt4
     ).
@@ -8561,8 +8604,10 @@ emit_fused_tuple_ops(IsTupleLabel, TestArityLabel, Arg1, Arity, GetElements, MMo
         MMod,
         MSt1
     ),
-    {MSt3, Reg} = untag_after_test(MMod, MSt2a, Op, Own, Arg1),
-    {MSt4, HeaderReg} = MMod:get_array_element(MSt3, Reg, 0),
+    {MSt3, Base} = boxed_base_after_test(
+        MMod, MSt2a, Op, Own, Arg1, max_element_index(GetElements)
+    ),
+    {MSt4, HeaderReg} = MMod:get_array_element(MSt3, Base, 0),
     %% A tuple header IS the arity shifted up, since ?TERM_BOXED_TUPLE is 0, so
     %% "is it a tuple" and "is its arity N" are one comparison against
     %% ?TUPLE_HEADER(N) -- provided both tests fail to the same place. When they
@@ -8588,13 +8633,13 @@ emit_fused_tuple_ops(IsTupleLabel, TestArityLabel, Arg1, Arity, GetElements, MMo
         end,
     MSt8 = lists:foldl(
         fun({Element, Dest}, AccMSt0) ->
-            AccMSt1 = MMod:move_array_element(AccMSt0, Reg, Element + 1, Dest),
+            AccMSt1 = MMod:move_array_element(AccMSt0, Base, Element + 1, Dest),
             MMod:free_native_registers(AccMSt1, [Dest])
         end,
         MSt5,
         GetElements
     ),
-    MSt9 = MMod:free_native_registers(MSt8, [Reg]),
+    MSt9 = free_base(MMod, MSt8, Base),
     ?ASSERT_ALL_NATIVE_FREE(MSt9),
     MSt9.
 
@@ -8635,25 +8680,25 @@ emit_fused_tagged_tuple_ops(
                 {MSt0, Val}
         end,
     KnownTuple = is_known_tuple(Arg1),
-    {MSt4, Reg} = record_ptr_to_native_register(
-        MMod, MSt1, unwrap_typed(Arg1), KnownTuple, Label
+    {MSt4, Base} = record_base(
+        MMod, MSt1, unwrap_typed(Arg1), KnownTuple, Label, max_element_index(GetElements)
     ),
-    MSt9 = jump_unless_tuple_arity(MMod, MSt4, Reg, Arity, Label),
+    MSt9 = jump_unless_tuple_arity(MMod, MSt4, Base, Arity, Label),
     %% Read the record tag atom (tuple element 0, at word 1) into a SEPARATE
-    %% register so Reg keeps holding the stripped tuple pointer for the fields.
-    {MSt10, AtomElemReg} = MMod:get_array_element(MSt9, Reg, 1),
+    %% register so that the pointer to the tuple is still there for the fields.
+    {MSt10, AtomElemReg} = MMod:get_array_element(MSt9, Base, 1),
     MSt11 = cond_jump_to_label({AtomElemReg, '!=', AtomReg}, Label, MMod, MSt10),
     MSt12 = MMod:free_native_registers(MSt11, [AtomElemReg]),
     MSt13 = MMod:free_native_registers(MSt12, [AtomReg]),
     MSt14 = lists:foldl(
         fun({Element, Dest}, AccMSt0) ->
-            AccMSt1 = MMod:move_array_element(AccMSt0, Reg, Element + 1, Dest),
+            AccMSt1 = MMod:move_array_element(AccMSt0, Base, Element + 1, Dest),
             MMod:free_native_registers(AccMSt1, [Dest])
         end,
         MSt13,
         GetElements
     ),
-    MSt15 = MMod:free_native_registers(MSt14, [Reg]),
+    MSt15 = free_base(MMod, MSt14, Base),
     ?ASSERT_ALL_NATIVE_FREE(MSt15),
     MSt15.
 
@@ -10375,21 +10420,22 @@ term_from_int(Reg, MMod, MSt0) when is_atom(Reg) ->
     MSt2 = MMod:or_(MSt1, Reg, ?TERM_INTEGER_TAG),
     {MSt2, Reg}.
 
-%% The pointer to what may be a record. When the Type chunk proves that Arg is a
-%% tuple, there is nothing to test first.
-record_ptr_to_native_register(MMod, MSt0, Arg, true, _Label) ->
-    boxed_ptr_to_native_register(MMod, MSt0, Arg);
-record_ptr_to_native_register(MMod, MSt0, Arg, false, Label) ->
+%% The base to read the header and the elements, up to MaxIndex, of what may be a
+%% record. When the Type chunk proves that Arg is a tuple, there is nothing to test
+%% first.
+record_base(MMod, MSt0, Arg, true, _Label, MaxIndex) ->
+    boxed_base(MMod, MSt0, Arg, MaxIndex);
+record_base(MMod, MSt0, Arg, false, Label, MaxIndex) ->
     {MSt1, Op, Own} = test_operand(MMod, MSt0, Arg),
     MSt2 = cond_jump_to_label(
         {Op, '&', ?TERM_PRIMARY_MASK, '!=', ?TERM_PRIMARY_BOXED}, Label, MMod, MSt1
     ),
-    untag_after_test(MMod, MSt2, Op, Own, Arg).
+    boxed_base_after_test(MMod, MSt2, Op, Own, Arg, MaxIndex).
 
-%% Jump to Label unless the boxed term that Reg points to is a tuple of this arity,
-%% which is one comparison: see ?TUPLE_HEADER.
-jump_unless_tuple_arity(MMod, MSt0, Reg, Arity, Label) ->
-    {MSt1, HeaderReg} = MMod:get_array_element(MSt0, Reg, 0),
+%% Jump to Label unless the boxed term at Base is a tuple of this arity, which is one
+%% comparison: see ?TUPLE_HEADER.
+jump_unless_tuple_arity(MMod, MSt0, Base, Arity, Label) ->
+    {MSt1, HeaderReg} = MMod:get_array_element(MSt0, Base, 0),
     cond_jump_to_label({{free, HeaderReg}, '!=', ?TUPLE_HEADER(Arity)}, Label, MMod, MSt1).
 
 handle_error_if(Cond, MMod, MSt0) ->
