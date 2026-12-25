@@ -2288,3 +2288,44 @@ stack_frame_hot_path_x86_64() ->
         "  33:	49 89 86 e0 00 00 00 	mov    %rax,0xe0(%r14)\n"
         "  3a:	49 83 c7 10          	add    $0x10,%r15"
     >>.
+
+%% allocate 1 0, a type test of literal 0 and call_ext. The literal is loaded in a
+%% native register, which is tested without copying it and is free afterwards: it
+%% is not saved around the call.
+type_test_of_literal_test_() ->
+    [
+        {Name, fun() ->
+            Body = type_test_of_literal_body(Op),
+            Stream = compile_stream_for_backend(
+                jit_aarch64, ?CODE_FUNCTION(Body), <<0, 0, 0, 0>>, <<>>
+            ),
+            Save = jit_aarch64_asm:str(r7, {sp, -16}, '!'),
+            ?assertEqual(nomatch, binary:match(Stream, Save))
+        end}
+     || {Name, Op} <- [
+            {"is_float", ?OP_IS_FLOAT},
+            {"is_tuple", ?OP_IS_TUPLE},
+            {"is_function", ?OP_IS_FUNCTION},
+            {"is_map", ?OP_IS_MAP}
+        ]
+    ].
+
+type_test_of_literal_dump_test() ->
+    Code = function_code(jit_aarch64, type_test_of_literal_body(?OP_IS_MAP), {16#54, 16#7c}),
+    Dump =
+        <<
+            "   0:	f9400267 	ldr	x7, [x19]\n"
+            "   4:	f94058e7 	ldr	x7, [x7, #176]\n"
+            "   8:	f94008e7 	ldr	x7, [x7, #16]\n"
+            "   c:	b40011e7 	cbz	x7, 0x248\n"
+            "  10:	3707fd67 	tbnz	w7, #0, 0xffffffffffffffbc\n"
+            "  14:	927ef4e7 	and	x7, x7, #0xfffffffffffffffc\n"
+            "  18:	f94000e7 	ldr	x7, [x7]\n"
+            "  1c:	924014f0 	and	x16, x7, #0x3f\n"
+            "  20:	f100b21f 	cmp	x16, #0x2c\n"
+            "  24:	54fffcc1 	b.ne	0xffffffffffffffbc"
+        >>,
+    ?assertStream(aarch64, Dump, Code).
+
+type_test_of_literal_body(Op) ->
+    <<12, 16, 0, Op, 21, 71, 0, 7, 0, 48, 18, 16, 19>>.

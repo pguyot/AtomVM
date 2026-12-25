@@ -1095,7 +1095,7 @@ emit_pass(<<?OP_IS_FLOAT, Rest0/binary>>, MMod, MSt0, State0) ->
     {Label, Rest1} = decode_label(Rest0),
     {MSt1, Arg1, Rest2} = decode_compact_term(Rest1, MMod, MSt0, State0),
     ?TRACE("OP_IS_FLOAT ~p, ~p\n", [Label, Arg1]),
-    MSt2 = verify_is_boxed_with_tag(Label, Arg1, ?TERM_BOXED_FLOAT, MMod, MSt1),
+    MSt2 = verify_is_boxed_with_tag(Label, {free, Arg1}, ?TERM_BOXED_FLOAT, MMod, MSt1),
     ?ASSERT_ALL_NATIVE_FREE(MSt2),
     emit_pass(Rest2, MMod, MSt2, State0);
 % 47
@@ -1250,7 +1250,7 @@ emit_pass(<<?OP_IS_TUPLE, Rest0/binary>>, MMod, MSt0, State0) ->
         {fused, MStFused, RestFused} ->
             emit_pass(RestFused, MMod, MStFused, State0);
         not_fused ->
-            MSt2 = verify_is_boxed_with_tag(Label, Arg1, ?TERM_BOXED_TUPLE, MMod, MSt1),
+            MSt2 = verify_is_boxed_with_tag(Label, {free, Arg1}, ?TERM_BOXED_TUPLE, MMod, MSt1),
             ?ASSERT_ALL_NATIVE_FREE(MSt2),
             emit_pass(Rest2, MMod, MSt2, State0)
     end;
@@ -1573,7 +1573,7 @@ emit_pass(<<?OP_IS_FUNCTION, Rest0/binary>>, MMod, MSt0, State0) ->
     {Label, Rest1} = decode_label(Rest0),
     {MSt1, Arg1, Rest2} = decode_compact_term(Rest1, MMod, MSt0, State0),
     ?TRACE("OP_IS_FUNCTION ~p, ~p\n", [Label, Arg1]),
-    MSt2 = verify_is_boxed_with_tag(Label, Arg1, ?TERM_BOXED_FUN, MMod, MSt1),
+    MSt2 = verify_is_boxed_with_tag(Label, {free, Arg1}, ?TERM_BOXED_FUN, MMod, MSt1),
     ?ASSERT_ALL_NATIVE_FREE(MSt2),
     emit_pass(Rest2, MMod, MSt2, State0);
 % 78
@@ -2784,7 +2784,7 @@ emit_pass(<<?OP_IS_MAP, Rest0/binary>>, MMod, MSt0, State0) ->
     {Label, Rest1} = decode_label(Rest0),
     {MSt1, Arg1, Rest2} = decode_compact_term(Rest1, MMod, MSt0, State0),
     ?TRACE("OP_IS_MAP ~p, ~p\n", [Label, Arg1]),
-    MSt2 = verify_is_boxed_with_tag(Label, Arg1, ?TERM_BOXED_MAP, MMod, MSt1),
+    MSt2 = verify_is_boxed_with_tag(Label, {free, Arg1}, ?TERM_BOXED_MAP, MMod, MSt1),
     ?ASSERT_ALL_NATIVE_FREE(MSt2),
     emit_pass(Rest2, MMod, MSt2, State0);
 % 157
@@ -8470,23 +8470,18 @@ verify_is_binary_or_match_state(Label, Src, MMod, MSt0) ->
     ),
     MMod:free_native_registers(MSt6, [Reg]).
 
-verify_is_boxed_with_tag(Label, Arg1, BoxedTag, MMod, MSt0) ->
-    verify_is_boxed_with_tag(Label, Arg1, ?TERM_BOXED_TAG_MASK, BoxedTag, MMod, MSt0).
+verify_is_boxed_with_tag(Label, FreeArg, BoxedTag, MMod, MSt0) ->
+    verify_is_boxed_with_tag(Label, FreeArg, ?TERM_BOXED_TAG_MASK, BoxedTag, MMod, MSt0).
 
-verify_is_boxed_with_tag(Label, {free, Reg}, BoxedMask, BoxedTag, MMod, MSt0) when is_atom(Reg) ->
-    MSt1 = verify_is_boxed(MMod, MSt0, Reg, Label),
-    {MSt2, Reg} = MMod:and_(MSt1, {free, Reg}, ?TERM_PRIMARY_CLEAR_MASK),
-    MSt3 = MMod:move_array_element(MSt2, Reg, 0, Reg),
+%% The argument is always consumed: it may be a native register, when it is a
+%% literal.
+verify_is_boxed_with_tag(Label, {free, Arg}, BoxedMask, BoxedTag, MMod, MSt0) ->
+    {MSt1, Reg} = MMod:move_to_native_register(MSt0, Arg),
+    MSt2 = verify_is_boxed(MMod, MSt1, Reg, Label),
+    {MSt3, Reg} = MMod:and_(MSt2, {free, Reg}, ?TERM_PRIMARY_CLEAR_MASK),
+    MSt4 = MMod:move_array_element(MSt3, Reg, 0, Reg),
     cond_raise_badarg_or_jump_to_fail_label(
-        {{free, Reg}, '&', BoxedMask, '!=', BoxedTag}, Label, MMod, MSt3
-    );
-verify_is_boxed_with_tag(Label, Arg1, BoxedMask, BoxedTag, MMod, MSt1) ->
-    {MSt2, Reg} = MMod:copy_to_native_register(MSt1, Arg1),
-    MSt3 = verify_is_boxed(MMod, MSt2, Reg, Label),
-    {MSt4, Reg} = MMod:and_(MSt3, {free, Reg}, ?TERM_PRIMARY_CLEAR_MASK),
-    MSt5 = MMod:move_array_element(MSt4, Reg, 0, Reg),
-    cond_raise_badarg_or_jump_to_fail_label(
-        {{free, Reg}, '&', BoxedMask, '!=', BoxedTag}, Label, MMod, MSt5
+        {{free, Reg}, '&', BoxedMask, '!=', BoxedTag}, Label, MMod, MSt4
     ).
 
 verify_is_boxed(MMod, MSt0, Reg) ->
