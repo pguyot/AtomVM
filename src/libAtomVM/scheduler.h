@@ -35,7 +35,17 @@
 extern "C" {
 #endif
 
+// AVM_REDUCTIONS_AMOUNT is a debugging aid, set with the CMake option of the
+// same name, to have processes yield much more often than they normally do.
+#ifdef AVM_REDUCTIONS_AMOUNT
+#if AVM_REDUCTIONS_AMOUNT < 2
+// The emulator starts a call again when it is scheduled in
+#error AVM_REDUCTIONS_AMOUNT must be at least 2
+#endif
+#define DEFAULT_REDUCTIONS_AMOUNT AVM_REDUCTIONS_AMOUNT
+#else
 #define DEFAULT_REDUCTIONS_AMOUNT 1024
+#endif
 
 /**
  * @brief run the scheduler and return a process to be executed.

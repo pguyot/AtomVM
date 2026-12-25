@@ -39,6 +39,7 @@ option(AVM_ENABLE_JIT_LINE_PROFILING "Emit source-line tracking in JIT-compiled 
 option(AVM_USE_32BIT_FLOAT "Use 32 bit floats." OFF)
 option(AVM_JIT_RELOC "JIT native code calls primitives with direct loader-relocated branches instead of an indirect native-interface table load." OFF)
 option(AVM_VERBOSE_ABORT "Print module and line number on VM abort" OFF)
+set(AVM_REDUCTIONS_AMOUNT "" CACHE STRING "Debugging aid: number of reductions of a time slice, instead of the default. With 2, emulated code yields at every call and native code at every other call.")
 option(AVM_RELEASE "Build an AtomVM release" OFF)
 option(AVM_CREATE_STACKTRACES "Create stacktraces" ON)
 option(AVM_BUILD_RUNTIME_ONLY "Only build the AtomVM runtime" OFF)

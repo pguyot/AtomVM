@@ -331,6 +331,10 @@ if (AVM_VERBOSE_ABORT)
     target_compile_definitions(libAtomVM PUBLIC AVM_VERBOSE_ABORT)
 endif()
 
+if (NOT "${AVM_REDUCTIONS_AMOUNT}" STREQUAL "")
+    target_compile_definitions(libAtomVM PUBLIC AVM_REDUCTIONS_AMOUNT=${AVM_REDUCTIONS_AMOUNT})
+endif()
+
 if(AVM_CREATE_STACKTRACES)
     target_compile_definitions(libAtomVM PUBLIC AVM_CREATE_STACKTRACES)
 endif()
