@@ -388,6 +388,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed `binary_to_term/1,2` reading past the funs table of a loaded module when
   decoding a fun with an index that the module does not have
 - Fixed `put_map_exact` writing the new key into a keys tuple shared with other maps
+- Fixed JIT code giving the garbage collector terms that no longer exist as roots, which could hang or
+  crash the VM, when a function has 17 or more live registers
 - Fixed a process that exited before ever being scheduled staying in the scheduler's process list
 - Fixed x86_64 JIT `if_else_block` emitting a `rel8` jump to skip the false block, which silently overflowed (and corrupted control flow) when that block exceeded 127 bytes, e.g. inline small-integer arithmetic with a bignum first operand
 - Fixed a bug where AtomVM could only have 256 loaded modules

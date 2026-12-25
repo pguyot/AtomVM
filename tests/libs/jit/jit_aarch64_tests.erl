@@ -3590,6 +3590,65 @@ trim_calls(Src, Live) ->
         Count(jit_aarch64_asm:mov(r2, ?MEMORY_CAN_SHRINK))
     }.
 
+%% The roots of a garbage collection are in ctx->x, which has the 16 registers
+%% that are not extended ones and a spare slot. The slot is only a root when a
+%% term was just parked in it.
+root_count_test_() ->
+    [
+        {
+            lists:concat([Name, " with ", Live, " live registers"]),
+            ?_assertEqual([min(Live, 16) + Parked], root_counts(Opcode(live_operand(Live))))
+        }
+     || {Name, Parked, Opcode} <- [
+            %% Src#{{x, 1} := {x, 2}, {x, 2} := {x, 1}}, Src being {x, 0} and a literal
+            {put_map_exact, 0, fun(Live) ->
+                <<155, 16#05, 16#03, 16#04, Live/binary, 16#17, 16#40, 16#13, 16#23, 16#23, 16#13>>
+            end},
+            {put_map_exact_literal, 1, fun(Live) ->
+                <<155, 16#05, 16#47, 16#10, 16#04, Live/binary, 16#17, 16#40, 16#13, 16#23, 16#23,
+                    16#13>>
+            end},
+            {bs_get_tail, 0, fun(Live) -> <<165, 16#03, 16#13, Live/binary>> end},
+            %% The match context is in {x, 20}
+            {bs_get_tail_extended, 1, fun(Live) -> <<165, 16#0B, 20, 16#13, Live/binary>> end},
+            {bs_start_match3, 0, fun(Live) -> <<166, 16#15, 16#03, Live/binary, 16#13>> end},
+            {bs_get_binary2, 1, fun(Live) ->
+                <<119, 16#15, 16#03, Live/binary, 16#13, 16#80, 16#00, 16#23>>
+            end},
+            {bs_init_bits, 0, fun(Live) ->
+                <<137, 16#05, 16#03, 16#00, Live/binary, 16#00, 16#13>>
+            end},
+            {bs_init_bits_literal, 0, fun(Live) ->
+                <<137, 16#05, 16#08, 40, 16#00, Live/binary, 16#00, 16#13>>
+            end},
+            {bs_append, 0, fun(Live) ->
+                <<134, 16#05, 16#13, 16#00, Live/binary, 16#80, 16#03, 16#00, 16#13>>
+            end}
+        ],
+        Live <- [15, 16, 17, 20]
+    ].
+
+live_operand(Live) when Live < 16 -> <<(Live bsl 4)>>;
+live_operand(Live) -> <<16#08, Live>>.
+
+%% The numbers of roots that are passed to PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS
+root_counts(Opcodes) ->
+    Stream = jit_tests_common:compile_opcodes(?BACKEND, Opcodes),
+    Instructions = [I || <<I:4/binary>> <= Stream],
+    root_counts0(Instructions, [{jit_aarch64_asm:mov(r1, N), N} || N <- lists:seq(0, 31)]).
+
+root_counts0([MovR1, MovR2 | Tail], Counts) ->
+    CanShrink = jit_aarch64_asm:mov(r2, ?MEMORY_CAN_SHRINK),
+    CanShrinkAndTrim = jit_aarch64_asm:mov(r2, ?MEMORY_CAN_SHRINK bor ?MEMORY_TRIM_LIVE_REGS),
+    case lists:keyfind(MovR1, 1, Counts) of
+        {MovR1, N} when MovR2 =:= CanShrink orelse MovR2 =:= CanShrinkAndTrim ->
+            [N | root_counts0(Tail, Counts)];
+        _ ->
+            root_counts0([MovR2 | Tail], Counts)
+    end;
+root_counts0(_, _Counts) ->
+    [].
+
 load_literal_test_() ->
     [
         {"two literals", fun() ->

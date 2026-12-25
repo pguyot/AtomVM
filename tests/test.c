@@ -636,6 +636,7 @@ struct Test tests[] = {
     TEST_CASE(test_code_get_object_code),
 
     TEST_CASE(test_module_info),
+    TEST_CASE(test_stale_root_gc),
     TEST_CASE(test_executable_line),
     TEST_CASE(test_debug_line),
 #ifdef AVM_ERLANG_VERSION_GE_29

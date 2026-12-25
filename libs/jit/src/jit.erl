@@ -2581,11 +2581,6 @@ emit_pass(<<?OP_GC_BIF3, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
     {FailLabel, Rest1} = decode_label(Rest0),
     {Live, Rest2} = decode_literal(Rest1),
-    CappedLive =
-        if
-            Live > ?MAX_REG -> ?MAX_REG;
-            true -> Live
-        end,
     {Bif, Rest3} = decode_literal(Rest2),
     {MSt3, FuncPtr} = resolve_gcbif_func_ptr(MMod, MSt0, Live, Bif),
     {MSt4, Arg1, Rest4} = decode_compact_term(Rest3, MMod, MSt3, State0),
@@ -2594,7 +2589,7 @@ emit_pass(<<?OP_GC_BIF3, Rest0/binary>>, MMod, MSt0, State0) ->
     {MSt7, Dest, Rest7} = decode_dest(Rest6, MMod, MSt6),
     ?TRACE("OP_GC_BIF3 ~p, ~p, ~p, ~p, ~p, ~p, ~p\n", [FailLabel, Live, Bif, Arg1, Arg2, Arg3, Dest]),
     {MSt8, ResultReg} = MMod:call_func_ptr(MSt7, {free, FuncPtr}, [
-        ctx, FailLabel, CappedLive, {free, Arg1}, {free, Arg2}, {free, Arg3}
+        ctx, FailLabel, live_roots(Live), {free, Arg1}, {free, Arg2}, {free, Arg3}
     ]),
     MSt9 = bif_faillabel_test(FailLabel, MMod, MSt8, {free, ResultReg}, {free, Dest}),
     ?ASSERT_ALL_NATIVE_FREE(MSt9),
@@ -4907,14 +4902,9 @@ is_known_tuple({typed, _Arg, t_tuple}) -> true;
 is_known_tuple(_) -> false.
 
 op_gc_bif1_default(MMod, MSt0, FailLabel, Live, Bif, Arg, Dest) ->
-    CappedLive =
-        if
-            Live > ?MAX_REG -> ?MAX_REG;
-            true -> Live
-        end,
     {MSt3, FuncPtr} = resolve_gcbif_func_ptr(MMod, MSt0, Live, Bif),
     {MSt4, ResultReg} = MMod:call_func_ptr(MSt3, {free, FuncPtr}, [
-        ctx, FailLabel, CappedLive, {free, Arg}
+        ctx, FailLabel, live_roots(Live), {free, Arg}
     ]),
     bif_faillabel_test(FailLabel, MMod, MSt4, {free, ResultReg}, {free, Dest}).
 
@@ -5359,14 +5349,9 @@ op_gc_bif2_default(MMod, MSt0, FailLabel, Live, Bif, Arg1, Arg2, Dest) ->
     op_gc_bif2_default(MMod, MSt0, FailLabel, Live, Bif, Arg1, Arg2, Dest, offset).
 
 op_gc_bif2_default(MMod, MSt0, FailLabel, Live, Bif, Arg1, Arg2, Dest, SiteOffset) ->
-    CappedLive =
-        if
-            Live > ?MAX_REG -> ?MAX_REG;
-            true -> Live
-        end,
     {MSt3, FuncPtr} = resolve_gcbif_func_ptr(MMod, MSt0, Live, Bif),
     {MSt4, ResultReg} = MMod:call_func_ptr(MSt3, {free, FuncPtr}, [
-        ctx, FailLabel, CappedLive, {free, Arg1}, {free, Arg2}
+        ctx, FailLabel, live_roots(Live), {free, Arg1}, {free, Arg2}
     ]),
     bif_faillabel_test(FailLabel, MMod, MSt4, {free, ResultReg}, {free, Dest}, SiteOffset).
 
@@ -9871,6 +9856,26 @@ bif_faillabel_test(0, MMod, MSt0, {free, ResultReg}, {free, Dest}, SiteOffset) -
     MSt2 = MMod:move_to_vm_register(MSt1, ResultReg, Dest),
     MMod:free_native_registers(MSt2, [ResultReg, Dest]).
 
+%% The roots of a garbage collection are the first terms of ctx->x, and it is
+%% given their number. This array has ?MAX_REG + 1 terms, the last of them being a
+%% spare slot, and is followed by fields of the context that are not roots. Hence
+%% this invariant, for every primitive that is given a number of roots:
+%%
+%% - At most ?MAX_REG live registers are counted, see live_roots/1. Those from
+%%   ?MAX_REG on are extended registers, which the collector finds by itself.
+%% - There is at most one other root. It is parked in the slot that follows the
+%%   ones that are counted, see extra_root_reg/1, so that the number of roots is
+%%   at most ?MAX_REG + 1.
+%% - The spare slot is counted only if a root was just parked in it. Otherwise it
+%%   may have a term that no longer exists.
+%%
+%% The primitives that are given a number of live registers, and that trim the
+%% extended ones, count the roots by themselves (TRIM_LIVE_REGS in jit.c).
+live_roots(Live) -> min(Live, ?MAX_REG).
+
+extra_root_reg(Live) when Live < ?MAX_REG -> {x_reg, Live};
+extra_root_reg(_Live) -> {x_reg, extra}.
+
 %% @doc As memory_ensure_free_with_extra_root/5, trimming the extended registers
 %% that are not live first. ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS does both when
 %% told to, which saves a transition to C.
@@ -9895,24 +9900,18 @@ memory_ensure_free_with_extra_root({x_reg, N} = ExtraRoot, Live, Size, Flags, MM
     N < Live
 ->
     {MSt1, MemoryEnsureFreeReg} = MMod:call_primitive(MSt0, ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS, [
-        ctx, jit_state, Size, Live, Flags
+        ctx, jit_state, Size, live_roots(Live), Flags
     ]),
     MSt2 = handle_error_if({'(bool)', {free, MemoryEnsureFreeReg}, '==', false}, MMod, MSt1),
     {MSt2, ExtraRoot};
 memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, Flags, MMod, MSt0) when
     is_atom(ExtraRoot)
 ->
-    ExtraRootXReg =
-        if
-            Live < ?MAX_REG ->
-                {x_reg, Live};
-            true ->
-                {x_reg, extra}
-        end,
+    ExtraRootXReg = extra_root_reg(Live),
     MSt1 = MMod:move_to_vm_register(MSt0, ExtraRoot, ExtraRootXReg),
     MSt2 = MMod:free_native_registers(MSt1, [ExtraRoot]),
     {MSt3, MemoryEnsureFreeReg} = MMod:call_primitive(MSt2, ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS, [
-        ctx, jit_state, Size, Live + 1, Flags
+        ctx, jit_state, Size, live_roots(Live) + 1, Flags
     ]),
     MSt4 = handle_error_if({'(bool)', {free, MemoryEnsureFreeReg}, '==', false}, MMod, MSt3),
     MMod:move_to_native_register(MSt4, ExtraRootXReg);
@@ -9920,23 +9919,17 @@ memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, Flags, MMod, MSt0) whe
     is_integer(ExtraRoot)
 ->
     {MSt1, MemoryEnsureFreeReg} = MMod:call_primitive(MSt0, ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS, [
-        ctx, jit_state, Size, Live, Flags
+        ctx, jit_state, Size, live_roots(Live), Flags
     ]),
     MSt2 = handle_error_if({'(bool)', {free, MemoryEnsureFreeReg}, '==', false}, MMod, MSt1),
     {MSt2, ExtraRoot};
 memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, Flags, MMod, MSt0) when
     is_tuple(ExtraRoot)
 ->
-    ExtraRootXReg =
-        if
-            Live < ?MAX_REG ->
-                {x_reg, Live};
-            true ->
-                {x_reg, extra}
-        end,
+    ExtraRootXReg = extra_root_reg(Live),
     MSt1 = MMod:move_to_vm_register(MSt0, ExtraRoot, ExtraRootXReg),
     {MSt2, MemoryEnsureFreeReg} = MMod:call_primitive(MSt1, ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS, [
-        ctx, jit_state, Size, Live + 1, Flags
+        ctx, jit_state, Size, live_roots(Live) + 1, Flags
     ]),
     MSt3 = handle_error_if({'(bool)', {free, MemoryEnsureFreeReg}, '==', false}, MMod, MSt2),
     MSt4 = MMod:move_to_vm_register(MSt3, ExtraRootXReg, ExtraRoot),
@@ -10652,7 +10645,7 @@ emit_pass_bs_init_bits(MMod, MSt0, TotalBits, Words, Live, Dest) when is_integer
     HeapSize = Words + term_binary_heap_size(ByteSize, MMod) + Extra,
     {MSt1, MemoryEnsureFreeReg} = MMod:call_primitive(
         MSt0, ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS, [
-            ctx, jit_state, HeapSize, Live, ?MEMORY_CAN_SHRINK
+            ctx, jit_state, HeapSize, live_roots(Live), ?MEMORY_CAN_SHRINK
         ]
     ),
     MSt2 = handle_error_if({'(bool)', {free, MemoryEnsureFreeReg}, '==', false}, MMod, MSt1),
@@ -10683,7 +10676,7 @@ emit_pass_bs_init_bits(MMod, MSt0, TotalBitsReg, Words, Live, Dest) ->
     MSt6 = MMod:add(MSt5, HeapSizeReg, Words + ?TERM_BOXED_SUB_BINARY_SIZE),
     {MSt7, MemoryEnsureFreeReg} = MMod:call_primitive(
         MSt6, ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS, [
-            ctx, jit_state, {free, HeapSizeReg}, Live, ?MEMORY_CAN_SHRINK
+            ctx, jit_state, {free, HeapSizeReg}, live_roots(Live), ?MEMORY_CAN_SHRINK
         ]
     ),
     MSt8 = handle_error_if({'(bool)', {free, MemoryEnsureFreeReg}, '==', false}, MMod, MSt7),
