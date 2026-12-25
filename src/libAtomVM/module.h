@@ -194,6 +194,11 @@ struct Module
 
     unsigned int free_literals_data : 1;
 
+#ifdef JIT_NATIVE_CP
+    // End of the native code, that a native continuation pointer is before
+    uintptr_t native_code_end;
+#endif
+
 #if !defined(AVM_NO_JIT) && !defined(AVM_NO_EMU)
     // Monotonic execution mode: unknown until first executed, then pinned to
     // emulated (first entered by the emulator) or native (native code
@@ -469,6 +474,37 @@ static inline const struct ExportedFunction *module_resolve_function(Module *mod
 #endif
 
 /*
+ * With JIT_NATIVE_CP (see jit.h), a continuation pointer is one of:
+ * - encoded, as built by make_cp(), with this bit set;
+ * - native: the address a call instruction of native code returns to, with this
+ *   bit clear as in any user space address.
+ *
+ * A native one does not tell which module it is in. It is always the module of
+ * the code that returns to it: a call to a function of another module that is
+ * not a tail call builds an encoded one, and a tail call encodes the one it
+ * leaves to the called function (see cp_encode()). When a stack is walked, the
+ * module is known from the frame before, and it can be searched for with the
+ * address otherwise (see module_from_native_cp()).
+ *
+ * Both kinds have the TERM_PRIMARY_CP tag, as instructions are 4 bytes long.
+ */
+#ifdef JIT_NATIVE_CP
+#define CP_ENCODED ((cp_t) 1 << 63)
+#else
+#define CP_ENCODED ((cp_t) 0)
+#endif
+
+#ifdef JIT_NATIVE_CP
+/*
+ * @brief Tells whether a native continuation pointer is in the code of a module.
+ */
+static inline bool module_contains_native_cp(const Module *mod, cp_t cp)
+{
+    return cp >= (uintptr_t) mod->native_code && cp < mod->native_code_end;
+}
+#endif
+
+/*
  * @brief Builds a continuation pointer (return address) from a module and an instruction index.
  *
  * @details The continuation pointer encodes which module to resume and at which
@@ -491,7 +527,7 @@ static inline const struct ExportedFunction *module_resolve_function(Module *mod
 static inline cp_t make_cp(const Module *mod, unsigned int instruction_index)
 {
 #if TERM_BITS == 64
-    return ((cp_t) (unsigned int) mod->module_index << 24) | ((cp_t) instruction_index << 2);
+    return CP_ENCODED | ((cp_t) (unsigned int) mod->module_index << 24) | ((cp_t) instruction_index << 2);
 #else
 #ifdef AVM_CP_LOW_IS_NATIVE_PC
     uint32_t low = mod->native_code != NULL
@@ -515,11 +551,20 @@ static inline cp_t make_cp_from_index(unsigned int module_index, unsigned int in
 {
 #if TERM_BITS == 64
     (void) global;
-    return ((cp_t) module_index << 24) | ((cp_t) instruction_index << 2);
+    return CP_ENCODED | ((cp_t) module_index << 24) | ((cp_t) instruction_index << 2);
 #else
     Module *mod = globalcontext_get_module_by_index(global, (int) module_index);
     return make_cp(mod, instruction_index);
 #endif
+}
+
+/*
+ * @brief Returns what 64-bit native code adds offsets to, to build continuation
+ * pointers as make_cp() does (jit_state->cp_base).
+ */
+static inline uintptr_t module_cp_base(const Module *mod)
+{
+    return (uintptr_t) CP_ENCODED | (((uintptr_t) (unsigned int) mod->module_index) << 24);
 }
 
 /*
@@ -548,12 +593,48 @@ static inline cp_t load_cp(const term *src)
 }
 
 /*
- * @brief Returns the module a continuation pointer resumes into.
+ * @brief Tells whether a continuation pointer is the return address of a call
+ * instruction, and not one built by make_cp().
+ */
+static inline bool cp_is_native(cp_t cp)
+{
+#ifdef JIT_NATIVE_CP
+    return (cp & CP_ENCODED) == 0;
+#else
+    (void) cp;
+    return false;
+#endif
+}
+
+/*
+ * @brief Encodes a continuation pointer, so that it does not depend on the
+ * module of the code that returns to it.
+ *
+ * @param cp the continuation pointer, encoded or native
+ * @param mod the module of the code that would return to it
+ * @return the encoded continuation pointer
+ */
+static inline cp_t cp_encode(cp_t cp, const Module *mod)
+{
+#ifdef JIT_NATIVE_CP
+    if (cp_is_native(cp)) {
+        assert(module_contains_native_cp(mod, cp));
+        return make_cp(mod, (unsigned int) ((uintptr_t) cp - (uintptr_t) mod->native_code));
+    }
+#else
+    (void) mod;
+#endif
+    return cp;
+}
+
+/*
+ * @brief Returns the module a continuation pointer resumes into. It must not be
+ * a native one.
  */
 static inline Module *cp_to_module(cp_t cp, GlobalContext *global)
 {
 #if TERM_BITS == 64
-    return globalcontext_get_module_by_index(global, (int) (cp >> 24));
+    return globalcontext_get_module_by_index(global, (int) ((cp & ~CP_ENCODED) >> 24));
 #else
     (void) global;
     return (Module *) (uintptr_t) (cp >> 32);
@@ -561,7 +642,8 @@ static inline Module *cp_to_module(cp_t cp, GlobalContext *global)
 }
 
 /*
- * @brief Returns the code offset a continuation pointer resumes at.
+ * @brief Returns the code offset a continuation pointer resumes at. It must not
+ * be a native one.
  */
 static inline unsigned int cp_to_offset(cp_t cp)
 {
@@ -772,13 +854,17 @@ static inline bool module_has_line_chunk(Module *mod)
  * @brief Get the module, offset, label and label offset from module start from a continuation pointer.
  *
  * @param cp continuation pointer to parse
- * @param cp_mod if not null, set to found module
+ * @param current module of the code that returns to cp, or a guess of it. Only
+ * used for native continuation pointers, NULL is fine when cp is encoded.
+ * @param cp_mod if not null, set to found module, or to NULL if cp is not in any
+ * module, in which case nothing else is set. This is not possible for an encoded
+ * one.
  * @param label if not null, set to found label
  * @param l_off if not null, set to offset of cp from resolved label
  * @param mod_offset if not null, set to offset of cp from module start
  * @param global the global context
  */
-void module_cp_to_label_offset(cp_t cp, Module **cp_mod, int *label, size_t *l_off, size_t *mod_offset, GlobalContext *global);
+void module_cp_to_label_offset(cp_t cp, Module *current, Module **cp_mod, int *label, size_t *l_off, size_t *mod_offset, GlobalContext *global);
 
 /**
  * @brief Get the offset of a given label from the beginning of the code, emulated or native

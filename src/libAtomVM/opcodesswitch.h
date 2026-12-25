@@ -1046,10 +1046,13 @@ static void destroy_extended_registers(Context *ctx, unsigned int live)
 // prev_mod/mod cache so an intra-module return needs no lookup. On 64-bit the
 // module is identified by its packed index (historical layout); on 32-bit the
 // cp carries the Module pointer directly (high word), so no index lookup at all.
+// Emulated functions never return to a native cp: these are encoded before a
+// function of another module is called.
 #if TERM_BITS == 64
 #define DO_RETURN_RESOLVE_MODULE()                                      \
     {                                                                   \
-        int module_index = ((uintptr_t) ctx->cp) >> 24;                 \
+        assert(!cp_is_native(ctx->cp));                                 \
+        int module_index = (int) ((ctx->cp & ~CP_ENCODED) >> 24);       \
         if (module_index == prev_mod->module_index) {                   \
             Module *t = mod;                                            \
             mod = prev_mod;                                             \
@@ -1898,7 +1901,7 @@ schedule_in:
             jit_state.remaining_reductions = remaining_reductions;
             jit_state.fr = fr_bank;
             jit_state.caches = &scheduler_caches;
-            jit_state.cp_base = ((uintptr_t) (unsigned int) mod->module_index) << 24;
+            jit_state.cp_base = module_cp_base(mod);
             jit_state.continuation_via_dispatcher = false;
             // __asm__ volatile("int $0x03");
 #if JIT_ARCH_TARGET == JIT_ARCH_XTENSA
@@ -7412,7 +7415,7 @@ schedule_in:
         // a plain process is silent whatever the reason; only error (and
         // nocatch) classes are reported.
         if (x_regs[0] != LOWERCASE_EXIT_ATOM) {
-            context_dump(ctx);
+            context_dump(ctx, mod);
         }
 #endif
 

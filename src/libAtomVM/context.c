@@ -1861,7 +1861,22 @@ int context_get_catch_label(Context *ctx, Module **mod)
     return 0;
 }
 
-COLD_FUNC void context_dump(Context *ctx)
+static COLD_FUNC void context_dump_cp(cp_t cp, Module **mod, GlobalContext *global)
+{
+    Module *cp_mod;
+    int label;
+    size_t offset;
+    module_cp_to_label_offset(cp, *mod, &cp_mod, &label, &offset, NULL, global);
+    if (cp_mod == NULL) {
+        fprintf(stderr, "#CP<0x%" CP_X_FMT ">\n", cp);
+        return;
+    }
+    *mod = cp_mod;
+    // Cast offset to unsigned as some embedded libc implementations do not support %zu
+    fprintf(stderr, "#CP<module: %i, label: %i, offset: %u>\n", cp_mod->module_index, label, (unsigned) offset);
+}
+
+COLD_FUNC void context_dump(Context *ctx, Module *mod)
 {
     GlobalContext *glb = ctx->global;
 
@@ -1876,12 +1891,10 @@ COLD_FUNC void context_dump(Context *ctx)
     fprintf(stderr, "\n\n");
 
     {
-        Module *cp_mod;
-        int label;
-        size_t offset;
-        module_cp_to_label_offset(ctx->cp, &cp_mod, &label, &offset, NULL, ctx->global);
-        fprintf(stderr, "cp: #CP<module: %i, label: %i, offset: %u>\n\n",
-            cp_mod->module_index, label, (unsigned) offset);
+        Module *cp_mod = mod;
+        fprintf(stderr, "cp: ");
+        context_dump_cp(ctx->cp, &cp_mod, ctx->global);
+        fprintf(stderr, "\n");
     }
 
     fprintf(stderr, "x[0]: ");
@@ -1899,17 +1912,13 @@ COLD_FUNC void context_dump(Context *ctx)
             int target_label;
             Module *target_module = globalcontext_get_module_by_catch_id(ctx->global, term_to_catch_id(*ct), &target_label);
             fprintf(stderr, "catch: %i:%i\n", target_label, target_module->module_index);
+            mod = target_module;
 
         } else if (term_is_cp(*ct)) {
-            Module *cp_mod;
-            int label;
-            size_t offset;
             // A saved cp spans CP_SIZE_IN_TERMS slots (2 on 32-bit: offset then
             // Module*). Reconstruct it from all its slots and skip the extra one.
-            module_cp_to_label_offset(load_cp(ct), &cp_mod, &label, &offset, NULL, ctx->global);
+            context_dump_cp(load_cp(ct), &mod, ctx->global);
             ct += CP_SIZE_IN_TERMS - 1;
-            // Cast offset to unsigned as some embedded libc implementations do not support %zu
-            fprintf(stderr, "#CP<module: %i, label: %i, offset: %u>\n", cp_mod->module_index, label, (unsigned) offset);
 
         } else {
             term_display(stderr, *ct, ctx);

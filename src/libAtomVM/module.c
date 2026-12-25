@@ -2724,10 +2724,49 @@ bool module_find_line(Module *mod, size_t offset, uint32_t *line, size_t *filena
 #endif
 }
 
-COLD_FUNC void module_cp_to_label_offset(cp_t cp, Module **cp_mod, int *label, size_t *l_off, size_t *out_mod_offset, GlobalContext *global)
+#ifdef JIT_NATIVE_CP
+// Module of a native continuation pointer, NULL if there is none. current is
+// where it is expected to be.
+static Module *module_from_native_cp(cp_t cp, Module *current, GlobalContext *global)
 {
-    Module *mod = cp_to_module(cp, global);
-    size_t mod_offset = cp_to_offset_in_module(cp, mod);
+    if (LIKELY(current != NULL && module_contains_native_cp(current, cp))) {
+        return current;
+    }
+    // The state of the interrupted function was not known (a signal made it
+    // fail), or cp is not used any longer.
+    int count = global->loaded_modules_count;
+    for (int i = 0; i < count; i++) {
+        Module *mod = globalcontext_get_module_by_index(global, i);
+        if (mod->native_code != NULL && module_contains_native_cp(mod, cp)) {
+            return mod;
+        }
+    }
+    return NULL;
+}
+#endif
+
+COLD_FUNC void module_cp_to_label_offset(cp_t cp, Module *current, Module **cp_mod, int *label, size_t *l_off, size_t *out_mod_offset, GlobalContext *global)
+{
+    Module *mod;
+    size_t mod_offset;
+#ifdef JIT_NATIVE_CP
+    if (cp_is_native(cp)) {
+        mod = module_from_native_cp(cp, current, global);
+        if (UNLIKELY(mod == NULL)) {
+            if (cp_mod) {
+                *cp_mod = NULL;
+            }
+            return;
+        }
+        mod_offset = (uintptr_t) cp - (uintptr_t) mod->native_code;
+    } else {
+#else
+    UNUSED(current);
+    {
+#endif
+        mod = cp_to_module(cp, global);
+        mod_offset = cp_to_offset_in_module(cp, mod);
+    }
     if (out_mod_offset) {
         *out_mod_offset = mod_offset;
     }
@@ -2908,6 +2947,10 @@ void module_set_native_code(Module *mod, uint32_t labels_count, ModuleNativeEntr
             (const void *) entry_point, (unsigned) labels_count);
     }
     mod->native_code = entry_point;
+#ifdef JIT_NATIVE_CP
+    // The tables of labels and lines are after the code
+    mod->native_code_end = (uintptr_t) entry_point(NULL, NULL, NULL);
+#endif
     mod->labels_count = labels_count;
     // Extra function is OP_INT_CALL_END
     mod->end_instruction_ii = JIT_JUMPTABLE_OFFSET + JIT_JUMPTABLE_ENTRY_SIZE * labels_count;

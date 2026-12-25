@@ -49,6 +49,13 @@ term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset,
     return context_exception_class(ctx);
 }
 
+term stacktrace_create_raw_native(Context *ctx, Module *mod, size_t current_offset, bool frameless, term module_atom, term function_atom, int arity)
+{
+    UNUSED(frameless);
+
+    return stacktrace_create_raw_mfa(ctx, mod, current_offset, module_atom, function_atom, arity);
+}
+
 term stacktrace_build(Context *ctx, term *stack_info, uint32_t live)
 {
     UNUSED(ctx);
@@ -107,7 +114,89 @@ term stacktrace_create_raw(Context *ctx, Module *mod, size_t current_offset)
     return stacktrace_create_raw_mfa(ctx, mod, current_offset, UNDEFINED_ATOM, UNDEFINED_ATOM, 0);
 }
 
+// Walk of the frames of the functions that called the current one
+struct StackWalk
+{
+    Context *ctx;
+    const term *ct;
+    const term *stack_base;
+    // The current function has no frame: the first cp to visit is ctx->cp
+    bool frameless;
+    // Module of the function whose frame is walked
+    Module *mod;
+    Module *prev_mod;
+    size_t prev_mod_offset;
+};
+
+static void stack_walk_init(struct StackWalk *walk, Context *ctx, Module *mod, bool frameless)
+{
+    walk->ctx = ctx;
+    walk->ct = ctx->e;
+    walk->stack_base = context_stack_base(ctx);
+    walk->frameless = frameless;
+    walk->mod = mod;
+    walk->prev_mod = NULL;
+    walk->prev_mod_offset = (size_t) -1;
+}
+
+// Return false at the end of the stack. Otherwise set the module and the offset
+// of the next frame, that differs from the one before.
+static bool stack_walk_next(struct StackWalk *walk, Module **mod, size_t *mod_offset)
+{
+    while (walk->frameless || walk->ct != walk->stack_base) {
+        Module *found_mod = NULL;
+        size_t found_offset;
+
+        if (walk->frameless || term_is_cp(*walk->ct)) {
+            cp_t cp;
+            if (walk->frameless) {
+                walk->frameless = false;
+                cp = walk->ctx->cp;
+            } else {
+                // A saved cp spans CP_SIZE_IN_TERMS slots (2 on 32-bit: offset
+                // then Module*). Both are CP-tagged; reconstruct it and skip
+                // the extra slot.
+                cp = load_cp(walk->ct);
+                walk->ct += CP_SIZE_IN_TERMS;
+            }
+            module_cp_to_label_offset(cp, walk->mod, &found_mod, NULL, NULL, &found_offset, walk->ctx->global);
+            if (UNLIKELY(found_mod == NULL)) {
+                continue;
+            }
+            walk->mod = found_mod;
+            // TODO: investigate
+            // offset is currently never equal to end_instruction_ii with native code
+            if (found_offset == found_mod->end_instruction_ii) {
+                continue;
+            }
+        } else if (term_is_catch_label(*walk->ct)) {
+            int label;
+            found_mod = globalcontext_get_module_by_catch_id(walk->ctx->global, term_to_catch_id(*walk->ct), &label);
+            found_offset = module_label_code_offset(found_mod, label);
+            walk->ct++;
+            walk->mod = found_mod;
+        } else {
+            walk->ct++;
+            continue;
+        }
+
+        if (found_mod != walk->prev_mod || found_offset != walk->prev_mod_offset) {
+            walk->prev_mod = found_mod;
+            walk->prev_mod_offset = found_offset;
+            *mod = found_mod;
+            *mod_offset = found_offset;
+            return true;
+        }
+    }
+    return false;
+}
+
 term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset, term module_atom, term function_atom, int arity)
+{
+    return stacktrace_create_raw_native(ctx, mod, current_offset, false, module_atom, function_atom, arity);
+}
+
+term stacktrace_create_raw_native(Context *ctx, Module *mod, size_t current_offset, bool frameless, term module_atom, term function_atom, int arity)
 {
     term exception_class = context_exception_class(ctx);
 
@@ -158,40 +247,13 @@ term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset,
 #define AVM_RAW_STACKTRACE_MAX_FRAMES 8
 
     unsigned int num_frames = 0;
-    Module *prev_mod = NULL;
-    size_t prev_mod_offset = (size_t) -1;
-    term *ct = ctx->e;
-    term *stack_base = context_stack_base(ctx);
+    struct StackWalk walk;
+    Module *walk_mod;
+    size_t walk_offset;
 
-    while (ct != stack_base && num_frames < AVM_RAW_STACKTRACE_MAX_FRAMES) {
-        if (term_is_cp(*ct)) {
-
-            Module *cp_mod;
-            size_t mod_offset;
-
-            // A saved cp spans CP_SIZE_IN_TERMS slots (2 on 32-bit: offset then
-            // Module*). Both are CP-tagged; reconstruct it and skip the extra slot.
-            module_cp_to_label_offset(load_cp(ct), &cp_mod, NULL, NULL, &mod_offset, ctx->global);
-            ct += CP_SIZE_IN_TERMS - 1;
-            // TODO: investigate
-            // mod_offset is currently never equal to cp_mod->end_instruction_ii with native code
-            if (mod_offset != cp_mod->end_instruction_ii && !(prev_mod == cp_mod && mod_offset == prev_mod_offset)) {
-                ++num_frames;
-                prev_mod = cp_mod;
-                prev_mod_offset = mod_offset;
-            }
-        } else if (term_is_catch_label(*ct)) {
-            int label;
-            Module *cl_mod = globalcontext_get_module_by_catch_id(ctx->global, term_to_catch_id(*ct), &label);
-            size_t mod_offset = module_label_code_offset(cl_mod, label);
-
-            if (!(prev_mod == cl_mod && mod_offset == prev_mod_offset)) {
-                ++num_frames;
-                prev_mod = cl_mod;
-                prev_mod_offset = mod_offset;
-            }
-        }
-        ct++;
+    stack_walk_init(&walk, ctx, mod, frameless);
+    while (num_frames < AVM_RAW_STACKTRACE_MAX_FRAMES && stack_walk_next(&walk, &walk_mod, &walk_offset)) {
+        num_frames++;
     }
 
     num_frames++;
@@ -263,53 +325,19 @@ term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset,
     }
     raw_stacktrace = term_list_prepend(frame_info, raw_stacktrace, &ctx->heap);
 
-    prev_mod = NULL;
-    prev_mod_offset = (size_t) -1;
-    // GC may have moved stack
-    ct = ctx->e;
-    stack_base = context_stack_base(ctx);
-    // Same iteration and cap as the counting walk above: frame 0 is the
-    // raising site prepended above, so stop at num_frames - 1 walked frames.
-    unsigned int built_frames = 0;
-    while (ct != stack_base && built_frames + 1 < num_frames) {
-        if (term_is_cp(*ct)) {
-            Module *cp_mod;
-            size_t mod_offset;
-
-            module_cp_to_label_offset(load_cp(ct), &cp_mod, NULL, NULL, &mod_offset, ctx->global);
-            ct += CP_SIZE_IN_TERMS - 1;
-            if (mod_offset != cp_mod->end_instruction_ii && !(prev_mod == cp_mod && mod_offset == prev_mod_offset)) {
-
-                prev_mod = cp_mod;
-                prev_mod_offset = mod_offset;
-
-                term frame_info = term_alloc_tuple(2, &ctx->heap);
-                term_put_tuple_element(frame_info, 0, term_from_int(cp_mod->module_index));
-                term_put_tuple_element(frame_info, 1, term_from_int(mod_offset));
-
-                raw_stacktrace = term_list_prepend(frame_info, raw_stacktrace, &ctx->heap);
-                built_frames++;
-            }
-        } else if (term_is_catch_label(*ct)) {
-
-            int label;
-            Module *cl_mod = globalcontext_get_module_by_catch_id(ctx->global, term_to_catch_id(*ct), &label);
-            size_t mod_offset = module_label_code_offset(cl_mod, label);
-
-            if (!(prev_mod == cl_mod && mod_offset == prev_mod_offset)) {
-
-                prev_mod = cl_mod;
-                prev_mod_offset = mod_offset;
-
-                term frame_info = term_alloc_tuple(2, &ctx->heap);
-                term_put_tuple_element(frame_info, 0, term_from_int(cl_mod->module_index));
-                term_put_tuple_element(frame_info, 1, term_from_int(mod_offset));
-
-                raw_stacktrace = term_list_prepend(frame_info, raw_stacktrace, &ctx->heap);
-                built_frames++;
-            }
+    // Same walk as the counting one above, but GC may have moved the stack.
+    // Frame 0 is the raising site prepended above.
+    stack_walk_init(&walk, ctx, mod, frameless);
+    for (unsigned int i = 1; i < num_frames; i++) {
+        if (UNLIKELY(!stack_walk_next(&walk, &walk_mod, &walk_offset))) {
+            // The number of frames did not change
+            UNREACHABLE();
         }
-        ct++;
+        term frame_info = term_alloc_tuple(2, &ctx->heap);
+        term_put_tuple_element(frame_info, 0, term_from_int(walk_mod->module_index));
+        term_put_tuple_element(frame_info, 1, term_from_int(walk_offset));
+
+        raw_stacktrace = term_list_prepend(frame_info, raw_stacktrace, &ctx->heap);
     }
 
     // Sizing of the built stacktrace (aux terms, filename lengths, module
@@ -403,7 +431,7 @@ term stacktrace_build(Context *ctx, term *stack_info, uint32_t live)
                 ctx->global);
             Module *cp_mod;
             size_t mod_offset;
-            module_cp_to_label_offset(cp, &cp_mod, NULL, NULL, &mod_offset, ctx->global);
+            module_cp_to_label_offset(cp, NULL, &cp_mod, NULL, NULL, &mod_offset, ctx->global);
             if (module_has_line_chunk(cp_mod)) {
                 uint32_t line;
                 const uint8_t *filename;
@@ -460,7 +488,7 @@ term stacktrace_build(Context *ctx, term *stack_info, uint32_t live)
         Module *cp_mod;
         int label;
         size_t mod_offset;
-        module_cp_to_label_offset(cp, &cp_mod, &label, NULL, &mod_offset, ctx->global);
+        module_cp_to_label_offset(cp, NULL, &cp_mod, &label, NULL, &mod_offset, ctx->global);
 
         term module_name = module_get_name(cp_mod);
 
