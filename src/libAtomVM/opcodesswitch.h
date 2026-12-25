@@ -1027,7 +1027,7 @@ static void destroy_extended_registers(Context *ctx, unsigned int live)
             HANDLE_ERROR();                                     \
         } else {                                                \
             DO_RETURN();                                        \
-            SCHEDULE_WAIT(mod, pc);                             \
+            SCHEDULE_WAIT_AFTER_RETURN();                       \
         }                                                       \
     }
 
@@ -1108,6 +1108,32 @@ static inline ModuleNativeEntryPoint do_return_native(Module *mod, Context *ctx)
         }                                                               \
     }
 
+#endif
+
+// Wait after DO_RETURN(), to resume where it returned to. An emulated function
+// can return to a native one.
+#if AVM_NO_JIT
+#define SCHEDULE_WAIT_AFTER_RETURN() SCHEDULE_WAIT(mod, pc)
+#elif !defined(AVM_NO_EMU)
+#ifdef JIT_JUMPTABLE_IS_DATA
+// saved_function_ptr has the (label + 1) encoding
+#define SAVE_NATIVE_RETURN() \
+    ctx->saved_function_ptr = (NativeContinuation) (uintptr_t) (cp_to_offset(ctx->cp) / JIT_JUMPTABLE_ENTRY_SIZE + 1)
+#else
+#define SAVE_NATIVE_RETURN() \
+    ctx->saved_function_ptr = native_pc
+#endif
+#define SCHEDULE_WAIT_AFTER_RETURN()    \
+    {                                   \
+        if (mod->native_code == NULL) { \
+            SCHEDULE_WAIT(mod, pc);     \
+        }                               \
+        SAVE_NATIVE_RETURN();           \
+        ctx->saved_module = mod;        \
+        MSACC_SAMPLE_AND_TRANSITION();  \
+        ctx = scheduler_wait(ctx);      \
+        goto schedule_in;               \
+    }
 #endif
 
 #define HANDLE_ERROR()                                                      \
@@ -3515,6 +3541,19 @@ schedule_in:
 
                         break;
                     }
+#ifndef AVM_NO_JIT
+                    case ModuleNativeFunction: {
+                        const struct ModuleFunction *jump = EXPORTED_FUNCTION_TO_MODULE_FUNCTION(func);
+
+                        if (jump->target != mod) {
+                            prev_mod = mod;
+                            mod = jump->target;
+                            code = mod->code->code;
+                        }
+                        native_pc = jump->entry_point;
+                        continue;
+                    }
+#endif
                     case BIFFunctionType: {
                         const struct Bif *bif = EXPORTED_FUNCTION_TO_BIF(func);
                         term return_value;

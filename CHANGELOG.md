@@ -488,6 +488,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   function, the result was returned to that call instead of to the caller of the function
 - Fixed a crash of native code calling `process_info/2` on another process, or another native
   function that waits for a signal, through a fun or `apply`
+- Fixed emulated code of a VM that also runs precompiled native code: a function that ends with a call
+  to a function of a native module aborted the VM, and so did one that ends with a call to a native
+  function that waits for a signal when its caller is native
 
 ## [0.7.0-beta.0] - 2026-09-28
 
