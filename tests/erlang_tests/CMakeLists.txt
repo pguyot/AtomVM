@@ -464,6 +464,8 @@ compile_erlang(test_bs_unaligned_segments)
 compile_erlang(test_bs_bigint_unaligned DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/test_bs_bigint_common.hrl)
 compile_erlang(test_bs_start_match_live)
 compile_erlang(test_bs_utf)
+compile_erlang(test_bs_match_many_registers)
+compile_assembler(test_bs_match_many_registers_asm)
 compile_erlang(test_catch)
 compile_erlang(test_gc)
 compile_erlang(test_raise)
@@ -1037,6 +1039,8 @@ set(erlang_test_beams
     test_bs_bigint_unaligned.beam
     test_bs_start_match_live.beam
     test_bs_utf.beam
+    test_bs_match_many_registers.beam
+    test_bs_match_many_registers_asm.beam
     test_catch.beam
     test_gc.beam
     test_raise.beam

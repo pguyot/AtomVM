@@ -1343,7 +1343,7 @@ first_pass(<<?OP_BS_GET_INTEGER2, Rest0/binary>>, MMod, MSt0, State0) ->
         Fail, Src, _Live, Size, Unit, FlagsValue, Dest
     ]),
     MSt17 = MMod:move_to_vm_register(MSt16, Result, Dest),
-    MSt18 = MMod:free_native_registers(MSt17, [Result]),
+    MSt18 = MMod:free_native_registers(MSt17, [Result, Dest]),
     ?ASSERT_ALL_NATIVE_FREE(MSt18),
     first_pass(Rest7, MMod, MSt18, State0);
 % 118
@@ -1375,7 +1375,7 @@ first_pass(<<?OP_BS_GET_FLOAT2, Rest0/binary>>, MMod, MSt0, State0) ->
         Fail, Src, Live, Size, Unit, FlagsValue, Dest
     ]),
     MSt11 = MMod:move_to_vm_register(MSt10, Result, Dest),
-    MSt12 = MMod:free_native_registers(MSt11, [Result]),
+    MSt12 = MMod:free_native_registers(MSt11, [Result, Dest]),
     ?ASSERT_ALL_NATIVE_FREE(MSt12),
     first_pass(Rest7, MMod, MSt12, State0);
 % 119
@@ -3187,7 +3187,7 @@ first_pass_bs_match_binary(
     {MSt13, Dest, Rest5} = decode_dest(Rest4, MMod, MSt12),
     ?TRACE("~p},", [Dest]),
     MSt14 = MMod:move_to_vm_register(MSt13, ResultTerm, Dest),
-    MSt15 = MMod:free_native_registers(MSt14, [ResultTerm]),
+    MSt15 = MMod:free_native_registers(MSt14, [ResultTerm, Dest]),
     MSt16 = MMod:add(MSt15, BSOffsetReg, MatchedBits),
     {J0 - 5, Rest5, NewMatchState, BSOffsetReg, MSt16}.
 

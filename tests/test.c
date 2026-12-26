@@ -440,6 +440,7 @@ struct Test tests[] = {
     TEST_CASE(test_bs_bigint_unaligned),
     TEST_CASE(test_bs_start_match_live),
     TEST_CASE(test_bs_utf),
+    TEST_CASE(test_bs_match_many_registers),
     TEST_CASE_EXPECTED(bs_append_extra_words, 1),
     TEST_CASE(test_catch),
     TEST_CASE(test_gc),
