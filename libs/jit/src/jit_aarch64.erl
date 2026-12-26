@@ -3174,7 +3174,7 @@ move_to_vm_register_emit(State0, Src, {x_reg, extra}) when is_atom(Src) ->
     Stream1 = (State0#state.stream_module):append(State0#state.stream, I1),
     State0#state{stream = Stream1};
 move_to_vm_register_emit(State0, Src, {x_reg, X}) when is_atom(Src) ->
-    I1 = <<(x_home_update(Src, X))/binary, (jit_aarch64_asm:str(Src, ?X_REG(X)))/binary>>,
+    I1 = <<(x_home_update(Src, X))/binary, (str_x(Src, X))/binary>>,
     Stream1 = (State0#state.stream_module):append(State0#state.stream, I1),
     State0#state{stream = Stream1};
 move_to_vm_register_emit(State0, Src, {ptr, Reg}) when is_atom(Src) ->
@@ -3333,10 +3333,10 @@ get_list_head_tail(State0, {free, ListReg}, {x_reg, H}, {x_reg, T}) when
     StreamA = SM:append(State1#state.stream, Ldp),
     %% Write-through store only; note each store while its str is the last
     %% instruction so pending_note_store records the correct offset.
-    StH = jit_aarch64_asm:str(HeadReg, ?X_REG(H)),
+    StH = str_x(HeadReg, H),
     StreamB = SM:append(StreamA, StH),
     StateB = pending_note_store(State1#state{stream = StreamB}, H),
-    StT = jit_aarch64_asm:str(TailReg, ?X_REG(T)),
+    StT = str_x(TailReg, T),
     StreamC = SM:append(StateB#state.stream, StT),
     StateC = pending_note_store(StateB#state{stream = StreamC}, T),
     %% ListReg freed; track head/tail in their destination registers.
@@ -3384,7 +3384,7 @@ move_array_element(
             false -> first_avail(jit_regs:available_regs(Regs0))
         end,
     I1 = load_element(Dest, Reg, Index),
-    I2 = jit_aarch64_asm:str(Dest, ?X_REG(X)),
+    I2 = str_x(Dest, X),
     Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary>>),
     Regs1 = jit_regs:invalidate_vm_loc(Regs0, {x_reg, X}),
     Regs2 = jit_regs:set_contents(Regs1, Dest, {x_reg, X}),
@@ -3452,7 +3452,7 @@ move_array_element(
         regs = Regs0
     } = State = pending_elide_prev(State0, X),
     I1 = jit_aarch64_asm:ldr(IndexReg, {Reg, IndexReg, lsl, 3}),
-    I2 = <<(x_home_update(IndexReg, X))/binary, (jit_aarch64_asm:str(IndexReg, ?X_REG(X)))/binary>>,
+    I2 = <<(x_home_update(IndexReg, X))/binary, (str_x(IndexReg, X))/binary>>,
     Bit = reg_bit(IndexReg),
     Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary>>),
     Regs1 = jit_regs:invalidate_vm_loc(Regs0, {x_reg, X}),
@@ -4405,9 +4405,9 @@ move_array_elements_pair(State0, Reg, Index, {x_reg, X1}, {x_reg, X2}) when
     StreamA = SM:append(State1#state.stream, Ldp),
     %% Each store is noted while it is the last instruction emitted, so
     %% pending_note_store records the right offset.
-    St1 = jit_aarch64_asm:str(Reg1, ?X_REG(X1)),
+    St1 = str_x(Reg1, X1),
     StateB = pending_note_store(State1#state{stream = SM:append(StreamA, St1)}, X1),
-    St2 = jit_aarch64_asm:str(Reg2, ?X_REG(X2)),
+    St2 = str_x(Reg2, X2),
     StateC = pending_note_store(StateB#state{stream = SM:append(StateB#state.stream, St2)}, X2),
     Regs1 = jit_regs:invalidate_vm_loc(StateC#state.regs, {x_reg, X1}),
     Regs2 = jit_regs:invalidate_vm_loc(Regs1, {x_reg, X2}),
@@ -5184,13 +5184,27 @@ supports_loop_residency() -> true.
 %% aarch64 stores are always one 4-byte instruction.
 -include("jit_backend_pending_impl.hrl").
 
-%% The store is the last emitted 4-byte instruction, so it started 4 bytes
-%% before the current offset.
+%% TRIAL: the stores to x0-x3 are emitted twice, to measure what one costs. The one
+%% of nif_stub/2 is not: the loader has the offsets of what import_stubs/1 emits.
+str_x(Reg, X) when X < ?X_HOME_COUNT ->
+    Store = jit_aarch64_asm:str(Reg, ?X_REG(X)),
+    <<Store/binary, Store/binary>>;
+str_x(Reg, X) ->
+    jit_aarch64_asm:str(Reg, ?X_REG(X)).
+
+%% The store is what was emitted last, so it started 4 bytes, or 8 for the two
+%% stores to one of x0-x3, before the current offset.
+pending_note_store(#state{stream_module = SM, stream = St} = State, X) when
+    X < ?X_HOME_COUNT
+->
+    pending_note_store(State, X, SM:offset(St) - 8);
 pending_note_store(#state{stream_module = SM, stream = St} = State, X) ->
     pending_note_store(State, X, SM:offset(St) - 4).
 
 pending_nop_bytes(4) ->
-    jit_aarch64_asm:nop().
+    jit_aarch64_asm:nop();
+pending_nop_bytes(8) ->
+    <<(jit_aarch64_asm:nop())/binary, (jit_aarch64_asm:nop())/binary>>.
 
 %% Load the fp register array pointer (jit_state->fr) into a freshly allocated
 %% register and return it, so the caller can test it for NULL and only call
