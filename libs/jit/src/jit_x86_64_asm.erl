@@ -27,6 +27,7 @@
     movl/2,
     movzbq/2,
     movzwq/2,
+    movslq/2,
     bswapl/1,
     movb_store/2,
     movw_store/2,
@@ -496,6 +497,14 @@ movabsq(Imm, Reg) when is_atom(Reg) ->
         {1, Index} -> <<16#49, (16#B8 + Index), Imm:64/little>>
     end.
 
+% Load a signed 32-bit integer
+movslq({Offset, SrcReg}, DestReg) when
+    is_atom(SrcReg), is_atom(DestReg), ?IS_SINT32_T(Offset)
+->
+    {REX_B, MODRM_RM} = x86_64_x_reg(SrcReg),
+    {REX_R, MODRM_REG} = x86_64_x_reg(DestReg),
+    <<?X86_64_REX(1, REX_R, 0, REX_B), 16#63, (modrm_mem(MODRM_REG, MODRM_RM, Offset))/binary>>.
+
 movl(Imm, DestReg) when is_integer(Imm), is_atom(DestReg) ->
     case x86_64_x_reg(DestReg) of
         {0, Index} -> <<(16#B8 + Index), Imm:32/little>>;
@@ -565,13 +574,21 @@ movw_store(SrcReg, {0, AddrReg}) when is_atom(SrcReg), is_atom(AddrReg) ->
                 (modrm_mem(MODRM_REG, MODRM_RM, 0))/binary>>
     end.
 
-% movl SrcReg(low dword), [AddrReg]: store the low 32 bits of SrcReg to memory.
-movl_store(SrcReg, {0, AddrReg}) when is_atom(SrcReg), is_atom(AddrReg) ->
+% movl SrcReg(low dword), [AddrReg + Offset]: store the low 32 bits of SrcReg to memory.
+movl_store(SrcReg, {Offset, AddrReg}) when
+    is_atom(SrcReg), is_atom(AddrReg), ?IS_SINT32_T(Offset)
+->
     {REX_R, MODRM_REG} = x86_64_x_reg(SrcReg),
     {REX_B, MODRM_RM} = x86_64_x_reg(AddrReg),
     case {REX_R, REX_B} of
-        {0, 0} -> <<16#89, (modrm_mem(MODRM_REG, MODRM_RM, 0))/binary>>;
-        _ -> <<?X86_64_REX(0, REX_R, 0, REX_B), 16#89, (modrm_mem(MODRM_REG, MODRM_RM, 0))/binary>>
+        {0, 0} ->
+            <<16#89, (modrm_mem(MODRM_REG, MODRM_RM, Offset))/binary>>;
+        _ ->
+            <<
+                ?X86_64_REX(0, REX_R, 0, REX_B),
+                16#89,
+                (modrm_mem(MODRM_REG, MODRM_RM, Offset))/binary
+            >>
     end.
 
 % rolw $Imm, Reg: rotate the low 16 bits of Reg left by Imm (used to byte-swap
@@ -1003,6 +1020,14 @@ callq({Reg}) ->
     case x86_64_x_reg(Reg) of
         {0, Index} -> <<16#FF, (16#D0 + Index)>>;
         {1, Index} -> <<16#41, 16#FF, (16#D0 + Index)>>
+    end;
+% Call the function whose address is in memory
+callq({Offset, Reg}) when is_atom(Reg), ?IS_SINT32_T(Offset) ->
+    {REX_B, MODRM_RM} = x86_64_x_reg(Reg),
+    Code = <<16#FF, (modrm_mem(2, MODRM_RM, Offset))/binary>>,
+    case REX_B of
+        0 -> Code;
+        1 -> <<16#41, Code/binary>>
     end.
 
 % Direct near call with a 32-bit displacement (E8, 5-byte instruction), used

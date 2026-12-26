@@ -292,6 +292,10 @@
 -define(HEAP_SLACK_LIMIT, {16#1A0, ?CTX_REG}).
 -define(FP_REGS, {16#18, ?JITSTATE_REG}).
 -define(HEAP_PTR, {16#18, ?CTX_REG}).
+% See nif_stub/2
+-define(HEAP_ROOT, {16#8, ?CTX_REG}).
+-define(HEAP_FRAGMENT_NEXT, 16#0).
+-define(NIF_CALL_ARITY, {16#12C, ?CTX_REG}).
 -define(FP_REG_OFFSET(State, F),
     (F *
         case (State)#state.variant band ?JIT_VARIANT_FLOAT32 of
@@ -1398,6 +1402,7 @@ jcc_to_offset(JumpCC, Offset) ->
     {_RelocOffset, Jcc} = jcc_rel32(JumpCC, Offset),
     Jcc.
 
+jcc_rel32(jz, Offset) -> jit_x86_64_asm:jz_rel32(Offset);
 jcc_rel32(jnz, Offset) -> jit_x86_64_asm:jnz_rel32(Offset);
 jcc_rel32(jl, Offset) -> jit_x86_64_asm:jl_rel32(Offset);
 jcc_rel32(jae, Offset) -> jit_x86_64_asm:jae_rel32(Offset).
@@ -4758,31 +4763,155 @@ emit_call_fun_fast_path(State0, FunReg, ArgsCount, T0, T1, T2, T3, T4, T5, T6) -
     State0#state{stream = StreamModule:append(Stream0, Code)}.
 
 %%-----------------------------------------------------------------------------
-%% @doc The code that the slots of imported functions have the address of until
-%% they have that of a native function (`struct ImportSlot' in module.h): it calls
-%% a primitive that does the call, whatever the function is, and updates the slot.
-%% It is emitted once, just after the jump table, where the loader expects it.
+%% @doc The code that the slots of imported functions have the address of when it is
+%% not that of a native function (`struct ImportSlot' in module.h). It is emitted
+%% once, just after the jump table, where the loader expects it: jit.h has the
+%% offsets.
+%% <ul>
+%% <li>What calls a NIF, for calls then for tail calls: see nif_stub/2.</li>
+%% <li>What calls a primitive that does the call, whatever the function is, and
+%% updates the slot if the function has native code. For tail calls, the first
+%% instruction, that clears rsi, is skipped.</li>
+%% </ul>
 %%
-%% The primitive finds the slot from the instruction that has branched here, see
+%% Both find the slot from the instruction that has branched here, see
 %% branch_to_import_code/4: it is before the address to return to, or for tail
-%% calls before what rsi points to (see call_import_last/3). The code for calls is
-%% first and clears rsi. The one for tail calls is JIT_IMPORT_TAIL_CALL_STUB_OFFSET
-%% (jit.h) after.
+%% calls before what rsi points to (see call_import_last/3). The code that calls a
+%% NIF goes to the one that calls the primitive if there is more to do than to
+%% return, with what the NIF returned in rdx.
 %% @end
 %%-----------------------------------------------------------------------------
 -spec import_stubs(state()) -> state().
 import_stubs(#state{constants_counts = {_, ImportsCount, _}} = State0) when ImportsCount > 0 ->
-    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State0,
-    call_primitive_direct(
-        State0#state{
-            stream = StreamModule:append(Stream0, jit_x86_64_asm:xorl(rsi, rsi)),
-            regs = jit_regs:alloc_reg(Regs0, reg_bit(rsi))
-        },
+    #state{stream_module = StreamModule, regs = Regs} = State0,
+    CallExit = make_ref(),
+    TailCallExit = make_ref(),
+    State1 = nif_stub(State0, call, CallExit),
+    State2 = nif_stub(State1, tail_call, TailCallExit),
+    #state{stream = Stream3} =
+        State3 = append_code(State2, <<
+            (jit_x86_64_asm:xorl(rsi, rsi))/binary,
+            (jit_x86_64_asm:movl(?NIF_NOT_CALLED, rdx))/binary
+        >>),
+    PrimitiveOffset = StreamModule:offset(Stream3),
+    Args = [rsi, rdx],
+    State4 = call_primitive_direct(
+        State3#state{regs = jit_regs:alloc_reg(Regs, jit_regs:regs_to_mask(Args, fun reg_bit/1))},
         ?PRIM_CALL_IMPORT,
-        [ctx, jit_state, {free, rsi}]
-    );
+        [ctx, jit_state | [{free, Arg} || Arg <- Args]]
+    ),
+    State5 = append_code(add_label(State4, CallExit), jit_x86_64_asm:xorl(rsi, rsi)),
+    #state{stream = Stream6} =
+        State6 = append_code(add_label(State5, TailCallExit), jit_x86_64_asm:movq(rax, rdx)),
+    {_, Jmp} = jit_x86_64_asm:jmp_rel32(PrimitiveOffset - StreamModule:offset(Stream6)),
+    State7 = append_code(State6, Jmp),
+    State7#state{regs = Regs};
 import_stubs(State) ->
     State.
+
+%% @private
+%% Call a NIF, whose slot has its address and its arity, and return to the caller.
+%% This is for calls or for tail calls depending on Field, the field of the slot that
+%% the code of the call has read.
+%%
+%% The NIF gets everything as it does from C code:
+%% <ul>
+%% <li>the heap and stack pointers are stored to ctx before the call and loaded back
+%% after it, as the NIF may collect garbage. VM x registers are in ctx->x already, and
+%% those that are arguments are roots for the garbage collector;</li>
+%% <li>ctx->cp is set already;</li>
+%% <li>the stack frame that a tail call has removed is put back, as described in
+%% jit_call_import (jit.c), and removed after the call.</li>
+%% </ul>
+%%
+%% If the NIF returned a term and there is no heap fragment, the term goes to x0,
+%% which is the only VM x register that is live. Otherwise there is more to do, for
+%% the primitive: this goes to the label Exit, with the result in rax and, for a tail
+%% call, rsi as it was at first.
+nif_stub(State0, Field, Exit) ->
+    SlotOffset = fun(F) ->
+        jit_constants:import_field_offset(F) - jit_constants:import_field_offset(Field)
+    end,
+    %% rax gets the address of the field, from the last 4 bytes of the instruction
+    %% that has read it
+    {Slot, Restore} =
+        case Field of
+            call ->
+                {
+                    <<
+                        (jit_x86_64_asm:movq(?CP, rcx))/binary,
+                        (jit_x86_64_asm:movslq({-4, rcx}, rax))/binary,
+                        (jit_x86_64_asm:addq(rcx, rax))/binary
+                    >>,
+                    <<>>
+                };
+            tail_call ->
+                %% See call_import_last/3 for what rsi points to
+                FrameBytes = <<
+                    (jit_x86_64_asm:movl({0, rsi}, rcx))/binary,
+                    (jit_x86_64_asm:shlq(2, rcx))/binary
+                >>,
+                {
+                    <<
+                        (jit_x86_64_asm:movslq({-4, rsi}, rax))/binary,
+                        (jit_x86_64_asm:addq(rsi, rax))/binary,
+                        FrameBytes/binary,
+                        (jit_x86_64_asm:subq(rcx, ?E_REG))/binary
+                    >>,
+                    <<FrameBytes/binary, (jit_x86_64_asm:addq(rcx, ?E_REG))/binary>>
+                }
+        end,
+    State1 = append_code(State0, <<
+        Slot/binary,
+        (jit_x86_64_asm:movq(?HP_REG, ?HEAP_PTR))/binary,
+        (jit_x86_64_asm:movq(?E_REG, ?Y_REGS))/binary,
+        %% This also aligns the stack
+        (jit_x86_64_asm:pushq(rsi))/binary,
+        (jit_x86_64_asm:movl({SlotOffset(arity), rax}, rsi))/binary,
+        (jit_x86_64_asm:movl_store(rsi, ?NIF_CALL_ARITY))/binary,
+        (jit_x86_64_asm:movq(?CTX_REG, rdi))/binary,
+        (jit_x86_64_asm:leaq(?X_REG(0), rdx))/binary,
+        (jit_x86_64_asm:callq({SlotOffset(function), rax}))/binary,
+        (jit_x86_64_asm:popq(rsi))/binary,
+        (jit_x86_64_asm:xorl(rcx, rcx))/binary,
+        (jit_x86_64_asm:movl_store(rcx, ?NIF_CALL_ARITY))/binary,
+        (reload_hp_e_code())/binary,
+        (jit_x86_64_asm:testq(rax, rax))/binary
+    >>),
+    State2 = append_branch(State1, jz, Exit),
+    State3 = append_code(State2, <<
+        (jit_x86_64_asm:movq(?HEAP_ROOT, rcx))/binary,
+        (jit_x86_64_asm:cmpq(0, {?HEAP_FRAGMENT_NEXT, rcx}))/binary
+    >>),
+    State4 = append_branch(State3, jnz, Exit),
+    State5 = append_code(State4, <<(jit_x86_64_asm:movq(rax, ?X_REG(0)))/binary, Restore/binary>>),
+    State6 =
+        case Field of
+            call -> append_code(State5, jit_x86_64_asm:jmpq(?CP));
+            tail_call -> return_to_caller(State5)
+        end,
+    State6#state{regs = State0#state.regs}.
+
+%% @private
+append_code(#state{stream_module = StreamModule, stream = Stream0} = State, Code) ->
+    State#state{stream = StreamModule:append(Stream0, Code)}.
+
+%% @private
+%% A conditional branch to a label, that update_branches/1 completes: it adds to the
+%% displacement, that has to be 0 from the end of the instruction as 2 gives
+append_branch(
+    #state{stream_module = StreamModule, stream = Stream0, branches = Branches} = State,
+    JumpCC,
+    Label
+) ->
+    {RelocOffset, Code} = jcc_rel32(JumpCC, 2),
+    Entry = {StreamModule:offset(Stream0) + RelocOffset, 32},
+    append_code(
+        State#state{
+            branches = maps:update_with(Label, fun(L) -> [Entry | L] end, [Entry], Branches)
+        },
+        Code
+    ).
 
 %%-----------------------------------------------------------------------------
 %% @doc OP_CALL_EXT: branch to the address that is in the slot of the imported

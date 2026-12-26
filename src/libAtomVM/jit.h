@@ -95,10 +95,13 @@ typedef struct Module Module;
 // Where calls of imported functions resume is after the call, that has the byte
 // just before: see jit_call_import
 #define JIT_CALL_EXT_RESUME_OFFSET 1
-// Where the code of import_stubs/1 that calls call_import is after the jump table,
-// for calls and for tail calls: see struct ImportSlot
-#define JIT_IMPORT_CALL_STUB_OFFSET 0
-#define JIT_IMPORT_TAIL_CALL_STUB_OFFSET 2
+// Where the code of import_stubs/1 is after the jump table, for calls and for tail
+// calls: the one that calls a NIF, and the one that calls call_import. See struct
+// ImportSlot
+#define JIT_NIF_CALL_STUB_OFFSET 0
+#define JIT_NIF_TAIL_CALL_STUB_OFFSET 95
+#define JIT_IMPORT_CALL_STUB_OFFSET 212
+#define JIT_IMPORT_TAIL_CALL_STUB_OFFSET 214
 // Generated code uses the addresses that functions return to as continuation
 // pointers. See CP_ENCODED in module.h.
 #define JIT_NATIVE_CP 1
@@ -119,7 +122,6 @@ typedef struct Module Module;
 // Where the code of import_stubs/1 is after the jump table, for calls and for tail
 // calls: the one that calls a NIF, and the one that calls call_import. See struct
 // ImportSlot
-#define JIT_NIF_STUBS 1
 #define JIT_NIF_CALL_STUB_OFFSET 0
 #define JIT_NIF_TAIL_CALL_STUB_OFFSET 84
 #define JIT_IMPORT_CALL_STUB_OFFSET 204
@@ -387,13 +389,6 @@ struct JITState
 #define CTX_JS_MOD_PARAMS CTX_JS_PARAMS
 #endif
 
-// What a NIF returned, if generated code calls NIFs by itself
-#ifdef JIT_NIF_STUBS
-#define JIT_NIF_RESULT_PARAM , term nif_result
-#else
-#define JIT_NIF_RESULT_PARAM
-#endif
-
 // Number of primitives. The number of a primitive in libs/jit/src/primitives.hrl is
 // the index of its member in the structure below, on all targets. Because of this no
 // member can depend on the target, only the parameters of the functions can: the ones
@@ -531,7 +526,7 @@ struct ModuleNativeInterface
     term (*put_map_assoc_one_gc)(CTXP_ JSP_ term src, term key, term value, uint32_t live);
     term (*put_map_exact_one_gc)(CTXP_ JSP_ term src, term key, term value, uint32_t live);
     // Only called by code of the targets with JIT_CONSTANTS_BEFORE_CODE
-    uintptr_t (*call_import)(CTXP_ JSP_ MODP_ JIT_SLOT_FIELD_PARAM_ const uint8_t *tail_site JIT_NIF_RESULT_PARAM);
+    uintptr_t (*call_import)(CTXP_ JSP_ MODP_ JIT_SLOT_FIELD_PARAM_ const uint8_t *tail_site, term nif_result);
 };
 
 extern const ModuleNativeInterface module_native_interface;

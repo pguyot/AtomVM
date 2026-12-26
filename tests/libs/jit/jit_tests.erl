@@ -1702,6 +1702,97 @@ primitives_with_module_check() ->
         ]
     ].
 
+%% The check that jit_tests_common makes on the dumps of other tests
+wrong_branch_targets_test() ->
+    case erlang:system_info(machine) of
+        "BEAM" -> wrong_branch_targets_check();
+        _ -> ok
+    end.
+
+wrong_branch_targets_check() ->
+    X86 = <<
+        "   0:	74 03                	je     0x5\n"
+        "   2:	75 04                	jne    0x8\n"
+        "   4:	48 8d 05 f8 ff ff ff 	lea    -0x8(%rip),%rax        # 0x3\n"
+        "   b:	e8 f0 ff ff ff       	call   0x0\n"
+        "  10:	eb fe                	jmp    0x10"
+    >>,
+    ?assertEqual(
+        [
+            {"0", "je     0x5"},
+            {"2", "jne    0x8"},
+            {"4", "lea    -0x8(%rip),%rax        # 0x3"}
+        ],
+        jit_tests_common:wrong_branch_targets(x86_64, X86)
+    ),
+    AArch64 = <<
+        "   0:	54000040 	b.eq	0x8\n"
+        "   4:	5000003e 	adr	x30, 0xa\n"
+        "   8:	3707ffc7 	tbnz	w7, #0, 0x0\n"
+        "   c:	30ffffbe 	adr	x30, 0x1\n"
+        "  10:	d503201f 	nop"
+    >>,
+    ?assertEqual(
+        [{"4", "adr\tx30, 0xa"}],
+        jit_tests_common:wrong_branch_targets(aarch64, AArch64)
+    ).
+
+%% The loader makes the slots of imported functions point into the code of
+%% import_stubs/1, with offsets that are in jit.h.
+import_stubs_match_offsets_test() ->
+    case erlang:system_info(machine) of
+        "BEAM" -> import_stubs_check();
+        _ -> ok
+    end.
+
+import_stubs_check() ->
+    {ok, Header} = file:read_file(jit_header_path()),
+    Names = ["NIF_CALL", "NIF_TAIL_CALL", "IMPORT_CALL", "IMPORT_TAIL_CALL"],
+    [
+        begin
+            [_, AfterTarget] = binary:split(
+                Header, <<"#define JIT_ARCH_TARGET ", Target/binary, "\n">>
+            ),
+            [Definitions, _] = binary:split(AfterTarget, <<"\n#endif">>),
+            State = Backend:import_stubs(
+                Backend:set_constants_counts(
+                    Backend:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+                    {2, 3, 1}
+                )
+            ),
+            Code = Backend:stream(State),
+            [
+                begin
+                    {match, [Offset]} = re:run(
+                        Definitions,
+                        "\n#define JIT_" ++ Name ++ "_STUB_OFFSET (\\d+)\n",
+                        [{capture, all_but_first, list}]
+                    ),
+                    ?assertEqual(
+                        {Backend, Name, First},
+                        {Backend, Name,
+                            binary:part(Code, list_to_integer(Offset), byte_size(First))}
+                    )
+                end
+             || {Name, First} <- lists:zip(Names, FirstInstructions)
+            ]
+        end
+     || {Backend, Target, FirstInstructions} <- [
+            {jit_aarch64, <<"JIT_ARCH_AARCH64">>, [
+                jit_aarch64_asm:stp(r1, r30, {sp, -16}, '!'),
+                jit_aarch64_asm:ldr_w(r3, {r2, 0}),
+                jit_aarch64_asm:mov(r2, 0),
+                jit_aarch64_asm:mov(r3, ?NIF_NOT_CALLED)
+            ]},
+            {jit_x86_64, <<"JIT_ARCH_X86_64">>, [
+                jit_x86_64_asm:movq({16#E0, r14}, rcx),
+                jit_x86_64_asm:movslq({-4, rsi}, rax),
+                jit_x86_64_asm:xorl(rsi, rsi),
+                jit_x86_64_asm:movl(?NIF_NOT_CALLED, rdx)
+            ]}
+        ]
+    ].
+
 %% On aarch64 and x86_64, generated code gives addresses to the VM, which subtracts the
 %% one of the start of the code, and looks for the result in the tables of labels and
 %% lines. In a module there is a header before the code in the stream.
@@ -2761,7 +2852,7 @@ stack_frame_hot_path_test_() ->
      || {Backend, Arch, Range, Dump} <- [
             {jit_aarch64, aarch64, {16#174, 16#190}, stack_frame_hot_path_aarch64()},
             {jit_arm32, arm32, {16#38, 16#68}, stack_frame_hot_path_arm32()},
-            {jit_x86_64, x86_64, {16#69, 16#94}, stack_frame_hot_path_x86_64()}
+            {jit_x86_64, x86_64, {16#14c, 16#177}, stack_frame_hot_path_x86_64()}
         ]
     ].
 
@@ -2796,7 +2887,7 @@ stack_frame_hot_path_x86_64() ->
     <<
         "   0:	49 8d 47 f0          	lea    -0x10(%r15),%rax\n"
         "   4:	4c 39 e0             	cmp    %r12,%rax\n"
-        "   7:	0f 8c 3b 00 00 00    	jl     0x48\n"
+        "   7:	0f 8c 60 00 00 00    	jl     0x6d\n"
         "   d:	49 83 ef 10          	sub    $0x10,%r15\n"
         "  11:	49 8b 86 e0 00 00 00 	mov    0xe0(%r14),%rax\n"
         "  18:	49 89 47 08          	mov    %rax,0x8(%r15)\n"
@@ -2891,8 +2982,8 @@ update_record_dump_test_() ->
             {jit_aarch64, aarch64, copy, 2, {16#174, 16#1a4}, update_record_copy_aarch64()},
             {jit_arm32, arm32, reuse, 1, {16#38, 16#94}, update_record_reuse_arm32()},
             {jit_arm32, arm32, copy, 2, {16#38, 16#74}, update_record_copy_arm32()},
-            {jit_x86_64, x86_64, reuse, 1, {16#69, 16#bd}, update_record_reuse_x86_64()},
-            {jit_x86_64, x86_64, copy, 2, {16#69, 16#a7}, update_record_copy_x86_64()}
+            {jit_x86_64, x86_64, reuse, 1, {16#14c, 16#1a0}, update_record_reuse_x86_64()},
+            {jit_x86_64, x86_64, copy, 2, {16#14c, 16#18a}, update_record_copy_x86_64()}
         ]
     ].
 
@@ -3042,7 +3133,7 @@ exact_compare_atom_dump_test_() ->
      || {Backend, Arch, Range, Dump} <- [
             {jit_aarch64, aarch64, {16#174, 16#198}, exact_compare_atom_aarch64()},
             {jit_arm32, arm32, {16#38, 16#60}, exact_compare_atom_arm32()},
-            {jit_x86_64, x86_64, {16#69, 16#9d}, exact_compare_atom_x86_64()}
+            {jit_x86_64, x86_64, {16#14c, 16#180}, exact_compare_atom_x86_64()}
         ]
     ].
 
@@ -3075,12 +3166,12 @@ exact_compare_atom_arm32() ->
 
 exact_compare_atom_x86_64() ->
     <<
-        "   0:	8b 05 e5 3e ff ff    	mov    -0xc11b(%rip),%eax        # 0xffffffffffff3eeb\n"
+        "   0:	8b 05 02 3e ff ff    	mov    -0xc1fe(%rip),%eax        # 0xffffffffffff3e08\n"
         "   6:	4d 8b 5e 58          	mov    0x58(%r14),%r11\n"
         "   a:	49 39 c3             	cmp    %rax,%r11\n"
         "   d:	74 02                	je     0x11\n"
         "   f:	eb c8                	jmp    0xffffffffffffffd9\n"
-        "  11:	8b 05 d4 3e ff ff    	mov    -0xc12c(%rip),%eax        # 0xffffffffffff3eeb\n"
+        "  11:	8b 05 f1 3d ff ff    	mov    -0xc20f(%rip),%eax        # 0xffffffffffff3e08\n"
         "  17:	4d 8b 5e 60          	mov    0x60(%r14),%r11\n"
         "  1b:	49 39 c3             	cmp    %rax,%r11\n"
         "  1e:	75 02                	jne    0x22\n"
@@ -3110,7 +3201,7 @@ tuple_header_dump_test_() ->
      || {Backend, Arch, Range, Dump} <- [
             {jit_aarch64, aarch64, {16#174, 16#1b4}, tuple_header_aarch64()},
             {jit_arm32, arm32, {16#38, 16#90}, tuple_header_arm32()},
-            {jit_x86_64, x86_64, {16#69, 16#d1}, tuple_header_x86_64()}
+            {jit_x86_64, x86_64, {16#14c, 16#1b4}, tuple_header_x86_64()}
         ]
     ].
 
@@ -3173,7 +3264,7 @@ tuple_header_x86_64() ->
         "  1f:	74 02                	je     0x23\n"
         "  21:	eb b6                	jmp    0xffffffffffffffd9\n"
         "  23:	48 8b 40 08          	mov    0x8(%rax),%rax\n"
-        "  27:	44 8b 1d bd 3e ff ff 	mov    -0xc143(%rip),%r11d        # 0xffffffffffff3eeb\n"
+        "  27:	44 8b 1d da 3d ff ff 	mov    -0xc226(%rip),%r11d        # 0xffffffffffff3e08\n"
         "  2e:	4c 39 d8             	cmp    %r11,%rax\n"
         "  31:	74 02                	je     0x35\n"
         "  33:	eb a4                	jmp    0xffffffffffffffd9\n"
@@ -3208,7 +3299,7 @@ integer_and_literal_dump_test_() ->
      || {Backend, Arch, Range, Dump} <- [
             {jit_aarch64, aarch64, {16#174, 16#1cc}, integer_and_literal_aarch64()},
             {jit_arm32, arm32, {16#38, 16#98}, integer_and_literal_arm32()},
-            {jit_x86_64, x86_64, {16#69, 16#df}, integer_and_literal_x86_64()}
+            {jit_x86_64, x86_64, {16#14c, 16#1c2}, integer_and_literal_x86_64()}
         ]
     ].
 
