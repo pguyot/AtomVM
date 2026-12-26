@@ -253,6 +253,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   such as arguments, that match several binaries, floats or integers of a variable size
 - Fixed JIT code crashing when `bs_get_tail` had its match context in an x register from x16 on, as can
   happen in functions with 16 or more variables
+- Fixed `group_leader/2` corrupting the memory of another process that is running, returning from a
+  native function that waits for a signal, or taking a message in a `receive`
+- Fixed JIT code losing the `out_of_memory` error of a process that exceeds `max_heap_size` when it
+  processes a `garbage_collect/1` signal in a `receive` within a `try` or `catch`
+- Fixed the `receive` that follows one that a signal ended with an error, for example because
+  `garbage_collect/1` exceeds `max_heap_size`: it skipped messages, and could wait for the timeout of
+  the first one
 
 ## [0.7.0-beta.0] - 2026-09-28
 

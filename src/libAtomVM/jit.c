@@ -931,10 +931,7 @@ static Context *jit_process_signal_messages(Context *ctx, JITState *jit_state)
             case SetGroupLeaderSignal: {
                 struct TermSignal *group_leader
                     = CONTAINER_OF(signal_message, struct TermSignal, base);
-                if (UNLIKELY(!context_process_signal_set_group_leader(ctx, group_leader))) {
-                    set_error(ctx, jit_state, 0, OUT_OF_MEMORY_ATOM);
-                    handle_error = true;
-                }
+                context_process_signal_set_group_leader(ctx, group_leader);
                 break;
             }
             case UnlinkIDSignal: {
@@ -1024,7 +1021,10 @@ static Context *jit_process_signal_messages(Context *ctx, JITState *jit_state)
         return jit_terminate_context(ctx, jit_state);
     }
     if (handle_error) {
-        return jit_handle_error(ctx, jit_state, 0);
+        context_abandon_receive(ctx);
+        Context *next = jit_handle_error(ctx, jit_state, 0);
+        // The receive goes on if ctx is returned
+        return next == ctx ? JIT_CONTEXT_ERROR_CAUGHT : next;
     }
     if (context_get_flags(ctx, Trap)) {
         return jit_schedule_wait_cp(ctx, jit_state);

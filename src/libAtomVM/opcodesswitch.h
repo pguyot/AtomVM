@@ -837,10 +837,7 @@ static void destroy_extended_registers(Context *ctx, unsigned int live)
                 case SetGroupLeaderSignal: {                                                    \
                     struct TermSignal *group_leader                                             \
                         = CONTAINER_OF(signal_message, struct TermSignal, base);                \
-                    if (UNLIKELY(!context_process_signal_set_group_leader(ctx, group_leader))) { \
-                        SET_ERROR(OUT_OF_MEMORY_ATOM);                                          \
-                        handle_error = true;                                                    \
-                    }                                                                           \
+                    context_process_signal_set_group_leader(ctx, group_leader);                 \
                     break;                                                                      \
                 }                                                                               \
                 case UnlinkIDSignal: {                                                          \
@@ -920,6 +917,7 @@ static void destroy_extended_registers(Context *ctx, unsigned int live)
             goto terminate_context;                                                             \
         }                                                                                       \
         if (handle_error) {                                                                     \
+            context_abandon_receive(ctx);                                                       \
             goto handle_error;                                                                  \
         }                                                                                       \
         if (context_get_flags(ctx, Trap)) {                                                     \
@@ -1787,7 +1785,7 @@ schedule_in:
             Context *new_ctx = native_pc(ctx, &jit_state, &module_native_interface);
             TRACE("returning from native code at %p, ctx = %p, new_ctx = %p, jit_state.continuation = %p\n", (void *) native_pc, (void *) ctx, (void *) new_ctx, (void *) jit_state.continuation);
             remaining_reductions = jit_state.remaining_reductions;
-            if (UNLIKELY(new_ctx != ctx)) {
+            if (UNLIKELY(new_ctx != ctx) && LIKELY(new_ctx != JIT_CONTEXT_ERROR_CAUGHT)) {
                 ctx = new_ctx;
                 goto schedule_in;
             }

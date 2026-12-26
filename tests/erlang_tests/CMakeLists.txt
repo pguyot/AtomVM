@@ -246,6 +246,8 @@ compile_erlang(test_tuple_nifs_badargs)
 compile_erlang(test_apply)
 compile_erlang(test_apply_last)
 compile_erlang(test_monitor)
+compile_erlang(test_receive_signal_error)
+compile_erlang(test_receive_after_signal_error)
 compile_erlang(test_set_tuple_element)
 compile_erlang(test_timestamp)
 compile_erlang(long_atoms)
@@ -267,6 +269,7 @@ compile_erlang(test_func_info)
 compile_erlang(test_func_info2)
 compile_erlang(test_func_info3)
 compile_erlang(test_process_info)
+compile_erlang(test_group_leader_signal)
 compile_erlang(test_min_heap_size)
 compile_erlang(test_heap_growth)
 compile_erlang(test_system_flag)
@@ -820,6 +823,8 @@ set(erlang_test_beams
     test_apply.beam
     test_apply_last.beam
     test_monitor.beam
+    test_receive_signal_error.beam
+    test_receive_after_signal_error.beam
     test_set_tuple_element.beam
     test_timestamp.beam
     long_atoms.beam
@@ -841,6 +846,7 @@ set(erlang_test_beams
     test_func_info2.beam
     test_func_info3.beam
     test_process_info.beam
+    test_group_leader_signal.beam
     test_min_heap_size.beam
     test_heap_growth.beam
     test_system_flag.beam
