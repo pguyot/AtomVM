@@ -267,6 +267,7 @@ compile_erlang(test_func_info)
 compile_erlang(test_func_info2)
 compile_erlang(test_func_info3)
 compile_erlang(test_process_info)
+compile_erlang(test_group_leader_signal)
 compile_erlang(test_min_heap_size)
 compile_erlang(test_heap_growth)
 compile_erlang(test_system_flag)
@@ -835,6 +836,7 @@ set(erlang_test_beams
     test_func_info2.beam
     test_func_info3.beam
     test_process_info.beam
+    test_group_leader_signal.beam
     test_min_heap_size.beam
     test_heap_growth.beam
     test_system_flag.beam

@@ -940,10 +940,7 @@ static Context *jit_process_signal_messages(Context *ctx, JITState *jit_state)
             case SetGroupLeaderSignal: {
                 struct TermSignal *group_leader
                     = CONTAINER_OF(signal_message, struct TermSignal, base);
-                if (UNLIKELY(!context_process_signal_set_group_leader(ctx, group_leader))) {
-                    set_error(ctx, jit_state, 0, OUT_OF_MEMORY_ATOM);
-                    handle_error = true;
-                }
+                context_process_signal_set_group_leader(ctx, group_leader);
                 break;
             }
             case UnlinkIDSignal: {

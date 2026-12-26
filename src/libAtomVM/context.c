@@ -180,7 +180,7 @@ void context_destroy(Context *ctx)
             case SetGroupLeaderSignal: {
                 struct TermSignal *group_leader
                     = CONTAINER_OF(signal_message, struct TermSignal, base);
-                (void) context_process_signal_set_group_leader(ctx, group_leader);
+                context_process_signal_set_group_leader(ctx, group_leader);
                 break;
             }
             case MonitorSignal: {
@@ -433,15 +433,11 @@ void context_process_signal_trap_answer(Context *ctx, struct TermSignal *signal)
     ctx->x[0] = signal->signal_term;
 }
 
-bool context_process_signal_set_group_leader(Context *ctx, const struct TermSignal *signal)
+void context_process_signal_set_group_leader(Context *ctx, const struct TermSignal *signal)
 {
-    size_t leader_term_size = memory_estimate_usage(signal->signal_term);
-    ctx->group_leader = UNDEFINED_ATOM;
-    if (UNLIKELY(memory_ensure_free_opt(ctx, leader_term_size, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
-        return false;
-    }
-    ctx->group_leader = memory_copy_term_tree(&ctx->heap, signal->signal_term);
-    return true;
+    // This must not collect garbage: signals are processed where x registers can
+    // be live. The leader is one of the roots of the next collection.
+    ctx->group_leader = signal->signal_term;
 }
 
 void context_process_flush_monitor_signal(Context *ctx, uint64_t ref_ticks, bool info)

@@ -239,6 +239,7 @@ struct Test tests[] = {
     TEST_CASE_EXPECTED(test_func_info2, 1),
     TEST_CASE_EXPECTED(test_func_info3, 120),
     TEST_CASE(test_process_info),
+    TEST_CASE(test_group_leader_signal),
     TEST_CASE(test_min_heap_size),
     TEST_CASE_ATOMVM_ONLY(test_heap_growth, 0),
     TEST_CASE(test_system_flag),
