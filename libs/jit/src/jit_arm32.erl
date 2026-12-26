@@ -18,6 +18,12 @@
 % SPDX-License-Identifier: Apache-2.0 OR LGPL-2.1-or-later
 %
 
+%% The code is for ARMv7-A, or for ARMv6K under a system that sets SCTLR.U, as Linux
+%% does (arch/arm/mm/proc-v6.S). ldrd and strd can then have an address that is only
+%% aligned to a word, which is all that a heap or a stack is on 32-bit: on ARMv5TE, and
+%% on ARMv6 where SCTLR.U is not set, this is a fault or UNPREDICTABLE (ARM IHI 0046B,
+%% 2.2.1).
+
 -module(jit_arm32).
 
 -export([
@@ -3324,9 +3330,9 @@ pop_frame(#state{stream_module = StreamModule, stream = Stream0, regs = Regs0} =
 
 %% @private
 %% ldm loads both words of the cp and adds the size of the cp to e. A frame is only
-%% aligned to a word, which is enough for ldm but not for ldrd: that is slower when
-%% it is not aligned to 8 bytes, and unpredictable on ARMv6. ctx->cp is aligned to 8
-%% bytes.
+%% aligned to a word, which is enough for ldm. ldrd can be slower when it is not
+%% aligned to 8 bytes, and is UNPREDICTABLE where SCTLR.U is not set. ctx->cp is
+%% aligned to 8 bytes.
 pop_frame_code(Avail, NWords) ->
     {Low, High, Store} =
         case first_avail_pair(Avail) of
@@ -4502,9 +4508,9 @@ read_avail_heap_memory(
 %%-----------------------------------------------------------------------------
 %%-----------------------------------------------------------------------------
 %% @doc OP_GET_LIST: fetch both cells of a cons with one ldrd. The cells are
-%% adjacent and the pair is doubleword-aligned (a cons is allocated on the
-%% heap, which is doubleword-aligned), and cell[0] is the tail with cell[1]
-%% the head -- exactly the order an even/odd register pair receives them. Head
+%% adjacent, and cell[0] is the tail with cell[1] the head -- exactly the order
+%% an even/odd register pair receives them. A cons is only aligned to a word,
+%% which is enough for ldrd: see the top of this module. Head
 %% and tail land in DISTINCT registers, so a following read of either elides
 %% the reload; the generic path reuses one temp and evicts the first.
 %% @end
@@ -5004,9 +5010,9 @@ ldr_y_reg(
 %% `ldrd'/`strd' (26.7 when aligned but 47.4 when not -- slower than singles),
 %% and 34.1 with a three-register `ldm'/`stm', which stays between 33.4 and
 %% 34.7 whatever the alignment. `ldm'/`stm' also need only word alignment;
-%% `ldrd' at a 4-mod-8 address is UNPREDICTABLE on ARMv6, which the `arm32'
-%% backend also serves. GCC makes the same choice: it emits `ldrd' for an
-%% 8-byte-aligned copy and `ldm'/`stm' for a word-aligned one.
+%% `ldrd' at a 4-mod-8 address is UNPREDICTABLE where SCTLR.U is not set. GCC
+%% makes the same choice: it emits `ldrd' for an 8-byte-aligned copy and
+%% `ldm'/`stm' for a word-aligned one.
 %%
 %% `ldm'/`stm' have no immediate offset, so the run streams off two scratch
 %% bases with writeback; that setup is why very short runs stay scalar.
