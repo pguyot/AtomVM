@@ -525,6 +525,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed the flash cache of code compiled at run time: the entry of a module was lost, and memory was
   overwritten, when its header was at the end of a page, and after an update of the VM the entries
   of the previous version were kept and hid the new ones, so modules were compiled at each boot
+- Fixed a crash when a VM with the emulator loads a precompiled module whose native code it cannot
+  use, for example because it is for another version of the VM: loading the module now fails
 
 ## [0.7.0-beta.0] - 2026-09-28
 

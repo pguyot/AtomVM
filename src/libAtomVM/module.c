@@ -1737,6 +1737,12 @@ Module *module_new_from_iff_binary(GlobalContext *global, const void *iff_binary
     if (mod->native_code == NULL) {
 #endif
 #ifndef AVM_NO_EMU
+        if (IS_NULL_PTR(mod->code)) {
+            // Precompiled modules only have native code
+            fprintf(stderr, "Error: Module has no code that this virtual machine can run: %s:%i.\n", __FILE__, __LINE__);
+            module_destroy(mod);
+            return NULL;
+        }
         uint32_t num_labels = ENDIAN_SWAP_32(mod->code->labels);
         mod->labels = calloc(num_labels, sizeof(void *));
         if (IS_NULL_PTR(mod->labels)) {
