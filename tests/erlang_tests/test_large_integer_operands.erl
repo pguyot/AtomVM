@@ -21,12 +21,19 @@
 %% @doc Terms built with integers that the compiler has as operands.
 %%
 %% The compiler reserves the words of the tuple or of the list, not those of the
-%% integer: memory for it has to come from elsewhere. This only shows when there is
-%% no more free memory than what is reserved, hence the growth strategy, and the
-%% many sizes of the heap and of the stack.
+%% integer: memory for it has to come from elsewhere. If it is taken from what is
+%% reserved, the terms built next are written over the stack. This only shows when
+%% the words that are free and not reserved are fewer than those of the integers,
+%% hence the growth strategy, and the many sizes of the heap and of the stack.
+%%
+%% One tuple cannot show it, on any platform: its words are taken before its
+%% elements are read, and nothing is built next. Every function here builds several
+%% terms with a single reservation. An integer takes 3 words on 64-bit platforms and
+%% 4 on 32-bit ones, or 5 if it has more than 64 bits. several/1 has eight of them,
+%% and shows it whenever fewer than 24 words, or 32, are free and not reserved.
 -module(test_large_integer_operands).
 
--export([start/0, id/1, first/1, last/1, nested/1, list/1]).
+-export([start/0, id/1, nested/1, list/1, several/1]).
 
 %% More than 64 bits with the sign, that native code does not allocate as others.
 -define(A, 16#F123456789ABCDEF).
@@ -57,7 +64,7 @@ test_strategy(Opts) ->
         fun(Name) ->
             for_each(fun(Depth) -> ok = run(Name, Depth, Opts) end, [0, 1, 2, 3, 4, 5, 6, 7, 20])
         end,
-        [first, last, nested, list]
+        [nested, list, several]
     ).
 
 run(Name, Depth, Opts) ->
@@ -88,19 +95,38 @@ build(Name, N, T) ->
     R3 = expected(Name, N),
     build(Name, N - 1, T).
 
-first(T) -> {?A, T}.
-
-last(T) -> {T, ?B}.
-
 nested(T) -> {?C, {?D, T}, [T | ?A], ?E, {T, ?B}}.
 
 list(T) -> [?A, T, ?B, ?D | T].
 
+several(T) ->
+    {
+        {?A, T},
+        {?A + 1, T},
+        {?A + 2, T},
+        {?A + 3, T},
+        {?A + 4, T},
+        {?A + 5, T},
+        {?A + 6, T},
+        {?A + 7, T}
+    }.
+
 %% The same terms, with integers that are not operands of what builds them.
-expected(first, T) -> {id(?A), T};
-expected(last, T) -> {T, id(?B)};
-expected(nested, T) -> {id(?C), {id(?D), T}, [T | id(?A)], id(?E), {T, id(?B)}};
-expected(list, T) -> [id(?A), T, id(?B), id(?D) | T].
+expected(nested, T) ->
+    {id(?C), {id(?D), T}, [T | id(?A)], id(?E), {T, id(?B)}};
+expected(list, T) ->
+    [id(?A), T, id(?B), id(?D) | T];
+expected(several, T) ->
+    {
+        {id(?A), T},
+        {id(?A + 1), T},
+        {id(?A + 2), T},
+        {id(?A + 3), T},
+        {id(?A + 4), T},
+        {id(?A + 5), T},
+        {id(?A + 6), T},
+        {id(?A + 7), T}
+    }.
 
 for_each(_Fun, []) ->
     ok;
