@@ -83,6 +83,9 @@
     get_module_literal/2,
     move_imported_bif_to_native_register/2,
     and_/3,
+    and_to_native_register/3,
+    supports_boxed_base/1,
+    supports_list_base/0,
     or_/3,
     add/3,
     add_overflow/3,
@@ -310,6 +313,14 @@
 %% function emits: tests write it, so that it does not hold a value from one function
 %% of this module to the next.
 -define(IP_REG, r12).
+
+%% What the words of an array, a boxed term or a list are loaded through: a pointer
+%% or, for a term, the term itself. ldr takes any offset, so the tag is only a part
+%% of it.
+-type element_base() :: arm32_register() | {boxed | list, arm32_register()}.
+-define(IS_BASE(Base),
+    (is_atom(Base) orelse element(1, Base) =:= boxed orelse element(1, Base) =:= list)
+).
 
 -define(IS_SINT8_T(X), is_integer(X) andalso X >= -128 andalso X =< 127).
 -define(IS_SINT32_T(X), is_integer(X) andalso X >= -16#80000000 andalso X < 16#80000000).
@@ -2501,7 +2512,7 @@ with_temp(#state{regs = Regs0} = State0, EmitFun, ContentsFun) ->
 %%-----------------------------------------------------------------------------
 -spec move_array_element(
     state(),
-    arm32_register(),
+    element_base(),
     non_neg_integer() | arm32_register(),
     vm_register() | arm32_register()
 ) -> state().
@@ -2511,12 +2522,12 @@ move_array_element(
     Reg,
     Index,
     {x_reg, X}
-) when X < ?MAX_REG andalso is_atom(Reg) andalso is_integer(Index) andalso Index * 4 =< 4095 ->
+) when X < ?MAX_REG andalso ?IS_BASE(Reg) andalso is_integer(Index) andalso Index * 4 =< 4095 ->
     %% A same-depth pending store to x[X] is superseded by this one.
     State = pending_elide_prev(State0, X),
     Avail = jit_regs:available_regs(Regs0),
     Temp = first_avail(Avail),
-    I1 = jit_arm32_asm:ldr(al, Temp, {Reg, Index * 4}),
+    I1 = load_element(Temp, Reg, Index),
     I2 = jit_arm32_asm:str(al, Temp, ?X_REG(X)),
     Stream1 = StreamModule:append(State#state.stream, <<I1/binary, I2/binary>>),
     Regs1 = jit_regs:invalidate_vm_loc(Regs0, {x_reg, X}),
@@ -2564,10 +2575,10 @@ move_array_element(
     Reg,
     Index,
     {ptr, Dest}
-) when is_atom(Reg) andalso is_integer(Index) andalso Index * 4 =< 4095 ->
+) when ?IS_BASE(Reg) andalso is_integer(Index) andalso Index * 4 =< 4095 ->
     Avail = jit_regs:available_regs(Regs0),
     Temp = first_avail(Avail),
-    I1 = jit_arm32_asm:ldr(al, Temp, {Reg, Index * 4}),
+    I1 = load_element(Temp, Reg, Index),
     I2 = jit_arm32_asm:str(al, Temp, {Dest, 0}),
     Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary>>),
     Regs1 = jit_regs:invalidate_reg(Regs0, Temp),
@@ -2600,13 +2611,13 @@ move_array_element(
     Reg,
     Index,
     {y_reg, Y}
-) when is_atom(Reg) andalso is_integer(Index) andalso Index * 4 =< 4095 ->
+) when ?IS_BASE(Reg) andalso is_integer(Index) andalso Index * 4 =< 4095 ->
     Avail = jit_regs:available_regs(Regs0),
     Temp1 = first_avail(Avail),
     Avail1 = Avail band (bnot reg_bit(Temp1)),
     Temp2 = first_avail(Avail1),
     AT = Avail1 band (bnot reg_bit(Temp2)),
-    I1 = jit_arm32_asm:ldr(al, Temp2, {Reg, Index * 4}),
+    I1 = load_element(Temp2, Reg, Index),
     YCode = str_y_reg(Temp2, Y, Temp1, AT),
     Code = <<I1/binary, YCode/binary>>,
     Stream1 = StreamModule:append(Stream0, Code),
@@ -2686,7 +2697,7 @@ move_array_element(
 move_array_element(
     #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State, Reg, Index, Dest
 ) when is_atom(Dest) andalso is_integer(Index) andalso Index * 4 =< 4095 ->
-    I1 = jit_arm32_asm:ldr(al, Dest, {Reg, Index * 4}),
+    I1 = load_element(Dest, Reg, Index),
     Stream1 = StreamModule:append(Stream0, I1),
     Regs1 = jit_regs:invalidate_reg(Regs0, Dest),
     State#state{stream = Stream1, regs = Regs1};
@@ -2777,8 +2788,11 @@ move_array_element(
     }.
 
 %% @doc move reg[x] to a vm or native register
--spec get_array_element(state(), arm32_register() | {free, arm32_register()}, non_neg_integer()) ->
+-spec get_array_element(state(), element_base() | {free, element_base()}, non_neg_integer()) ->
     {state(), arm32_register()}.
+get_array_element(State0, {free, {_Tag, Op} = Base}, Index) ->
+    {State1, ElemReg} = get_array_element(State0, Base, Index),
+    {free_native_register(State1, Op), ElemReg};
 get_array_element(
     #state{
         stream_module = StreamModule,
@@ -2824,7 +2838,7 @@ get_array_element(
     Avail = jit_regs:available_regs(Regs0),
     ElemReg = first_avail(Avail),
     ElemBit = reg_bit(ElemReg),
-    I1 = jit_arm32_asm:ldr(al, ElemReg, {Reg, Index * 4}),
+    I1 = load_element(ElemReg, Reg, Index),
     Stream1 = StreamModule:append(Stream0, <<I1/binary>>),
     Regs1 = jit_regs:invalidate_reg(Regs0, ElemReg),
     {
@@ -2864,6 +2878,29 @@ get_array_element(
         },
         ElemReg
     }.
+
+%% @private
+%% Whether the words of a boxed term, up to MaxIndex, can be read through its tagged
+%% pointer: always, but for the offsets that need several instructions.
+-spec supports_boxed_base(non_neg_integer()) -> boolean().
+supports_boxed_base(MaxIndex) ->
+    MaxIndex * 4 =< 4095.
+
+%% @private
+%% Whether the cells of a list can be read through its tagged pointer.
+-spec supports_list_base() -> true.
+supports_list_base() ->
+    true.
+
+%% @private
+load_element(Dest, Base, Index) ->
+    {Reg, Offset} = element_address(Base, Index),
+    jit_arm32_asm:ldr(al, Dest, {Reg, Offset}).
+
+%% @private
+element_address({boxed, Reg}, Index) -> {Reg, Index * 4 - ?TERM_PRIMARY_BOXED};
+element_address({list, Reg}, Index) -> {Reg, Index * 4 - ?TERM_PRIMARY_LIST};
+element_address(Reg, Index) -> {Reg, Index * 4}.
 
 %% @doc move an integer, a vm or native register to reg[x]
 -spec move_to_array_element(
@@ -3638,6 +3675,36 @@ and_(
         ResultReg
     }.
 
+%%-----------------------------------------------------------------------------
+%% @doc Fresh register holding `Value band Mask'. The register that holds Value, if
+%% there is one, still does.
+%% @end
+%%-----------------------------------------------------------------------------
+-spec and_to_native_register(state(), value(), integer()) -> {state(), arm32_register()}.
+and_to_native_register(State0, Value, Mask) when not ?IS_GPR(Value) ->
+    {State1, Reg} = move_to_native_register(State0, Value),
+    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State1,
+    case {logical_immediate(Mask), jit_regs:available_regs(Regs0)} of
+        {{Op, Imm}, Avail} when Avail =/= 0 ->
+            Dest = first_avail(Avail),
+            I =
+                case Op of
+                    plain -> jit_arm32_asm:and_(al, Dest, Reg, Imm);
+                    inverted -> jit_arm32_asm:bic(al, Dest, Reg, Imm)
+                end,
+            Regs1 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs0, Dest), reg_bit(Dest)),
+            State2 = State1#state{stream = StreamModule:append(Stream0, I), regs = Regs1},
+            %% Reg is not ours if it was in use before
+            case jit_regs:used_regs(State0#state.regs) band reg_bit(Reg) of
+                0 -> {free_native_register(State2, Reg), Dest};
+                _ -> {State2, Dest}
+            end;
+        _ ->
+            and_(State1, {free, Reg}, Mask)
+    end;
+and_to_native_register(State, Reg, Mask) ->
+    and_(State, {free, Reg}, Mask).
+
 %% @private
 %% How an ARM data-processing instruction can take Mask: directly as a rotated
 %% byte, as the complement of one via BIC, or not at all.
@@ -4400,16 +4467,16 @@ read_avail_heap_memory(
 %% the reload; the generic path reuses one temp and evicts the first.
 %% @end
 %%-----------------------------------------------------------------------------
--spec get_list_head_tail(state(), {free, arm32_register()}, vm_register(), vm_register()) ->
+-spec get_list_head_tail(state(), {free, element_base()}, vm_register(), vm_register()) ->
     state().
-get_list_head_tail(State0, {free, ListReg}, {x_reg, H}, {x_reg, T}) when
+get_list_head_tail(State0, {free, Base}, {x_reg, H}, {x_reg, T}) when
     is_integer(H), is_integer(T), H < ?MAX_REG, T < ?MAX_REG, H =/= T
 ->
     #state{stream_module = SM, regs = Regs0} =
         State1 = pending_elide_prev(pending_elide_prev(State0, H), T),
     case first_avail_pair(jit_regs:available_regs(Regs0)) of
         {TailReg, HeadReg} ->
-            Ldrd = jit_arm32_asm:ldrd(al, TailReg, {ListReg, 0}),
+            Ldrd = jit_arm32_asm:ldrd(al, TailReg, element_address(Base, ?LIST_TAIL_INDEX)),
             StreamA = SM:append(State1#state.stream, Ldrd),
             %% Note each store while its str is the last instruction, so
             %% pending_note_store records the right offset.
@@ -4419,25 +4486,28 @@ get_list_head_tail(State0, {free, ListReg}, {x_reg, H}, {x_reg, T}) when
             StT = jit_arm32_asm:str(al, TailReg, ?X_REG(T)),
             StreamC = SM:append(StateB#state.stream, StT),
             StateC = pending_note_store(StateB#state{stream = StreamC}, T),
-            Regs1 = jit_regs:free_reg(StateC#state.regs, reg_bit(ListReg)),
+            #state{regs = Regs1} = free_base(StateC, Base),
             Regs2 = jit_regs:invalidate_vm_loc(Regs1, {x_reg, H}),
             Regs3 = jit_regs:invalidate_vm_loc(Regs2, {x_reg, T}),
             Regs4 = jit_regs:set_contents(Regs3, HeadReg, {x_reg, H}),
             Regs5 = jit_regs:set_contents(Regs4, TailReg, {x_reg, T}),
             StateC#state{regs = Regs5};
         none ->
-            get_list_head_tail_generic(State0, ListReg, {x_reg, H}, {x_reg, T})
+            get_list_head_tail_generic(State0, Base, {x_reg, H}, {x_reg, T})
     end;
-get_list_head_tail(State0, {free, ListReg}, HeadDest, TailDest) ->
+get_list_head_tail(State0, {free, Base}, HeadDest, TailDest) ->
     %% y_reg / ptr destinations, or no free register pair: the two-load form.
-    get_list_head_tail_generic(State0, ListReg, HeadDest, TailDest).
+    get_list_head_tail_generic(State0, Base, HeadDest, TailDest).
 
-get_list_head_tail_generic(State0, ListReg, HeadDest, TailDest) ->
-    State1 = move_array_element(State0, ListReg, ?LIST_HEAD_INDEX, HeadDest),
+get_list_head_tail_generic(State0, Base, HeadDest, TailDest) ->
+    State1 = move_array_element(State0, Base, ?LIST_HEAD_INDEX, HeadDest),
     State2 = free_native_register(State1, HeadDest),
-    State3 = move_array_element(State2, ListReg, ?LIST_TAIL_INDEX, TailDest),
-    State4 = free_native_register(State3, ListReg),
+    State3 = move_array_element(State2, Base, ?LIST_TAIL_INDEX, TailDest),
+    State4 = free_base(State3, Base),
     free_native_register(State4, TailDest).
+
+free_base(State, {_Tag, Reg}) -> free_native_register(State, Reg);
+free_base(State, Reg) -> free_native_register(State, Reg).
 
 -spec allocate_frame_fast(state(), non_neg_integer()) -> state().
 allocate_frame_fast(

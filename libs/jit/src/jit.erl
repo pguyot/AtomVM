@@ -1447,7 +1447,7 @@ emit_pass(<<?OP_GET_LIST, Rest0/binary>>, MMod, MSt0, State0) ->
     {MSt2, HeadDest, Rest2} = decode_dest(Rest1, MMod, MSt1),
     {MSt3, TailDest, Rest3} = decode_dest(Rest2, MMod, MSt2),
     ?TRACE("OP_GET_LIST ~p, ~p, ~p\n", [List, HeadDest, TailDest]),
-    {MSt5, Reg} = boxed_ptr_to_native_register(MMod, MSt3, List),
+    {MSt5, Base} = list_base(MMod, MSt3, List),
     %% Backends exporting get_list_head_tail/4 fetch both cells with one
     %% paired load and keep head and tail in DISTINCT registers (each tracked
     %% as its destination VM register), so a following read of either elides
@@ -1455,12 +1455,12 @@ emit_pass(<<?OP_GET_LIST, Rest0/binary>>, MMod, MSt0, State0) ->
     MSt10 =
         case erlang:function_exported(MMod, get_list_head_tail, 4) of
             true ->
-                MMod:get_list_head_tail(MSt5, {free, Reg}, HeadDest, TailDest);
+                MMod:get_list_head_tail(MSt5, {free, Base}, HeadDest, TailDest);
             false ->
-                MSt6 = MMod:move_array_element(MSt5, Reg, ?LIST_HEAD_INDEX, HeadDest),
+                MSt6 = MMod:move_array_element(MSt5, Base, ?LIST_HEAD_INDEX, HeadDest),
                 MSt7 = MMod:free_native_registers(MSt6, [HeadDest]),
-                MSt8 = MMod:move_array_element(MSt7, Reg, ?LIST_TAIL_INDEX, TailDest),
-                MSt9 = MMod:free_native_registers(MSt8, [Reg]),
+                MSt8 = MMod:move_array_element(MSt7, Base, ?LIST_TAIL_INDEX, TailDest),
+                MSt9 = free_base(MMod, MSt8, Base),
                 MMod:free_native_registers(MSt9, [TailDest])
         end,
     ?ASSERT_ALL_NATIVE_FREE(MSt10),
@@ -1485,12 +1485,15 @@ emit_pass(<<?OP_GET_TUPLE_ELEMENT, Rest0/binary>>, MMod, MSt0, State0) ->
             true -> {[], Rest3, MSt2};
             false -> collect_get_tuple_elements(Rest3, Source, MMod, MSt2)
         end,
+    Elements = [{Element, Dest} | Others],
+    %% A pair of elements is only loaded through a pointer without its tag
+    Pairs = Others =/= [] andalso erlang:function_exported(MMod, move_array_elements_pair, 5),
     {MSt4, Base} =
-        case Others of
-            [] -> boxed_base(MMod, MSt2b, Source, Element + 1);
-            _ -> boxed_ptr_to_native_register(MMod, MSt2b, Source)
+        case Pairs of
+            false -> boxed_base(MMod, MSt2b, Source, max_element_index(Elements));
+            true -> boxed_ptr_to_native_register(MMod, MSt2b, Source)
         end,
-    MSt5c = emit_tuple_element_run(MMod, MSt4, Base, [{Element, Dest} | Others]),
+    MSt5c = emit_tuple_element_run(MMod, MSt4, Base, Elements),
     MSt6 = free_base(MMod, MSt5c, Base),
     ?ASSERT_ALL_NATIVE_FREE(MSt6),
     emit_pass(Rest4, MMod, MSt6, State0);
@@ -2932,9 +2935,9 @@ emit_pass(<<?OP_GET_HD, Rest0/binary>>, MMod, MSt0, State0) ->
     {MSt1, SrcValue, Rest1} = decode_compact_term(Rest0, MMod, MSt0, State0),
     {MSt2, Dest, Rest3} = decode_dest(Rest1, MMod, MSt1),
     ?TRACE("OP_GET_HD ~p, ~p\n", [SrcValue, Dest]),
-    {MSt4, Reg} = boxed_ptr_to_native_register(MMod, MSt2, SrcValue),
-    MSt5 = MMod:move_array_element(MSt4, Reg, ?LIST_HEAD_INDEX, Dest),
-    MSt6 = MMod:free_native_registers(MSt5, [Dest, Reg]),
+    {MSt4, Base} = list_base(MMod, MSt2, SrcValue),
+    MSt5 = MMod:move_array_element(MSt4, Base, ?LIST_HEAD_INDEX, Dest),
+    MSt6 = free_base(MMod, MMod:free_native_registers(MSt5, [Dest]), Base),
     ?ASSERT_ALL_NATIVE_FREE(MSt6),
     emit_pass(Rest3, MMod, MSt6, State0);
 % 163
@@ -2943,9 +2946,9 @@ emit_pass(<<?OP_GET_TL, Rest0/binary>>, MMod, MSt0, State0) ->
     {MSt1, SrcValue, Rest1} = decode_compact_term(Rest0, MMod, MSt0, State0),
     {MSt2, Dest, Rest3} = decode_dest(Rest1, MMod, MSt1),
     ?TRACE("OP_GET_TL ~p, ~p\n", [SrcValue, Dest]),
-    {MSt4, Reg} = boxed_ptr_to_native_register(MMod, MSt2, SrcValue),
-    MSt5 = MMod:move_array_element(MSt4, Reg, ?LIST_TAIL_INDEX, Dest),
-    MSt6 = MMod:free_native_registers(MSt5, [Dest, Reg]),
+    {MSt4, Base} = list_base(MMod, MSt2, SrcValue),
+    MSt5 = MMod:move_array_element(MSt4, Base, ?LIST_TAIL_INDEX, Dest),
+    MSt6 = free_base(MMod, MMod:free_native_registers(MSt5, [Dest]), Base),
     ?ASSERT_ALL_NATIVE_FREE(MSt6),
     emit_pass(Rest3, MMod, MSt6, State0);
 % 164
@@ -8644,6 +8647,17 @@ boxed_base(MMod, MSt0, Value, MaxIndex) ->
             boxed_ptr_to_native_register(MMod, MSt0, Value)
     end.
 
+%% Same as boxed_base/4 for the two cells of a list. A backend that loads them
+%% through the term gets {list, Op}.
+list_base(MMod, MSt0, Value) ->
+    case erlang:function_exported(MMod, supports_list_base, 0) of
+        true ->
+            {MSt1, Op, _Own} = test_operand(MMod, MSt0, unwrap_typed(Value)),
+            {MSt1, {list, Op}};
+        false ->
+            boxed_ptr_to_native_register(MMod, MSt0, Value)
+    end.
+
 %% Same as boxed_base/4 for the operand that test_operand/3 returned.
 boxed_base_after_test(MMod, MSt, Op, Own, Value, MaxIndex) ->
     case supports_boxed_base(MMod, MaxIndex) of
@@ -8664,6 +8678,7 @@ last_element_of_base(MMod, MSt, Reg, Index) ->
 
 %% Freeing the home of an x register does nothing.
 free_base(MMod, MSt, {boxed, Op}) -> MMod:free_native_registers(MSt, [Op]);
+free_base(MMod, MSt, {list, Op}) -> MMod:free_native_registers(MSt, [Op]);
 free_base(MMod, MSt, Reg) -> MMod:free_native_registers(MSt, [Reg]).
 
 %% Index of the last word that is_tuple&test_arity or is_tagged_tuple read, with the

@@ -516,7 +516,7 @@ map_size_from_header_test_() ->
      || {Backend, Instructions} <- [
             {jit_x86_64, [jit_x86_64_asm:shrq(2, r11), jit_x86_64_asm:subq(12, r11)]},
             {jit_aarch64, [jit_aarch64_asm:lsr(r8, r8, 2), jit_aarch64_asm:sub(r8, r8, 12)]},
-            {jit_arm32, [jit_arm32_asm:lsr(al, r5, r5, 2), jit_arm32_asm:sub(al, r5, r5, 12)]},
+            {jit_arm32, [jit_arm32_asm:lsr(al, r6, r6, 2), jit_arm32_asm:sub(al, r6, r6, 12)]},
             {jit_armv6m, [jit_armv6m_asm:lsrs(r6, r6, 2), jit_armv6m_asm:subs(r6, 12)]},
             {jit_riscv32, [jit_riscv32_asm:srli(t5, t5, 2), jit_riscv32_asm:addi(t5, t5, -12)]},
             {jit_riscv64, [jit_riscv64_asm:srli(t5, t5, 2), jit_riscv64_asm:addi(t5, t5, -12)]},
@@ -3294,26 +3294,26 @@ update_record_copy_aarch64() ->
 update_record_reuse_arm32() ->
     <<
         "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-        "   4:	e3c66003 	bic	r6, r6, #3\n"
-        "   8:	e5975034 	ldr	r5, [r7, #52]	@ 0x34\n"
-        "   c:	e5964008 	ldr	r4, [r6, #8]\n"
-        "  10:	e1540005 	cmp	r4, r5\n"
+        "   4:	e3c65003 	bic	r5, r6, #3\n"
+        "   8:	e5976034 	ldr	r6, [r7, #52]	@ 0x34\n"
+        "   c:	e5954008 	ldr	r4, [r5, #8]\n"
+        "  10:	e1540006 	cmp	r4, r6\n"
         "  14:	1a000002 	bne	0x24\n"
-        "  18:	e3866002 	orr	r6, r6, #2\n"
-        "  1c:	e5876030 	str	r6, [r7, #48]	@ 0x30\n"
+        "  18:	e3855002 	orr	r5, r5, #2\n"
+        "  1c:	e5875030 	str	r5, [r7, #48]	@ 0x30\n"
         "  20:	ea00000d 	b	0x5c\n"
         "  24:	e597400c 	ldr	r4, [r7, #12]\n"
         "  28:	e284c010 	add	ip, r4, #16\n"
         "  2c:	e587c00c 	str	ip, [r7, #12]\n"
         "  30:	e3a030c0 	mov	r3, #192	@ 0xc0\n"
         "  34:	e5843000 	str	r3, [r4]\n"
-        "  38:	e2863004 	add	r3, r6, #4\n"
+        "  38:	e2853004 	add	r3, r5, #4\n"
         "  3c:	e2842004 	add	r2, r4, #4\n"
         "  40:	e8b30003 	ldm	r3!, {r0, r1}\n"
         "  44:	e8a20003 	stmia	r2!, {r0, r1}\n"
         "  48:	e5931000 	ldr	r1, [r3]\n"
         "  4c:	e5821000 	str	r1, [r2]\n"
-        "  50:	e5845008 	str	r5, [r4, #8]\n"
+        "  50:	e5846008 	str	r6, [r4, #8]\n"
         "  54:	e3844002 	orr	r4, r4, #2\n"
         "  58:	e5874030 	str	r4, [r7, #48]	@ 0x30"
     >>.
@@ -3321,19 +3321,19 @@ update_record_reuse_arm32() ->
 update_record_copy_arm32() ->
     <<
         "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-        "   4:	e3c66003 	bic	r6, r6, #3\n"
-        "   8:	e597500c 	ldr	r5, [r7, #12]\n"
-        "   c:	e285c010 	add	ip, r5, #16\n"
+        "   4:	e3c65003 	bic	r5, r6, #3\n"
+        "   8:	e597600c 	ldr	r6, [r7, #12]\n"
+        "   c:	e286c010 	add	ip, r6, #16\n"
         "  10:	e587c00c 	str	ip, [r7, #12]\n"
         "  14:	e3a040c0 	mov	r4, #192	@ 0xc0\n"
-        "  18:	e5854000 	str	r4, [r5]\n"
-        "  1c:	e2864004 	add	r4, r6, #4\n"
-        "  20:	e2853004 	add	r3, r5, #4\n"
+        "  18:	e5864000 	str	r4, [r6]\n"
+        "  1c:	e2854004 	add	r4, r5, #4\n"
+        "  20:	e2863004 	add	r3, r6, #4\n"
         "  24:	e8b40007 	ldm	r4!, {r0, r1, r2}\n"
         "  28:	e8a30007 	stmia	r3!, {r0, r1, r2}\n"
         "  2c:	e5974034 	ldr	r4, [r7, #52]	@ 0x34\n"
-        "  30:	e5854008 	str	r4, [r5, #8]\n"
-        "  34:	e3855002 	orr	r5, r5, #2\n"
+        "  30:	e5864008 	str	r4, [r6, #8]\n"
+        "  34:	e3866002 	orr	r6, r6, #2\n"
         "  38:	e320f000 	nop	{0}"
     >>.
 
@@ -3465,7 +3465,7 @@ tuple_header_dump_test_() ->
         end}
      || {Backend, Arch, Range, Dump} <- [
             {jit_aarch64, aarch64, {16#174, 16#1b4}, tuple_header_aarch64()},
-            {jit_arm32, arm32, {16#38, 16#88}, tuple_header_arm32()},
+            {jit_arm32, arm32, {16#38, 16#80}, tuple_header_arm32()},
             {jit_x86_64, x86_64, {16#69, 16#d1}, tuple_header_x86_64()}
         ]
     ].
@@ -3495,23 +3495,21 @@ tuple_header_arm32() ->
         "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
         "   4:	e3160001 	tst	r6, #1\n"
         "   8:	1afffff2 	bne	0xffffffd8\n"
-        "   c:	e3c66003 	bic	r6, r6, #3\n"
-        "  10:	e5965000 	ldr	r5, [r6]\n"
-        "  14:	e35500c0 	cmp	r5, #192	@ 0xc0\n"
-        "  18:	1affffee 	bne	0xffffffd8\n"
-        "  1c:	e5966004 	ldr	r6, [r6, #4]\n"
-        "  20:	e59a5018 	ldr	r5, [sl, #24]\n"
-        "  24:	e5955004 	ldr	r5, [r5, #4]\n"
-        "  28:	e1560005 	cmp	r6, r5\n"
-        "  2c:	1affffe9 	bne	0xffffffd8\n"
-        "  30:	e5976030 	ldr	r6, [r7, #48]	@ 0x30\n"
-        "  34:	e3c66003 	bic	r6, r6, #3\n"
-        "  38:	e5966000 	ldr	r6, [r6]\n"
-        "  3c:	e3560080 	cmp	r6, #128	@ 0x80\n"
+        "   c:	e5165002 	ldr	r5, [r6, #-2]\n"
+        "  10:	e35500c0 	cmp	r5, #192	@ 0xc0\n"
+        "  14:	1affffef 	bne	0xffffffd8\n"
+        "  18:	e5965002 	ldr	r5, [r6, #2]\n"
+        "  1c:	e59a6018 	ldr	r6, [sl, #24]\n"
+        "  20:	e5966004 	ldr	r6, [r6, #4]\n"
+        "  24:	e1550006 	cmp	r5, r6\n"
+        "  28:	1affffea 	bne	0xffffffd8\n"
+        "  2c:	e5976030 	ldr	r6, [r7, #48]	@ 0x30\n"
+        "  30:	e5165002 	ldr	r5, [r6, #-2]\n"
+        "  34:	e3550080 	cmp	r5, #128	@ 0x80\n"
+        "  38:	0affffe6 	beq	0xffffffd8\n"
+        "  3c:	e35500c0 	cmp	r5, #192	@ 0xc0\n"
         "  40:	0affffe4 	beq	0xffffffd8\n"
-        "  44:	e35600c0 	cmp	r6, #192	@ 0xc0\n"
-        "  48:	0affffe2 	beq	0xffffffd8\n"
-        "  4c:	eaffffe1 	b	0xffffffd8"
+        "  44:	eaffffe3 	b	0xffffffd8"
     >>.
 
 tuple_header_x86_64() ->

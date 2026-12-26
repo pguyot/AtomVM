@@ -897,6 +897,143 @@ if_block_large_constants_test_() ->
         ]
     ].
 
+%% The words of a boxed term and the cells of a list are loaded through the term.
+tagged_base_test_() ->
+    [
+        {
+            lists:flatten(io_lib:format("~w to ~w", [Base, Dest])),
+            ?_test(begin
+                State0 = ?BACKEND:new(
+                    ?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)
+                ),
+                {State1, r6} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
+                {State2, r5} = ?BACKEND:move_to_native_register(State1, {x_reg, 1}),
+                State3 =
+                    case Dest of
+                        new ->
+                            {StateNew, r4} = ?BACKEND:get_array_element(State2, Base, Index),
+                            StateNew;
+                        _ ->
+                            ?BACKEND:move_array_element(State2, Base, Index, Dest)
+                    end,
+                <<_:8/binary, Code/binary>> = ?BACKEND:stream(State3),
+                ?assertStream(arm32, Dump, Code),
+                %% The term is still in its register, that is not freed
+                ?assert(lists:member(r6, ?BACKEND:used_regs(State3))),
+                {State4, r6} = ?BACKEND:move_to_native_register(State3, {x_reg, 0}),
+                ?assertEqual(?BACKEND:stream(State3), ?BACKEND:stream(State4))
+            end)
+        }
+     || {Base, Index, Dest, Dump} <- [
+            {{boxed, r6}, 0, new, <<"   0:	e5164002 	ldr	r4, [r6, #-2]">>},
+            {{boxed, r6}, 1, new, <<"   0:	e5964002 	ldr	r4, [r6, #2]">>},
+            {{boxed, r6}, 1023, new, <<"   0:	e5964ffa 	ldr	r4, [r6, #4090]	@ 0xffa">>},
+            {{boxed, r6}, 2, {x_reg, 2}, <<
+                "   0:	e5964006 	ldr	r4, [r6, #6]\n"
+                "   4:	e5874034 	str	r4, [r7, #52]	@ 0x34"
+            >>},
+            {{boxed, r6}, 2, {y_reg, 3}, <<
+                "   0:	e5963006 	ldr	r3, [r6, #6]\n"
+                "   4:	e588300c 	str	r3, [r8, #12]"
+            >>},
+            {{boxed, r6}, 2, {ptr, r5}, <<
+                "   0:	e5964006 	ldr	r4, [r6, #6]\n"
+                "   4:	e5854000 	str	r4, [r5]"
+            >>},
+            {{boxed, r6}, 2, r5, <<"   0:	e5965006 	ldr	r5, [r6, #6]">>},
+            {{list, r6}, 0, {x_reg, 2}, <<
+                "   0:	e5164001 	ldr	r4, [r6, #-1]\n"
+                "   4:	e5874034 	str	r4, [r7, #52]	@ 0x34"
+            >>},
+            {{list, r6}, 1, {x_reg, 2}, <<
+                "   0:	e5964003 	ldr	r4, [r6, #3]\n"
+                "   4:	e5874034 	str	r4, [r7, #52]	@ 0x34"
+            >>}
+        ]
+    ].
+
+supports_tagged_base_test_() ->
+    [
+        ?_assert(?BACKEND:supports_list_base()),
+        ?_assert(?BACKEND:supports_boxed_base(0)),
+        ?_assert(?BACKEND:supports_boxed_base(1023)),
+        ?_assertNot(?BACKEND:supports_boxed_base(1024))
+    ].
+
+%% The register of the term is freed with the last load, and keeps what it holds.
+free_tagged_base_test_() ->
+    {setup,
+        fun() ->
+            State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+            {State1, r6} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
+            State1
+        end,
+        fun(State1) ->
+            [
+                ?_test(begin
+                    {State2, r5} = ?BACKEND:get_array_element(State1, {free, {boxed, r6}}, 1),
+                    ?assertEqual([r5], ?BACKEND:used_regs(State2)),
+                    {State3, r6} = ?BACKEND:move_to_native_register(State2, {x_reg, 0}),
+                    Dump = <<
+                        "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                        "   4:	e5965002 	ldr	r5, [r6, #2]"
+                    >>,
+                    ?assertStream(arm32, Dump, ?BACKEND:stream(State3))
+                end),
+                ?_test(begin
+                    State2 = ?BACKEND:get_list_head_tail(
+                        State1, {free, {list, r6}}, {x_reg, 1}, {x_reg, 2}
+                    ),
+                    ?assertEqual([], ?BACKEND:used_regs(State2)),
+                    {State3, r6} = ?BACKEND:move_to_native_register(State2, {x_reg, 0}),
+                    {State4, r1} = ?BACKEND:move_to_native_register(State3, {x_reg, 1}),
+                    {State5, r0} = ?BACKEND:move_to_native_register(State4, {x_reg, 2}),
+                    Dump = <<
+                        "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                        "   4:	e14600d1 	ldrd	r0, [r6, #-1]\n"
+                        "   8:	e5871030 	str	r1, [r7, #48]	@ 0x30\n"
+                        "   c:	e5870034 	str	r0, [r7, #52]	@ 0x34"
+                    >>,
+                    ?assertStream(arm32, Dump, ?BACKEND:stream(State5))
+                end),
+                %% The list is overwritten with its tail
+                ?_test(begin
+                    State2 = ?BACKEND:get_list_head_tail(
+                        State1, {free, {list, r6}}, {y_reg, 1}, {x_reg, 0}
+                    ),
+                    ?assertEqual([], ?BACKEND:used_regs(State2)),
+                    {State3, Tail} = ?BACKEND:move_to_native_register(State2, {x_reg, 0}),
+                    ?assertNotEqual(r6, Tail),
+                    ?assertEqual(?BACKEND:stream(State2), ?BACKEND:stream(State3)),
+                    Dump = <<
+                        "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                        "   4:	e5964003 	ldr	r4, [r6, #3]\n"
+                        "   8:	e5884004 	str	r4, [r8, #4]\n"
+                        "   c:	e5165001 	ldr	r5, [r6, #-1]\n"
+                        "  10:	e587502c 	str	r5, [r7, #44]	@ 0x2c"
+                    >>,
+                    ?assertStream(arm32, Dump, ?BACKEND:stream(State3))
+                end)
+            ]
+        end}.
+
+%% The masked value is in another register than the value, that remains known.
+and_to_native_register_test() ->
+    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    {State1, r5} = ?BACKEND:and_to_native_register(State0, {x_reg, 0}, ?TERM_PRIMARY_CLEAR_MASK),
+    ?assertEqual([r5], ?BACKEND:used_regs(State1)),
+    {State2, r4} = ?BACKEND:and_to_native_register(State1, {x_reg, 0}, ?TERM_BOXED_TAG_MASK),
+    ?assertEqual([r5, r4], ?BACKEND:used_regs(State2)),
+    %% A native register is masked in place
+    {State3, r4} = ?BACKEND:and_to_native_register(State2, r4, ?TERM_PRIMARY_CLEAR_MASK),
+    Dump = <<
+        "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+        "   4:	e3c65003 	bic	r5, r6, #3\n"
+        "   8:	e206403f 	and	r4, r6, #63	@ 0x3f\n"
+        "   c:	e3c44003 	bic	r4, r4, #3"
+    >>,
+    ?assertStream(arm32, Dump, ?BACKEND:stream(State3)).
+
 if_else_block_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, Reg1} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
