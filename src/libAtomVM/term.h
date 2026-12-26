@@ -348,10 +348,8 @@ typedef enum
 #define TERM_MAP_NOT_FOUND -1
 #define TERM_MAP_MEMORY_ALLOC_FAIL -2
 
-// Maps with more than this many entries are looked up with a binary search in
-// term_find_map_pos; smaller maps use the linear identity scan, where a
-// per-step comparator would only add overhead. Compiler workloads build large
-// maps (hundreds to thousands of entries) where the linear scan dominates.
+// Flat maps with more than this many entries are looked up with a binary search
+// in term_find_map_pos, unless the key can be found by comparing words only.
 #define TERM_MAP_LINEAR_SCAN_MAX 32
 
 /**
@@ -2681,31 +2679,6 @@ static inline int term_get_tuple_arity(term t)
     return term_get_size_from_boxed_header(boxed_value[0]);
 }
 
-/*
- * Sorted-map probe specialization.
- *
- * Map descents (flat-map binary search and the B-tree's node search) compare
- * one probe key against many candidate keys in term_compare(TermCompareExact)
- * order. The Erlang compiler's hottest maps and sets are keyed by 2-tuples of
- * immediates (#b_var{}-style records: {b, Int} / {Atom, Int}); classifying the
- * probe ONCE per operation lets each candidate comparison run inline instead
- * of through a term_compare call.
- *
- * The inline comparator covers: candidate is a tuple of the same arity whose
- * differing element pair is identical, two small integers, or an integer
- * against an atom (type order: number < atom). Everything else — including two
- * distinct atoms, whose order needs the atom table — reports "not covered" and
- * the caller falls back to term_compare for that candidate. The order
- * implemented here is exactly term_compare's: tuple arity first, then leftmost
- * differing element.
- *
- * Arities 2..TERM_MAP_PROBE_MAX_ARITY are classified. Only the first two
- * elements are cached: the caller already holds the probe key (it needs it for
- * the term_compare fallback), so elements past the second are read from it
- * directly. Keeping the struct at two words matters — widening it to hold
- * every element cost 1.2% on unicode_util.erl, in the descent's stack frames,
- * which is more than the wider coverage was worth there.
- */
 /**
  * @brief Inline prefix of the exact-equality walk.
  *
@@ -2782,138 +2755,6 @@ static inline bool term_exact_eq(term t, term other, GlobalContext *global)
     return term_compare(t, other, (TermCompareOpts) (TermCompareExact | TermCompareEqualOnly),
                global)
         == TermEquals;
-}
-
-#define TERM_MAP_PROBE_MAX_ARITY 4
-
-struct TermMapProbe
-{
-    // Valid (non-invalid e0) only when the probe key is a tuple of a covered
-    // arity whose elements are all immediates.
-    term e0;
-    term e1;
-};
-
-static inline bool term_map_probe_elem_covered(term t)
-{
-    return term_is_integer(t) || term_is_atom(t);
-}
-
-static inline void term_map_probe_init(struct TermMapProbe *probe, term key)
-{
-    // e1 is only read when e0 says the probe is covered, but initialising it
-    // unconditionally keeps the older compilers from reporting it as possibly
-    // uninitialized -- they do not track that correlation.
-    probe->e0 = term_invalid_term();
-    probe->e1 = term_invalid_term();
-    if (!term_is_tuple(key)) {
-        return;
-    }
-    int arity = term_get_tuple_arity(key);
-    if (arity < 2 || arity > TERM_MAP_PROBE_MAX_ARITY) {
-        return;
-    }
-    const term *kp = term_to_const_term_ptr(key);
-    // Reject a key holding a compound element without a branch per element: an
-    // immediate has every primary tag bit set, so the AND of the elements'
-    // tags is TERM_PRIMARY_IMMED exactly when all of them are immediates.
-    // Rejection is the common case on compiler workloads (their 3-tuples hold
-    // a tuple in the middle), so it has to stay cheap. An immediate that is
-    // neither integer nor atom is admitted here and rejected later by
-    // term_map_probe_elem_cmp.
-    term all = kp[1];
-    for (int i = 1; i < arity; i++) {
-        all &= kp[i + 1];
-    }
-    if ((all & TERM_PRIMARY_MASK) != TERM_PRIMARY_IMMED) {
-        return;
-    }
-    probe->e0 = kp[1];
-    probe->e1 = kp[2];
-}
-
-static inline bool term_map_probe_is_tup(const struct TermMapProbe *probe)
-{
-    return probe->e0 != term_invalid_term();
-}
-
-// Compare one probe element (small integer or atom) against a candidate
-// element. Returns false when the pair is outside the covered domain.
-static inline bool term_map_probe_elem_cmp(term pe, term ke, TermCompareResult *res)
-{
-    if (pe == ke) {
-        *res = TermEquals;
-        return true;
-    }
-    if (term_is_integer(pe)) {
-        if (term_is_integer(ke)) {
-            *res = (term_to_int(pe) > term_to_int(ke)) ? TermGreaterThan : TermLessThan;
-            return true;
-        }
-        if (term_is_atom(ke)) {
-            // numbers sort before atoms
-            *res = TermLessThan;
-            return true;
-        }
-        return false;
-    }
-    // pe is an atom (distinct from ke)
-    if (term_is_integer(ke)) {
-        *res = TermGreaterThan;
-        return true;
-    }
-    // two distinct atoms order by atom-table lookup: not covered here
-    return false;
-}
-
-// Compare the (tuple-classified) probe against candidate key k, probe first:
-// *res = probe <=> k. Returns false when the comparison needs term_compare.
-// key/key_arity are the probe key and its arity, hoisted by the caller.
-static inline bool term_map_probe_tup_cmp(const struct TermMapProbe *probe, term key, int key_arity, term k, TermCompareResult *res)
-{
-    if (!term_is_tuple(k)) {
-        return false;
-    }
-    int k_arity = term_get_tuple_arity(k);
-    if (k_arity != key_arity) {
-        // tuples order by arity first
-        *res = (key_arity > k_arity) ? TermGreaterThan : TermLessThan;
-        return true;
-    }
-    const term *kp = term_to_const_term_ptr(k);
-    TermCompareResult r = TermEquals;
-    if (!term_map_probe_elem_cmp(probe->e0, kp[1], &r)) {
-        return false;
-    }
-    if (r != TermEquals) {
-        *res = r;
-        return true;
-    }
-    if (!term_map_probe_elem_cmp(probe->e1, kp[2], &r)) {
-        return false;
-    }
-    if (r != TermEquals) {
-        *res = r;
-        return true;
-    }
-    if (key_arity == 2) {
-        *res = TermEquals;
-        return true;
-    }
-    // Elements past the second come from the key itself rather than the probe
-    // (see the struct comment).
-    const term *pp = term_to_const_term_ptr(key);
-    for (int i = 2; i < key_arity; i++) {
-        if (!term_map_probe_elem_cmp(pp[i + 1], kp[i + 1], &r)) {
-            return false;
-        }
-        if (r != TermEquals) {
-            *res = r;
-            return true;
-        }
-    }
-    *res = TermEquals;
-    return true;
 }
 
 /*
@@ -3567,143 +3408,17 @@ static inline void term_set_map_value(term map, avm_uint_t pos, term value)
  */
 static inline int term_map_key_pos(term map, term key, GlobalContext *global);
 
-static inline int term_find_map_pos(term map, term key, GlobalContext *global)
-{
-    if (UNLIKELY(term_is_map_hash(map))) {
-        return term_map_hash_find_pos(map, key, global);
-    }
-    term keys = term_get_map_keys(map);
-    int arity = term_get_tuple_arity(keys);
-
-    // Map keys are kept sorted in term_compare(TermCompareExact) order (see
-    // jit_put_map_assoc / sort_kv_pairs and the maps:from_* NIFs), so large
-    // maps are looked up with a binary search instead of the linear scans
-    // below. The compiler's hot maps run to thousands of entries, where this
-    // wins even for atom keys (whose comparison is cached, see atom_table).
-    if (arity > TERM_MAP_LINEAR_SCAN_MAX) {
-        struct TermMapProbe probe;
-        term_map_probe_init(&probe, key);
-        // Hoist the loop-invariants (raw key-tuple pointer, probe key
-        // classification) out of the binary search, as termmap_champ.c's
-        // lookup does. keys element i is keysp[i + 1].
-        const term *keysp = term_to_const_term_ptr(keys);
-        bool key_is_int = term_is_integer(key);
-        avm_int_t key_int = key_is_int ? term_to_int(key) : 0;
-        bool key_is_tup = term_map_probe_is_tup(&probe);
-        int key_arity = key_is_tup ? term_get_tuple_arity(key) : 0;
-        int low = 0;
-        int high = arity - 1;
-        while (low <= high) {
-            int mid = low + (high - low) / 2;
-            term k = keysp[mid + 1];
-            if (k == key) {
-                return mid;
-            }
-            // Small-integer probes (hot in the compiler's label/var-indexed
-            // maps) compare numerically without the term_compare call; k and
-            // key are known unequal here.
-            if (key_is_int && term_is_integer(k)) {
-                if (term_to_int(k) < key_int) {
-                    low = mid + 1;
-                } else {
-                    high = mid - 1;
-                }
-                continue;
-            }
-            // 2-tuple-of-immediates probes (#b_var{}-style compiler keys)
-            // compare inline; see TermMapProbe.
-            if (key_is_tup) {
-                // Initialized for GCC's -Wmaybe-uninitialized.
-                TermCompareResult pr = TermEquals;
-                if (term_map_probe_tup_cmp(&probe, key, key_arity, k, &pr)) {
-                    if (pr == TermGreaterThan) {
-                        low = mid + 1;
-                    } else if (pr == TermLessThan) {
-                        high = mid - 1;
-                    } else {
-                        return mid;
-                    }
-                    continue;
-                }
-            }
-            TermCompareResult cmp = term_compare(k, key, TermCompareExact, global);
-            if (cmp == TermLessThan) {
-                low = mid + 1;
-            } else if (cmp == TermGreaterThan) {
-                high = mid - 1;
-            } else if (LIKELY(cmp == TermEquals)) {
-                return mid;
-            } else {
-                return TERM_MAP_MEMORY_ALLOC_FAIL;
-            }
-        }
-        return TERM_MAP_NOT_FOUND;
-    }
-
-    // Atoms, small integers and nil are exactly equal only to themselves
-    // (boxed integers are normalized, so no boxed term can be exactly equal
-    // to an immediate integer): the common scan is a plain identity loop.
-    if (term_is_atom(key) || term_is_integer(key) || term_is_nil(key)) {
-        for (int i = 0; i < arity; ++i) {
-            if (term_get_tuple_element(keys, i) == key) {
-                return i;
-            }
-        }
-        return TERM_MAP_NOT_FOUND;
-    }
-
-    bool key_is_tuple = term_is_tuple(key);
-    int key_arity = key_is_tuple ? term_get_tuple_arity(key) : 0;
-
-    for (int i = 0; i < arity; ++i) {
-        term k = term_get_tuple_element(keys, i);
-        if (k == key) {
-            return i;
-        }
-        // Exact equality of distinct terms requires the same primary tag.
-        if (((k ^ key) & TERM_PRIMARY_MASK) != 0) {
-            continue;
-        }
-        if (key_is_tuple && term_is_boxed(k)) {
-            // Tuple keys (e.g. compiler records) resolve element-wise without
-            // the generic comparator: a differing header (tag or arity)
-            // rejects, identical elements accept, and a differing element
-            // pair with an immediate on either side rejects (immediates are
-            // exactly equal only to themselves). Only a differing pair of
-            // boxed/list elements needs the full comparison.
-            const term *key_ptr = term_to_const_term_ptr(key);
-            const term *k_ptr = term_to_const_term_ptr(k);
-            if (key_ptr[0] != k_ptr[0]) {
-                continue;
-            }
-            int j = 1;
-            while (j <= key_arity) {
-                term key_elem = key_ptr[j];
-                term k_elem = k_ptr[j];
-                if (key_elem != k_elem) {
-                    break;
-                }
-                j++;
-            }
-            if (j > key_arity) {
-                return i;
-            }
-            if (((key_ptr[j] & TERM_PRIMARY_MASK) == TERM_PRIMARY_IMMED)
-                || ((k_ptr[j] & TERM_PRIMARY_MASK) == TERM_PRIMARY_IMMED)) {
-                continue;
-            }
-        }
-        TermCompareResult result = term_compare(
-            key, k, (TermCompareOpts) (TermCompareExact | TermCompareEqualOnly), global);
-        if (result == TermEquals) {
-            return i;
-        } else if (UNLIKELY(result == TermCompareMemoryAllocFail)) {
-            return TERM_MAP_MEMORY_ALLOC_FAIL;
-        }
-    }
-
-    return TERM_MAP_NOT_FOUND;
-}
+/**
+ * @brief Find the position of a key in a map.
+ *
+ * @param map the map to search
+ * @param key the key to find
+ * @param global the global context
+ * @return the position of \p key, TERM_MAP_NOT_FOUND if the map does not have
+ * it, or TERM_MAP_MEMORY_ALLOC_FAIL if there is not enough memory to compare
+ * keys, which only happens with flat maps
+ */
+int term_find_map_pos(term map, term key, GlobalContext *global);
 
 static inline int term_map_key_pos(term map, term key, GlobalContext *global)
 {
