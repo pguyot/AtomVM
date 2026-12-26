@@ -2832,9 +2832,7 @@ schedule_in:
                 TRACE("timeout/0\n");
 
                 context_update_flags(ctx, ~WaitingTimeoutExpired, NoFlags);
-                ctx->mailbox.receive_has_match_clauses = false;
-
-                mailbox_reset(&ctx->mailbox);
+                mailbox_receive_end(&ctx->mailbox);
                 break;
             }
 
@@ -7444,6 +7442,8 @@ schedule_in:
 #endif
 
     handle_error: {
+        context_abandon_receive(ctx);
+
         x_regs[0] = context_exception_class(ctx);
         x_regs[1] = ctx->exception_reason;
         x_regs[2] = ctx->exception_stacktrace;

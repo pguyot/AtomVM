@@ -413,6 +413,12 @@ void mailbox_reset(Mailbox *mbox)
     mbox->receive_pointer_prev = NULL;
 }
 
+void mailbox_receive_end(Mailbox *mbox)
+{
+    mbox->receive_has_match_clauses = false;
+    mailbox_reset(mbox);
+}
+
 bool mailbox_marker_reserve(Mailbox *mbox)
 {
     // One marker is enough for the shape the compiler emits, which brackets a

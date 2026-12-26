@@ -586,6 +586,16 @@ static inline int context_get_flags(Context *ctx, int mask)
 void context_process_kill_signal(Context *ctx, struct TermSignal *signal);
 
 /**
+ * @brief Abandon the receive that a process is in, if any, as it raises an error.
+ *
+ * @details A receive can raise an error because of its timeout value, or of a
+ * signal that it processes.
+ *
+ * @param ctx the process that raises an error
+ */
+void context_abandon_receive(Context *ctx);
+
+/**
  * @brief Tell that a process starts to process signals.
  *
  * @details Signals are processed where the live x registers are not known, e.g.

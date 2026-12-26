@@ -392,6 +392,17 @@ static inline term term_pid_or_port_from_context(const Context *ctx)
     }
 }
 
+void context_abandon_receive(Context *ctx)
+{
+    if (context_get_flags(ctx, WaitingTimeout | WaitingTimeoutExpired)) {
+        scheduler_cancel_timeout(ctx);
+    }
+#ifndef AVM_NO_EMU
+    ctx->waiting_with_timeout = false;
+#endif
+    mailbox_receive_end(&ctx->mailbox);
+}
+
 void context_process_kill_signal(Context *ctx, struct TermSignal *signal)
 {
     // exit_reason is one of the roots when garbage collecting
