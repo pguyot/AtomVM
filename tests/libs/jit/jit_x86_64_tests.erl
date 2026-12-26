@@ -713,17 +713,6 @@ heap_bump_alloc_test() ->
         >>,
     ?assertStream(x86_64, Dump, Stream).
 
-read_heap_fragments_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
-    {State1, rax} = ?BACKEND:read_heap_fragments(State0),
-    Stream = ?BACKEND:stream(State1),
-    Dump =
-        <<
-            "   0:	49 8b 46 08          	mov    0x8(%r14),%rax\n"
-            "   4:	48 8b 00             	mov    (%rax),%rax"
-        >>,
-    ?assertStream(x86_64, Dump, Stream).
-
 %% test_heap 2 1: ctx->heap_slack_limit is compared with what is free besides
 %% the 2 words, and the call of the primitive is after the function. The code
 %% after the branch is the handler of the final OP_INT_CALL_END.

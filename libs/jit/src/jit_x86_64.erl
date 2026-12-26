@@ -116,7 +116,6 @@
     read_fp_regs_ptr/1,
     read_avail_heap_memory/1,
     heap_bump_alloc/2,
-    read_heap_fragments/1,
     allocate_frame_fast/2,
     term_from_float_inline/2,
     supports_vm_reg_cond/0,
@@ -4727,28 +4726,6 @@ heap_bump_alloc(
     Reg = first_avail(Avail),
     I1 = jit_x86_64_asm:movq(?HP_REG, Reg),
     I2 = jit_x86_64_asm:addq(NWords * ?WORD_SIZE, ?HP_REG),
-    Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary>>),
-    Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
-    {
-        State#state{stream = Stream1, regs = jit_regs:alloc_reg(Regs1, reg_bit(Reg))},
-        Reg
-    }.
-
-%% Load ctx->heap.root->next into a freshly allocated register, so deallocate
-%% can test for pending heap fragments inline and only call the primitive
-%% (which compacts them) when there are any.
--spec read_heap_fragments(state()) -> {state(), x86_64_register()}.
-read_heap_fragments(
-    #state{
-        stream_module = StreamModule,
-        stream = Stream0,
-        regs = Regs0
-    } = State
-) ->
-    Avail = jit_regs:available_regs(Regs0),
-    Reg = first_avail(Avail),
-    I1 = jit_x86_64_asm:movq({16#8, ?CTX_REG}, Reg),
-    I2 = jit_x86_64_asm:movq({0, Reg}, Reg),
     Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary>>),
     Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
     {

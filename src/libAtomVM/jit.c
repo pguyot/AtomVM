@@ -214,11 +214,9 @@ _Static_assert(offsetof(Context, global) == 0,
 _Static_assert(offsetof(GlobalContext, modules_by_index) == 0,
     "modules_by_index is the first GlobalContext field (cross-module return fast path)");
 
-// The inline allocate/deallocate/test_heap/put_list fast paths in the 64-bit
-// backends read these Context fields at hard-coded offsets.
+// The inline allocate/test_heap/put_list fast paths in the 64-bit backends read
+// these Context fields at hard-coded offsets.
 #if TERM_BYTES == 8
-_Static_assert(offsetof(Context, heap.root) == 0x8,
-    "heap fragments root is at ctx+0x8 in 64-bit jit backends");
 _Static_assert(offsetof(Context, heap.heap_ptr) == 0x18,
     "heap_ptr is at ctx+0x18 in 64-bit jit backends");
 _Static_assert(offsetof(Context, heap.heap_end) == 0x20,
@@ -380,11 +378,9 @@ _Static_assert(offsetof(JITState, continuation) == 0x4, "jit_state->continuation
 _Static_assert(offsetof(JITState, remaining_reductions) == 0x8, "jit_state->remaining_reductions is 0x8 in 32-bit backends");
 _Static_assert(offsetof(JITState, fr) == 0xC, "jit_state->fr is 0xC in 32-bit backends");
 // The inline allocation fast paths read the heap fields at hard-coded offsets
-// here too (jit_arm32.erl's ?HEAP_ROOT and ?HEAP_PTR, jit_riscv32.erl's
+// here too (jit_arm32.erl's ?HEAP_PTR, jit_riscv32.erl's
 // ?HEAP_PTR_OFFSET); they differ from the 64-bit ones asserted above, so they
 // need their own assertions, like heap_slack_limit and cp_base.
-_Static_assert(offsetof(Context, heap.root) == 0x4,
-    "heap fragments root is at ctx+0x4 in 32-bit jit backends");
 _Static_assert(offsetof(Context, heap.heap_ptr) == 0xC,
     "heap_ptr is at ctx+0xC in 32-bit jit backends");
 _Static_assert(offsetof(Context, heap.heap_end) == 0x10,
@@ -1330,21 +1326,6 @@ static BifImpl0 jit_get_imported_gcbif(Context *ctx, JITState *jit_state, uint32
     }
     const struct ExportedFunction *exported_bif = jit_state->module->imported_funcs[bif];
     return EXPORTED_FUNCTION_TO_BIF(exported_bif)->bif0_ptr;
-}
-
-static bool jit_deallocate(Context *ctx, JITState *jit_state, uint32_t n_words)
-{
-    TRACE("jit_deallocate: n_words=%" PRIu32 "\n", n_words);
-    ctx->cp = load_cp(ctx->e + n_words);
-    ctx->e += n_words + CP_SIZE_IN_TERMS;
-    // Hopefully, we only need x[0]
-    if (ctx->heap.root->next) {
-        if (UNLIKELY(memory_ensure_free_with_roots(ctx, 0, 1, ctx->x, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
-            set_error(ctx, jit_state, 0, OUT_OF_MEMORY_ATOM);
-            return false;
-        }
-    }
-    return true;
 }
 
 static TermCompareResult jit_term_compare(Context *ctx, JITState *jit_state, term t, term other, TermCompareOpts opts)
@@ -3784,13 +3765,6 @@ static JIT_ENTRY_SHIM Context *jit_handle_error_pin(int a1)
     return jit_handle_error(ctx, jit_state, a1);
 }
 
-static JIT_ENTRY_SHIM bool jit_deallocate_pin(uint32_t a1)
-{
-    CTX_READ();
-    JS_READ();
-    return jit_deallocate(ctx, jit_state, a1);
-}
-
 static JIT_ENTRY_SHIM Context *jit_terminate_context_pin(void)
 {
     CTX_READ();
@@ -4356,7 +4330,7 @@ const ModuleNativeInterface module_native_interface = {
     JS_ENTRY(jit_handle_error),
     JS_ENTRY(jit_trim_live_regs),
     JS_ENTRY(jit_get_imported_bif),
-    JS_ENTRY(jit_deallocate),
+    NULL,
     JS_ENTRY(jit_terminate_context),
     JS_ENTRY(jit_term_compare),
     JS_ENTRY(jit_test_heap),

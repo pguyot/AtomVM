@@ -29,7 +29,6 @@
     site_offset/1,
     enter_site/2,
     set_frame_state/2,
-    frame_popped/1,
     relocations/1,
     flush/1,
     debugger/1,
@@ -129,7 +128,6 @@
     shift_right_arith_reg/3,
     shift_left_reg/3,
     read_avail_heap_memory/1,
-    read_heap_fragments/1,
     allocate_frame_fast/2,
     shift_right_arith/3,
     decrement_reductions_and_maybe_schedule_next/2,
@@ -277,8 +275,8 @@
     %% continuation_via_dispatcher in jit.c).
     post_call_xregs = all :: all | x0,
     %% Whether the function has a stack frame at this point: set by jit.erl with
-    %% set_frame_state/2 and frame_popped/1. It goes with every offset given to
-    %% a primitive (see site_offset/1).
+    %% set_frame_state/2. It goes with every offset given to a primitive (see
+    %% site_offset/1).
     frame = framed :: framed | frameless,
     %% What lr has (see ?LR_REG): `dead' is nothing useful; `live' is the address
     %% to continue at, only there; `saved' is the same, and ctx->cp has it too on
@@ -627,20 +625,6 @@ enter_site(State, _SiteOffset) ->
 -spec set_frame_state(state(), framed | frameless) -> state().
 set_frame_state(State, framed) -> State#state{frame = framed, lr = dead};
 set_frame_state(State, frameless) -> State#state{frame = frameless, lr = live}.
-
-%%-----------------------------------------------------------------------------
-%% @doc Tell that the primitive that was just called popped the stack frame.
-%% @end
-%% @param State current backend state
-%% @return Updated backend state
-%%-----------------------------------------------------------------------------
--spec frame_popped(state()) -> state().
-frame_popped(#state{stream_module = StreamModule, stream = Stream0} = State) ->
-    State#state{
-        stream = StreamModule:append(Stream0, restore_lr_code(saved)),
-        frame = frameless,
-        lr = saved
-    }.
 
 %% @private
 %% What goes before and after an instruction that changes lr, other than in the
@@ -5493,28 +5477,6 @@ read_avail_heap_memory(
     %% e and hp are pinned: single subtraction, no loads.
     I1 = jit_aarch64_asm:sub(Reg, ?E_REG, ?HP_REG),
     Stream1 = StreamModule:append(Stream0, I1),
-    Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
-    {
-        State#state{stream = Stream1, regs = jit_regs:alloc_reg(Regs1, reg_bit(Reg))},
-        Reg
-    }.
-
-%% Load ctx->heap.root->next into a freshly allocated register, so deallocate
-%% can test for pending heap fragments inline and only call the primitive
-%% (which compacts them) when there are any.
--spec read_heap_fragments(state()) -> {state(), aarch64_register()}.
-read_heap_fragments(
-    #state{
-        stream_module = StreamModule,
-        stream = Stream0,
-        regs = Regs0
-    } = State
-) ->
-    Available = jit_regs:available_regs(Regs0),
-    Reg = first_avail(Available),
-    I1 = jit_aarch64_asm:ldr(Reg, {?CTX_REG, 16#8}),
-    I2 = jit_aarch64_asm:ldr(Reg, {Reg, 0}),
-    Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary>>),
     Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
     {
         State#state{stream = Stream1, regs = jit_regs:alloc_reg(Regs1, reg_bit(Reg))},

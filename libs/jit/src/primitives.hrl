@@ -29,7 +29,7 @@
 -define(PRIM_HANDLE_ERROR, 6).
 -define(PRIM_TRIM_LIVE_REGS, 7).
 -define(PRIM_GET_IMPORTED_BIF, 8).
--define(PRIM_DEALLOCATE, 9).
+% 9 is not used
 -define(PRIM_TERMINATE_CONTEXT, 10).
 -define(PRIM_TERM_COMPARE, 11).
 -define(PRIM_TEST_HEAP, 12).

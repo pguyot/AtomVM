@@ -3208,12 +3208,6 @@ lr_around_calls_test_() ->
             State1 = ?BACKEND:set_frame_state(new_state(), frameless),
             State2 = ?BACKEND:call_only_or_schedule_next(Call(State1), 1, 2#1),
             ?assertEqual({2, 1}, count(Save, Load, State2))
-        end},
-        {"a primitive pops the frame", fun() ->
-            State1 = ?BACKEND:set_frame_state(new_state(), framed),
-            State2 = ?BACKEND:frame_popped(Call(State1)),
-            ?assertEqual({0, 1}, count(Save, Load, State2)),
-            ?assertEqual({0, 2}, count(Save, Load, Call(State2)))
         end}
     ].
 

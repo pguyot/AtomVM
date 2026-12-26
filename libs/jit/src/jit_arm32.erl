@@ -100,7 +100,6 @@
     call_primitive_direct/3,
     heap_bump_alloc/2,
     read_avail_heap_memory/1,
-    read_heap_fragments/1,
     allocate_frame_fast/2,
     call_func_ptr/3,
     return_labels_and_lines/2,
@@ -246,9 +245,7 @@
 %% primitives listed in jit_prim_pure.hrl.
 -define(E_REG, r8).
 -define(Y_REGS, {?CTX_REG, 16#28}).
-%% ctx->heap: root at 0x4 (its ->next is the pending-fragment list) and
-%% heap_ptr at 0xC. hp is not pinned on arm32, so it is loaded when needed.
--define(HEAP_ROOT, {?CTX_REG, 16#4}).
+%% ctx->heap.heap_ptr. hp is not pinned on arm32, so it is loaded when needed.
 -define(HEAP_PTR, {?CTX_REG, 16#C}).
 -define(HEAP_SLACK_LIMIT, {?CTX_REG, 16#DC}).
 -define(X_REG(N), {?CTX_REG, 16#2C + (N * 4)}).
@@ -4517,23 +4514,6 @@ read_avail_heap_memory(
     Reg = first_avail(jit_regs:available_regs(Regs0)),
     I1 = jit_arm32_asm:ldr(al, Reg, ?HEAP_PTR),
     I2 = jit_arm32_asm:sub(al, Reg, ?E_REG, Reg),
-    Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary>>),
-    Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
-    {State#state{stream = Stream1, regs = jit_regs:alloc_reg(Regs1, reg_bit(Reg))}, Reg}.
-
-%%-----------------------------------------------------------------------------
-%% @doc Load ctx->heap.root->next into a freshly allocated register, so
-%% OP_DEALLOCATE can test for pending heap fragments inline and only call the
-%% primitive (which compacts them) when there are any.
-%% @end
-%%-----------------------------------------------------------------------------
--spec read_heap_fragments(state()) -> {state(), arm32_register()}.
-read_heap_fragments(
-    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State
-) ->
-    Reg = first_avail(jit_regs:available_regs(Regs0)),
-    I1 = jit_arm32_asm:ldr(al, Reg, ?HEAP_ROOT),
-    I2 = jit_arm32_asm:ldr(al, Reg, {Reg, 0}),
     Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary>>),
     Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
     {State#state{stream = Stream1, regs = jit_regs:alloc_reg(Regs1, reg_bit(Reg))}, Reg}.

@@ -130,8 +130,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   proves an operand is a non-boxed immediate (`t_atom` or `nil`), skipping the runtime
   immediate-tag test and the `term_compare` fallback of the untyped path
 - arm32 JIT now pushes and pops a stack frame inline: `allocate`/`allocate_heap` check for room
-  against the pinned `e` and store the two-word `cp_t` themselves, and `deallocate` restores it
-  unless heap fragments are pending, instead of calling a C primitive for each. The inline
+  against the pinned `e` and store the two-word `cp_t` themselves, and `deallocate` restores it,
+  instead of calling a C primitive for each. The inline
   `allocate` fast path is no longer restricted to 64-bit targets. arm32 also stops copying the
   pinned `jit_state` register into a scratch before every access to it (reduction decrement,
   module load, continuation store)
@@ -210,6 +210,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The aarch64, x86_64, arm32, riscv32 and riscv64 JIT backends now check with a single comparison
   whether `test_heap` has to call the runtime, and do so from the end of the module, which reduces
   the size of generated code by 2.8% to 3.4%
+- JIT code now pops a stack frame without looking for heap fragments nor calling the runtime, on
+  every backend
 - `ets:info/2` now raises `badarg` for an item it does not know, as OTP does, instead of
   answering `undefined`: that answer is reserved for a table that does not exist, and
   overloading it made a missing item indistinguishable from a missing table

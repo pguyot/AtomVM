@@ -828,27 +828,9 @@ emit_pass(<<?OP_DEALLOCATE, Rest0/binary>>, MMod, MSt0, State0) ->
     assert_frame(framed, State0),
     {NWords, Rest1} = decode_literal(Rest0),
     ?TRACE("OP_DEALLOCATE ~p\n", [NWords]),
-    %% Popping the frame is a cp reload + sp bump (the exact move_to_cp +
-    %% increment_sp pair OP_CALL_LAST uses); the primitive is only needed
-    %% when heap fragments are pending, to compact them.
-    MSt1 =
-        case erlang:function_exported(MMod, read_heap_fragments, 1) of
-            true ->
-                CpSize = 8 div MMod:word_size(),
-                outlined_cold_arm(
-                    MMod,
-                    MSt0,
-                    fun(CSt, Site) -> op_deallocate_call(MMod, CSt, NWords, Site) end,
-                    fun(HSt0, Cold) ->
-                        {HSt1, FragReg} = MMod:read_heap_fragments(HSt0),
-                        HSt2 = cond_jump_to_label({{free, FragReg}, '!=', 0}, Cold, MMod, HSt1),
-                        HSt3 = MMod:move_to_cp(HSt2, {y_reg, NWords}),
-                        MMod:increment_sp(HSt3, NWords + CpSize)
-                    end
-                );
-            false ->
-                op_deallocate_call(MMod, MSt0, NWords, offset)
-        end,
+    %% Heap fragments are not merged here, see op_allocate/5.
+    MSt1a = MMod:move_to_cp(MSt0, {y_reg, NWords}),
+    MSt1 = MMod:increment_sp(MSt1a, NWords + (8 div MMod:word_size())),
     MSt2 = set_frame_state(MMod, MSt1, frameless),
     ?ASSERT_ALL_NATIVE_FREE(MSt2),
     emit_pass(Rest1, MMod, MSt2, State0#state{frame = frameless});
@@ -6200,12 +6182,11 @@ alloc_tuple(MMod, MSt0, Size) ->
 
 %% OP_ALLOCATE / OP_ALLOCATE_HEAP. On aarch64 the room check and frame push
 %% are inlined; the primitive is only called when a GC is actually needed,
-%% from the module tail: a backend that exports allocate_frame_fast/2 (or
-%% read_heap_fragments/1, for deallocate) must have add_deferred_stub/2.
-%% The inline fast path intentionally skips the C version's eager
-%% heap-fragment compaction, which keeps the check a single compare. It is
-%% deferred to the next deallocate/test_heap slow path. A loop may have none,
-%% so receives also do it (see jit_merge_fragments in jit.c).
+%% from the module tail: a backend that exports allocate_frame_fast/2 must have
+%% add_deferred_stub/2. The inline fast path intentionally skips the C version's
+%% eager heap-fragment compaction, which keeps the check a single compare. The
+%% fragments are merged by the next garbage collection, by a receive, or where
+%% the process runs out of reductions (see jit_merge_fragments in jit.c).
 op_allocate(MMod, MSt0, StackNeed, HeapNeed, Live) when is_integer(HeapNeed) ->
     case erlang:function_exported(MMod, allocate_frame_fast, 2) andalso StackNeed < 500 of
         true ->
@@ -6238,17 +6219,6 @@ op_allocate_call(MMod, MSt0, StackNeed, HeapNeed, Live, SiteOffset) ->
         ctx, jit_state, StackNeed, HeapNeed, Live
     ]),
     handle_error_if({'(bool)', {free, ResultReg}, '==', false}, MMod, MSt1, SiteOffset).
-
-op_deallocate_call(MMod, MSt0, NWords, SiteOffset) ->
-    {MSt1, ResultReg} = MMod:call_primitive(MSt0, ?PRIM_DEALLOCATE, [
-        ctx, jit_state, NWords
-    ]),
-    MSt2 =
-        case erlang:function_exported(MMod, frame_popped, 1) of
-            true -> MMod:frame_popped(MSt1);
-            false -> MSt1
-        end,
-    handle_error_if({'(bool)', {free, ResultReg}, '==', false}, MMod, MSt2, SiteOffset).
 
 % Platform-specific bounds for small integers
 -spec small_integer_bounds(module()) -> {integer(), integer()}.

@@ -2239,8 +2239,8 @@ function_stream(Backend, Body, AtomChunk, TypeChunk) ->
     ).
 
 %% allocate 1 0, deallocate 1, return: the hot path is contiguous, up to the
-%% code of return. The branches are to the calls of the primitives, for a garbage
-%% collection or when there are heap fragments, at the end of the module.
+%% code of return. The branch is to the call of the primitive that collects
+%% garbage, at the end of the module.
 stack_frame_hot_path_test_() ->
     [
         {atom_to_list(Backend), fun() ->
@@ -2249,9 +2249,9 @@ stack_frame_hot_path_test_() ->
             )
         end}
      || {Backend, Arch, Range, Dump} <- [
-            {jit_aarch64, aarch64, {16#44, 16#6c}, stack_frame_hot_path_aarch64()},
-            {jit_arm32, arm32, {16#38, 16#78}, stack_frame_hot_path_arm32()},
-            {jit_x86_64, x86_64, {16#39, 16#77}, stack_frame_hot_path_x86_64()}
+            {jit_aarch64, aarch64, {16#44, 16#60}, stack_frame_hot_path_aarch64()},
+            {jit_arm32, arm32, {16#38, 16#68}, stack_frame_hot_path_arm32()},
+            {jit_x86_64, x86_64, {16#39, 16#67}, stack_frame_hot_path_x86_64()}
         ]
     ].
 
@@ -2259,14 +2259,11 @@ stack_frame_hot_path_aarch64() ->
     <<
         "   0:	cb1602e7 	sub	x7, x23, x22\n"
         "   4:	f10040ff 	cmp	x7, #0x10\n"
-        "   8:	5400024b 	b.lt	0x50\n"
+        "   8:	540001eb 	b.lt	0x44\n"
         "   c:	d10042f7 	sub	x23, x23, #0x10\n"
         "  10:	f90006fe 	str	x30, [x23, #8]\n"
-        "  14:	f94006a7 	ldr	x7, [x21, #8]\n"
-        "  18:	f94000e7 	ldr	x7, [x7]\n"
-        "  1c:	b5000387 	cbnz	x7, 0x8c\n"
-        "  20:	f94006fe 	ldr	x30, [x23, #8]\n"
-        "  24:	910042f7 	add	x23, x23, #0x10"
+        "  14:	f94006fe 	ldr	x30, [x23, #8]\n"
+        "  18:	910042f7 	add	x23, x23, #0x10"
     >>.
 
 stack_frame_hot_path_arm32() ->
@@ -2274,19 +2271,15 @@ stack_frame_hot_path_arm32() ->
         "   0:	e597600c 	ldr	r6, [r7, #12]\n"
         "   4:	e0486006 	sub	r6, r8, r6\n"
         "   8:	e356000c 	cmp	r6, #12\n"
-        "   c:	ba000023 	blt	0xa0\n"
+        "   c:	ba00001f 	blt	0x90\n"
         "  10:	e248800c 	sub	r8, r8, #12\n"
         "  14:	e1c707d0 	ldrd	r0, [r7, #112]\n"
         "  18:	e1c800f4 	strd	r0, [r8, #4]\n"
-        "  1c:	e5976004 	ldr	r6, [r7, #4]\n"
-        "  20:	e5966000 	ldr	r6, [r6]\n"
-        "  24:	e3560000 	cmp	r6, #0\n"
-        "  28:	1a00002e 	bne	0xe8\n"
-        "  2c:	e5986004 	ldr	r6, [r8, #4]\n"
-        "  30:	e5876070 	str	r6, [r7, #112]\n"
-        "  34:	e5986008 	ldr	r6, [r8, #8]\n"
-        "  38:	e5876074 	str	r6, [r7, #116]\n"
-        "  3c:	e288800c 	add	r8, r8, #12"
+        "  1c:	e5986004 	ldr	r6, [r8, #4]\n"
+        "  20:	e5876070 	str	r6, [r7, #112]\n"
+        "  24:	e5986008 	ldr	r6, [r8, #8]\n"
+        "  28:	e5876074 	str	r6, [r7, #116]\n"
+        "  2c:	e288800c 	add	r8, r8, #12"
     >>.
 
 stack_frame_hot_path_x86_64() ->
@@ -2294,17 +2287,13 @@ stack_frame_hot_path_x86_64() ->
         "   0:	4c 89 f8             	mov    %r15,%rax\n"
         "   3:	4c 29 e0             	sub    %r12,%rax\n"
         "   6:	48 83 f8 10          	cmp    $0x10,%rax\n"
-        "   a:	0f 8c cb 00 00 00    	jl     0xdb\n"
+        "   a:	0f 8c bb 00 00 00    	jl     0xcb\n"
         "  10:	49 83 ef 10          	sub    $0x10,%r15\n"
         "  14:	49 8b 86 e0 00 00 00 	mov    0xe0(%r14),%rax\n"
         "  1b:	49 89 47 08          	mov    %rax,0x8(%r15)\n"
-        "  1f:	49 8b 46 08          	mov    0x8(%r14),%rax\n"
-        "  23:	48 8b 00             	mov    (%rax),%rax\n"
-        "  26:	48 85 c0             	test   %rax,%rax\n"
-        "  29:	0f 85 dd 00 00 00    	jne    0x10c\n"
-        "  2f:	49 8b 47 08          	mov    0x8(%r15),%rax\n"
-        "  33:	49 89 86 e0 00 00 00 	mov    %rax,0xe0(%r14)\n"
-        "  3a:	49 83 c7 10          	add    $0x10,%r15"
+        "  1f:	49 8b 47 08          	mov    0x8(%r15),%rax\n"
+        "  23:	49 89 86 e0 00 00 00 	mov    %rax,0xe0(%r14)\n"
+        "  2a:	49 83 c7 10          	add    $0x10,%r15"
     >>.
 
 %% allocate 1 0, a type test of literal 0 and call_ext. The literal is loaded in a
@@ -2333,7 +2322,7 @@ type_test_of_literal_dump_test() ->
             "   0:	f9400267 	ldr	x7, [x19]\n"
             "   4:	f94058e7 	ldr	x7, [x7, #176]\n"
             "   8:	f94008e7 	ldr	x7, [x7, #16]\n"
-            "   c:	b4000d87 	cbz	x7, 0x1bc\n"
+            "   c:	b4000d27 	cbz	x7, 0x1b0\n"
             "  10:	3707fd47 	tbnz	w7, #0, 0xffffffffffffffb8\n"
             "  14:	f85fe0e8 	ldur	x8, [x7, #-2]\n"
             "  18:	92401510 	and	x16, x8, #0x3f\n"
