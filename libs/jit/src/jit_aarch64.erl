@@ -426,6 +426,12 @@
 % Offsets for inlining the imported-BIF pointer resolution at gc_bif call sites.
 % Kept in sync with src/libAtomVM/jit.c via _Static_assert.
 -define(CTX_EXTENDED_X_REGS, 16#F8).
+% ctx->heap.root, whose first field is the next heap fragment, and
+% ctx->nif_call_arity (see _Static_assert in jit.c); used by the code that calls
+% NIFs, see import_stubs/1.
+-define(HEAP_ROOT, {?CTX_REG, 16#8}).
+-define(HEAP_FRAGMENT_NEXT, 16#0).
+-define(NIF_CALL_ARITY, {?CTX_REG, 16#12C}).
 % ctx->current_line (see _Static_assert in jit.c); written by track_line/2,
 % only emitted when this jit app is built with -DJIT_LINE_PROFILING
 % (AVM_ENABLE_JIT_LINE_PROFILING in CMakeLists.txt). Last field of Context on
@@ -3170,6 +3176,7 @@ prim_needs_module(?PRIM_IS_RECORD_ACCESSIBLE) -> true;
 prim_needs_module(?PRIM_PUT_RECORD) -> true;
 prim_needs_module(?PRIM_PUT_RECORD_RESOLVED) -> true;
 prim_needs_module(?PRIM_CALL_IMPORT) -> true;
+prim_needs_module(?PRIM_FINISH_IMPORT_NIF) -> true;
 prim_needs_module(_) -> false.
 
 %% @private
@@ -5956,35 +5963,162 @@ emit_call_fun_fast_path(State0, FunReg, ArgsCount, T0, T1, T2, T3, T4, T5, T6) -
     BranchOffset = StreamModule:offset(Stream0) + (NWords - 1) * 4,
     {State0#state{stream = StreamModule:append(Stream0, Code)}, BranchOffset}.
 
-%% The code that the slots of imported functions have the address of until they
-%% have that of a native function (`struct ImportSlot' in module.h): it calls a
-%% primitive that does the call, whatever the function is, and updates the slot.
-%% It is emitted once, just after the jump table, where the loader expects it.
+%% The code that the slots of imported functions have the address of when it is not
+%% that of a native function (`struct ImportSlot' in module.h). It is emitted once,
+%% just after the jump table, where the loader expects it: jit.h has the offsets.
+%% <ul>
+%% <li>What calls a NIF, for calls then for tail calls: see nif_stub/2.</li>
+%% <li>What calls a primitive that does the call, whatever the function is, and
+%% updates the slot if the function has native code. For tail calls, the first
+%% instruction, that clears r2, is skipped.</li>
+%% <li>What calls a primitive after a NIF, if there is more to do than to return,
+%% with the same first instruction.</li>
+%% </ul>
 %%
 %% The sites leave the address of the field of the slot that they have read in r1,
 %% those of tail calls the address of what describes them in r2 (see
-%% call_import_last/3), which are the registers that the primitive gets them in,
-%% and the address to return to in lr. The code for calls is first and clears r2.
-%% The one for tail calls is JIT_IMPORT_TAIL_CALL_STUB_OFFSET (jit.h) after.
+%% call_import_last/3), which are the registers that the primitives get them in,
+%% and the address to return to in lr.
 -spec import_stubs(state()) -> state().
-import_stubs(#state{constants_counts = {_, ImportsCount, _}} = State) when ImportsCount > 0 ->
-    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0, frame = Frame, lr = LR} =
-        State,
-    Args = [r1, r2],
-    Code = jit_aarch64_asm:mov(r2, 0),
-    State1 = set_frame_state(State, frameless),
-    State2 = call_primitive_direct(
-        State1#state{
-            stream = StreamModule:append(Stream0, Code),
-            regs = jit_regs:alloc_reg(Regs0, jit_regs:regs_to_mask(Args, fun reg_bit/1))
-        },
+import_stubs(#state{constants_counts = {_, ImportsCount, _}} = State0) when ImportsCount > 0 ->
+    #state{regs = Regs, frame = Frame, lr = LR} = State0,
+    {State1, CallExits} = nif_stub(State0, call),
+    {State2, TailCallExits} = nif_stub(State1, tail_call),
+    State3 = import_primitive_code(
+        set_frame_state(append_code(State2, jit_aarch64_asm:mov(r2, 0)), frameless),
         ?PRIM_CALL_IMPORT,
+        [r1, r2]
+    ),
+    %% The exits of nif_stub/2
+    State4 = append_code(patch_exits(State3, CallExits), jit_aarch64_asm:mov(r2, 0)),
+    State5 = append_code(patch_exits(State4, TailCallExits), jit_aarch64_asm:mov(r3, r0)),
+    State6 = import_primitive_code(
+        State5#state{frame = frameless, lr = saved}, ?PRIM_FINISH_IMPORT_NIF, [r1, r2, r3]
+    ),
+    State6#state{regs = Regs, frame = Frame, lr = LR};
+import_stubs(State) ->
+    State.
+
+%% @private
+%% Call a primitive with what is in registers, and do what it returns.
+import_primitive_code(#state{regs = Regs} = State, Primitive, Args) ->
+    ArgsMask = jit_regs:regs_to_mask(Args, fun reg_bit/1),
+    State1 = call_primitive_direct(
+        State#state{regs = jit_regs:alloc_reg(Regs, ArgsMask)},
+        Primitive,
         [ctx, jit_state | [{free, Arg} || Arg <- Args]],
         fun dispatch_import_result_code/1
     ),
-    State2#state{frame = Frame, lr = LR};
-import_stubs(State) ->
-    State.
+    State1#state{regs = Regs}.
+
+%% @private
+%% Call a NIF, whose slot has its address and its arity, and return to the caller.
+%% This is for calls or for tail calls depending on Field, the field of the slot that
+%% r1 points to.
+%%
+%% The NIF gets everything as it does from C code:
+%% <ul>
+%% <li>the heap and stack pointers are stored to ctx before the call and loaded back
+%% after it, as the NIF may collect garbage. VM x registers are in ctx->x already, and
+%% those that are arguments are roots for the garbage collector;</li>
+%% <li>ctx->cp is lr;</li>
+%% <li>the stack frame that a tail call has removed is put back, as described in
+%% jit_call_import (jit.c), and removed after the call.</li>
+%% </ul>
+%%
+%% If the NIF returned a term and there is no heap fragment, the term goes to x0,
+%% which is the only VM x register that is live. Otherwise there is more to do, for
+%% a primitive: these exits are returned, to be patched with patch_exits/2. The code
+%% there has r1 and r2 as they were at first, the result in r0, and the address to
+%% return to in lr and in ctx->cp.
+nif_stub(State0, Field) ->
+    SlotOffset = fun(F) ->
+        jit_constants:import_field_offset(F) - jit_constants:import_field_offset(Field)
+    end,
+    {Save, Restore, Return} =
+        case Field of
+            call ->
+                {
+                    jit_aarch64_asm:stp(r1, ?LR_REG, {sp, -16}, '!'),
+                    jit_aarch64_asm:ldp(r1, ?LR_REG, {sp}, 16),
+                    <<>>
+                };
+            tail_call ->
+                %% See call_import_last/3 for what r2 points to
+                FrameSize = <<
+                    (jit_aarch64_asm:ldr_w(r3, {r2, 0}))/binary,
+                    (jit_aarch64_asm:lsr(r3, r3, 1))/binary
+                >>,
+                {
+                    <<
+                        FrameSize/binary,
+                        (jit_aarch64_asm:sub(?E_REG, ?E_REG, r3, {lsl, 3}))/binary,
+                        (jit_aarch64_asm:stp(r1, r2, {sp, -16}, '!'))/binary
+                    >>,
+                    jit_aarch64_asm:ldp(r1, r2, {sp}, 16),
+                    <<
+                        FrameSize/binary,
+                        (jit_aarch64_asm:add(?E_REG, ?E_REG, r3, {lsl, 3}))/binary,
+                        (jit_aarch64_asm:ldr(?LR_REG, ?CP))/binary
+                    >>
+                }
+        end,
+    {X0, X0Offset} = ?X_REG(0),
+    State1 = append_code(State0, <<
+        Save/binary,
+        (jit_aarch64_asm:str(?HP_REG, ?HEAP_PTR))/binary,
+        (jit_aarch64_asm:str(?E_REG, ?Y_REGS))/binary,
+        (jit_aarch64_asm:str(?LR_REG, ?CP))/binary,
+        (jit_aarch64_asm:ldr(?IP0_REG, {r1, SlotOffset(function)}))/binary,
+        (jit_aarch64_asm:ldr_w(r1, {r1, SlotOffset(arity)}))/binary,
+        (jit_aarch64_asm:mov(r0, ?CTX_REG))/binary,
+        (jit_aarch64_asm:add(r2, X0, X0Offset))/binary,
+        (jit_aarch64_asm:str_w(r1, ?NIF_CALL_ARITY))/binary,
+        (jit_aarch64_asm:blr(?IP0_REG))/binary,
+        Restore/binary,
+        (jit_aarch64_asm:str_w(xzr, ?NIF_CALL_ARITY))/binary,
+        (reload_hp_e_code())/binary,
+        (jit_aarch64_asm:ldr(r3, ?HEAP_ROOT))/binary
+    >>),
+    {State2, InvalidExit} = append_exit(State1, {cbz, r0}),
+    State3 = append_code(State2, jit_aarch64_asm:ldr(r3, {r3, ?HEAP_FRAGMENT_NEXT})),
+    {State4, FragmentExit} = append_exit(State3, {cbnz, r3}),
+    State5 = append_code(State4, <<
+        (jit_aarch64_asm:mov(x_home(0), r0))/binary,
+        (jit_aarch64_asm:str(r0, ?X_REG(0)))/binary,
+        Return/binary
+    >>),
+    State6 =
+        case Field of
+            call -> append_code(State5, jit_aarch64_asm:ret());
+            tail_call -> return_to_caller(State5)
+        end,
+    {State6#state{regs = State0#state.regs}, [InvalidExit, FragmentExit]}.
+
+%% @private
+append_code(#state{stream_module = StreamModule, stream = Stream0} = State, Code) ->
+    State#state{stream = StreamModule:append(Stream0, Code)}.
+
+%% @private
+%% A conditional branch, to be patched with patch_exits/2
+append_exit(#state{stream_module = StreamModule, stream = Stream0} = State, Cond) ->
+    Offset = StreamModule:offset(Stream0),
+    {append_code(State, rewrite_branch_instruction(Cond, 0)), {Offset, Cond}}.
+
+%% @private
+%% Make branches emitted by append_exit/2 go to the current offset
+patch_exits(#state{stream_module = StreamModule, stream = Stream0} = State, Exits) ->
+    Target = StreamModule:offset(Stream0),
+    Stream1 = lists:foldl(
+        fun({Offset, Cond}, AccStream) ->
+            StreamModule:replace(
+                AccStream, Offset, rewrite_branch_instruction(Cond, Target - Offset)
+            )
+        end,
+        Stream0,
+        Exits
+    ),
+    State#state{stream = Stream1}.
 
 %% @private
 %% Same as dispatch_result_code/2, but if the primitive has done everything there

@@ -990,7 +990,7 @@ static void module_init_import_slots(Module *mod, uint32_t labels_count, ModuleN
     for (uint32_t i = 0; i < imports_count; i++) {
         const struct ExportedFunction *func = mod->imported_funcs[i];
         struct ImportSlot *slot = &mod->import_slots[i];
-        slot->call = stubs;
+        slot->call = stubs + JIT_IMPORT_CALL_STUB_OFFSET;
         slot->tail_call = stubs + JIT_IMPORT_TAIL_CALL_STUB_OFFSET;
         slot->module = mod;
         slot->arity = READ_32_UNALIGNED((const uint8_t *) mod->import_table + i * 12 + 8 + 12);
@@ -1000,6 +1000,13 @@ static void module_init_import_slots(Module *mod, uint32_t labels_count, ModuleN
         } else if (func->type == GCBIFFunctionType) {
             slot->function = (const void *) (uintptr_t) EXPORTED_FUNCTION_TO_GCBIF(func)->gcbif1_ptr;
         }
+#ifdef JIT_NIF_STUBS
+        if (func->type == NIFFunctionType || func->type == LeafNIFFunctionType) {
+            slot->function = (const void *) (uintptr_t) EXPORTED_FUNCTION_TO_NIF(func)->nif_ptr;
+            slot->call = stubs + JIT_NIF_CALL_STUB_OFFSET;
+            slot->tail_call = stubs + JIT_NIF_TAIL_CALL_STUB_OFFSET;
+        }
+#endif
     }
 }
 

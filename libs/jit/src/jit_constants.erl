@@ -57,10 +57,11 @@
     code_import_offset/3,
     code_literal_offset/2,
     code_module_offset/1,
+    import_field_offset/1,
     encode_counts/1
 ]).
 
--export_type([counts/0]).
+-export_type([counts/0, import_field/0]).
 
 %% sizeof(struct NativeCodeMapHeader) in sys.h, on a 64-bit system
 -define(NATIVE_CODE_MAP_HEADER_SIZE, 16).
@@ -73,6 +74,8 @@
 
 %% Numbers of atoms, imported functions and literals
 -type counts() :: {non_neg_integer(), non_neg_integer(), non_neg_integer()}.
+
+-type import_field() :: call | tail_call | module | function | arity.
 
 %% @doc Offset of the term of an atom.
 -spec atom_offset(Index :: non_neg_integer()) -> non_neg_integer().
@@ -105,6 +108,14 @@ size_before_code({AtomsCount, ImportsCount, LiteralsCount}) ->
     imports_offset(AtomsCount, 8) + ImportsCount * ?IMPORT_SLOT_SIZE + LiteralsCount * 8 +
         ?MODULE_CODE_CONSTANTS_SIZE.
 
+%% @doc Offset of a field in the slot of an imported function.
+-spec import_field_offset(import_field()) -> non_neg_integer().
+import_field_offset(call) -> 0;
+import_field_offset(tail_call) -> 8;
+import_field_offset(module) -> 16;
+import_field_offset(function) -> 24;
+import_field_offset(arity) -> 32.
+
 %% @doc Offset from the start of the code of the term of an atom, for the same
 %% backends. The start of the code is aligned to 4 KiB at least.
 -spec code_atom_offset(counts(), Index :: non_neg_integer()) -> neg_integer().
@@ -113,11 +124,9 @@ code_atom_offset(Counts, Index) ->
 
 %% @doc Offset from the start of the code of a field of the slot of an imported
 %% function, for the same backends: the addresses to branch to for a call and
-%% for a tail call, the module that becomes the current one (x86_64), and the C function
-%% of a BIF.
--spec code_import_offset(
-    counts(), Index :: non_neg_integer(), call | tail_call | module | function
-) -> neg_integer().
+%% for a tail call, the module that becomes the current one (x86_64), the C function
+%% of a BIF, or of a NIF (aarch64), and the arity, that has 32 bits.
+-spec code_import_offset(counts(), Index :: non_neg_integer(), import_field()) -> neg_integer().
 code_import_offset({AtomsCount, ImportsCount, _LiteralsCount} = Counts, Index, Field) when
     Index < ImportsCount
 ->
@@ -149,12 +158,6 @@ encode_counts({AtomsCount, ImportsCount, LiteralsCount}) ->
 %% The header of the memory the constants are mapped to is just before the code
 code_offset(Counts) ->
     -(size_before_code(Counts) + ?NATIVE_CODE_MAP_HEADER_SIZE).
-
-%% @private
-import_field_offset(call) -> 0;
-import_field_offset(tail_call) -> 8;
-import_field_offset(module) -> 16;
-import_field_offset(function) -> 24.
 
 %% @private
 imports_offset(AtomsCount, WordSize) ->

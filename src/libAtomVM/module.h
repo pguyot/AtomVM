@@ -270,6 +270,10 @@ typedef struct Module Module;
  * the module itself, that calls jit_call_import, until the function is known to
  * have native code. It is the entry point of the function from then on.
  *
+ * With JIT_NIF_STUBS, the addresses of a NIF are those of other code that
+ * import_stubs/1 emits, that calls the NIF. They do not change, as the loader
+ * knows which imported functions are NIFs.
+ *
  * On x86_64, native code also reads the module, after the address, and makes it
  * the current one. Another thread can be updating the slot: code that reads the
  * address of the function also reads its module, as the module is written first.
@@ -283,7 +287,8 @@ struct ImportSlot
     uintptr_t call;
     uintptr_t tail_call;
     Module *module;
-    // C function of a BIF, or NULL. It does not change.
+    // C function of a BIF, or of a NIF with JIT_NIF_STUBS, or NULL. It does not
+    // change.
     const void *function;
     uint32_t arity;
 };
