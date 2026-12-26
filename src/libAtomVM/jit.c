@@ -2540,18 +2540,7 @@ static JIT_INLINE_IN_SHIM uintptr_t jit_call_ext_direct(Context *ctx, JITState *
             if (type == NIFFunctionType) {
                 return jit_call_nif_direct(ctx, jit_state JIT_MODULE_ARG, func, site, arity, index);
             }
-#ifndef NDEBUG
-            HeapFragment *saved_root = ctx->heap.root;
-            term *saved_heap_ptr = ctx->heap.heap_ptr;
-            term *saved_stack = ctx->e;
-            cp_t saved_cp = ctx->cp;
-            int saved_reductions = jit_state->remaining_reductions;
-#endif
             term result = EXPORTED_FUNCTION_TO_NIF(func)->nif_ptr(ctx, arity, ctx->x);
-            assert(ctx->heap.root == saved_root && ctx->heap.heap_ptr == saved_heap_ptr);
-            assert(ctx->e == saved_stack && ctx->cp == saved_cp);
-            assert(jit_state->remaining_reductions == saved_reductions);
-            assert(!context_get_flags(ctx, Trap));
             if (UNLIKELY(term_is_invalid_term(result))) {
                 Context *failed = jit_direct_nif_error(ctx, jit_state JIT_MODULE_ARG, site, index, arity);
                 return jit_direct_continuation(ctx, jit_state, failed);
@@ -2722,15 +2711,19 @@ _Static_assert(offsetof(Context, heap.root) == 0x8, "ctx->heap.root is 0x8 in ji
 _Static_assert(offsetof(HeapFragment, next) == 0x0, "the next heap fragment is the first field in jit/src/jit_aarch64.erl");
 _Static_assert(offsetof(Context, nif_call_arity) == 0x12C, "ctx->nif_call_arity is 0x12C in jit/src/jit_aarch64.erl");
 
+// In place of what a NIF returned. A list without an address is not a term.
+#define JIT_NIF_NOT_CALLED ((term) TERM_PRIMARY_LIST)
+_Static_assert(JIT_NIF_NOT_CALLED == 1, "NIF_NOT_CALLED is 1 in libs/jit/src/primitives.hrl");
+
 // The code of import_stubs/1 of the backend calls the NIFs that are called through
 // a slot, and returns to the caller, if all there is to do is to store the result
-// in x0. Otherwise it calls this function: the NIF raised an error, waits for a
+// in x0. Otherwise this function is called: the NIF raised an error, waits for a
 // signal, or left heap fragments. ctx->cp and the stack are as they were for the
 // NIF: the stack frame that is removed by a tail call is there.
 //
 // The parameters and the result are those of jit_call_import, and nif_result is
 // what the NIF returned.
-static uintptr_t jit_finish_import_nif(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, const void *slot_field, const uint8_t *tail_site, term nif_result)
+static NOINLINE uintptr_t jit_finish_import_nif(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, const void *slot_field, const uint8_t *tail_site, term nif_result)
 {
     Module *mod = JIT_CURRENT_MODULE;
     assert(term_is_invalid_term(nif_result) || ctx->heap.root->next != NULL);
@@ -4262,20 +4255,16 @@ static JIT_ENTRY_SHIM uintptr_t jit_call_ext_direct_pin(MODP_ jit_site_t a1, int
 }
 
 #ifdef JIT_CONSTANTS_BEFORE_CODE
-static JIT_ENTRY_SHIM uintptr_t jit_call_import_pin(MODP_ const void *a1, const uint8_t *a2)
+static JIT_ENTRY_SHIM uintptr_t jit_call_import_pin(MODP_ const void *a1, const uint8_t *a2 JIT_NIF_RESULT_PARAM)
 {
     CTX_READ();
     JS_READ();
-    return jit_call_import(ctx, jit_state JIT_MODULE_ARG, a1, a2);
-}
-#endif
-
 #ifdef JIT_NIF_STUBS
-static JIT_ENTRY_SHIM uintptr_t jit_finish_import_nif_pin(MODP_ const void *a1, const uint8_t *a2, term a3)
-{
-    CTX_READ();
-    JS_READ();
-    return jit_finish_import_nif(ctx, jit_state JIT_MODULE_ARG, a1, a2, a3);
+    if (nif_result != JIT_NIF_NOT_CALLED) {
+        return jit_finish_import_nif(ctx, jit_state JIT_MODULE_ARG, a1, a2, nif_result);
+    }
+#endif
+    return jit_call_import(ctx, jit_state JIT_MODULE_ARG, a1, a2);
 }
 #endif
 
@@ -4725,10 +4714,7 @@ const ModuleNativeInterface module_native_interface = {
     JS_ENTRY(jit_put_map_assoc_one_gc),
     JS_ENTRY(jit_put_map_exact_one_gc),
 #ifdef JIT_CONSTANTS_BEFORE_CODE
-    JS_ENTRY(jit_call_import),
-#endif
-#ifdef JIT_NIF_STUBS
-    JS_ENTRY(jit_finish_import_nif),
+    JS_ENTRY(jit_call_import)
 #endif
 };
 

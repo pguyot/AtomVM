@@ -379,6 +379,13 @@ struct JITState
 #define CTX_JS_MOD_PARAMS CTX_JS_PARAMS
 #endif
 
+// What a NIF returned, if generated code calls NIFs by itself
+#ifdef JIT_NIF_STUBS
+#define JIT_NIF_RESULT_PARAM , term nif_result
+#else
+#define JIT_NIF_RESULT_PARAM
+#endif
+
 struct ModuleNativeInterface
 {
     // Helpers
@@ -500,10 +507,7 @@ struct ModuleNativeInterface
     term (*put_map_assoc_one_gc)(CTXP_ JSP_ term src, term key, term value, uint32_t live);
     term (*put_map_exact_one_gc)(CTXP_ JSP_ term src, term key, term value, uint32_t live);
 #ifdef JIT_CONSTANTS_BEFORE_CODE
-    uintptr_t (*call_import)(CTXP_ JSP_ MODP_ const void *slot_field, const uint8_t *tail_site);
-#endif
-#ifdef JIT_NIF_STUBS
-    uintptr_t (*finish_import_nif)(CTXP_ JSP_ MODP_ const void *slot_field, const uint8_t *tail_site, term nif_result);
+    uintptr_t (*call_import)(CTXP_ JSP_ MODP_ const void *slot_field, const uint8_t *tail_site JIT_NIF_RESULT_PARAM);
 #endif
 };
 

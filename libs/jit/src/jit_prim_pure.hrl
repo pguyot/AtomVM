@@ -121,5 +121,4 @@ prim_returns_context(?PRIM_CALL_EXT_DIRECT) -> true;
 prim_returns_context(?PRIM_CALL_FUN_DIRECT) -> true;
 prim_returns_context(?PRIM_RETURN_DIRECT) -> true;
 prim_returns_context(?PRIM_CALL_IMPORT) -> true;
-prim_returns_context(?PRIM_FINISH_IMPORT_NIF) -> true;
 prim_returns_context(_) -> false.

@@ -3009,7 +3009,6 @@ prim_needs_module(?PRIM_IS_RECORD_ACCESSIBLE) -> true;
 prim_needs_module(?PRIM_PUT_RECORD) -> true;
 prim_needs_module(?PRIM_PUT_RECORD_RESOLVED) -> true;
 prim_needs_module(?PRIM_CALL_IMPORT) -> true;
-prim_needs_module(?PRIM_FINISH_IMPORT_NIF) -> true;
 prim_needs_module(_) -> false.
 
 %% @private
@@ -5804,45 +5803,47 @@ emit_call_fun_fast_path(State0, FunReg, ArgsCount, T0, T1, T2, T3, T4, T5, T6) -
 %% <li>What calls a primitive that does the call, whatever the function is, and
 %% updates the slot if the function has native code. For tail calls, the first
 %% instruction, that clears r2, is skipped.</li>
-%% <li>What calls a primitive after a NIF, if there is more to do than to return,
-%% with the same first instruction.</li>
 %% </ul>
 %%
 %% The sites leave the address of the field of the slot that they have read in r1,
 %% those of tail calls the address of what describes them in r2 (see
-%% call_import_last/3), which are the registers that the primitives get them in,
-%% and the address to return to in lr.
+%% call_import_last/3), which are the registers that the primitive gets them in,
+%% and the address to return to in lr. The code that calls a NIF goes to the one that
+%% calls the primitive if there is more to do than to return, with what the NIF
+%% returned in r3.
 -spec import_stubs(state()) -> state().
 import_stubs(#state{constants_counts = {_, ImportsCount, _}} = State0) when ImportsCount > 0 ->
-    #state{regs = Regs, frame = Frame, lr = LR} = State0,
+    #state{stream_module = StreamModule, regs = Regs, frame = Frame, lr = LR} = State0,
     {State1, CallExits} = nif_stub(State0, call),
     {State2, TailCallExits} = nif_stub(State1, tail_call),
-    State3 = import_primitive_code(
-        set_frame_state(append_code(State2, jit_aarch64_asm:mov(r2, 0)), frameless),
+    #state{stream = Stream3} =
+        State3 = append_code(State2, <<
+            (jit_aarch64_asm:mov(r2, 0))/binary,
+            (jit_aarch64_asm:mov(r3, ?NIF_NOT_CALLED))/binary
+        >>),
+    PrimitiveOffset = StreamModule:offset(Stream3),
+    Args = [r1, r2, r3],
+    State4 = set_frame_state(State3, frameless),
+    State5 = call_primitive_direct(
+        State4#state{regs = jit_regs:alloc_reg(Regs, jit_regs:regs_to_mask(Args, fun reg_bit/1))},
         ?PRIM_CALL_IMPORT,
-        [r1, r2]
-    ),
-    %% The exits of nif_stub/2
-    State4 = append_code(patch_exits(State3, CallExits), jit_aarch64_asm:mov(r2, 0)),
-    State5 = append_code(patch_exits(State4, TailCallExits), jit_aarch64_asm:mov(r3, r0)),
-    State6 = import_primitive_code(
-        State5#state{frame = frameless, lr = saved}, ?PRIM_FINISH_IMPORT_NIF, [r1, r2, r3]
-    ),
-    State6#state{regs = Regs, frame = Frame, lr = LR};
-import_stubs(State) ->
-    State.
-
-%% @private
-%% Call a primitive with what is in registers, and do what it returns.
-import_primitive_code(#state{regs = Regs} = State, Primitive, Args) ->
-    ArgsMask = jit_regs:regs_to_mask(Args, fun reg_bit/1),
-    State1 = call_primitive_direct(
-        State#state{regs = jit_regs:alloc_reg(Regs, ArgsMask)},
-        Primitive,
         [ctx, jit_state | [{free, Arg} || Arg <- Args]],
         fun dispatch_import_result_code/1
     ),
-    State1#state{regs = Regs}.
+    State6 = append_code(patch_exits(State5, CallExits), jit_aarch64_asm:mov(r2, 0)),
+    %% The primitive saves lr to ctx->cp, where it is already. After a tail call lr
+    %% has something else, the address that the NIF returned to.
+    #state{stream = Stream7} =
+        State7 = append_code(patch_exits(State6, TailCallExits), <<
+            (jit_aarch64_asm:mov(r3, r0))/binary,
+            (jit_aarch64_asm:ldr(?LR_REG, ?CP))/binary
+        >>),
+    State8 = append_code(
+        State7, jit_aarch64_asm:b(PrimitiveOffset - StreamModule:offset(Stream7))
+    ),
+    State8#state{regs = Regs, frame = Frame, lr = LR};
+import_stubs(State) ->
+    State.
 
 %% @private
 %% Call a NIF, whose slot has its address and its arity, and return to the caller.
@@ -5861,9 +5862,9 @@ import_primitive_code(#state{regs = Regs} = State, Primitive, Args) ->
 %%
 %% If the NIF returned a term and there is no heap fragment, the term goes to x0,
 %% which is the only VM x register that is live. Otherwise there is more to do, for
-%% a primitive: these exits are returned, to be patched with patch_exits/2. The code
-%% there has r1 and r2 as they were at first, the result in r0, and the address to
-%% return to in lr and in ctx->cp.
+%% the primitive: these exits are returned, to be patched with patch_exits/2. The
+%% code there has r1 and r2 as they were at first, the result in r0, and the address
+%% to return to in ctx->cp, but not always in lr.
 nif_stub(State0, Field) ->
     SlotOffset = fun(F) ->
         jit_constants:import_field_offset(F) - jit_constants:import_field_offset(Field)

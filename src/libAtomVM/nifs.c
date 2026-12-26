@@ -24,6 +24,7 @@
 
 #include "nifs.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <fenv.h>
 #include <limits.h>
@@ -365,6 +366,40 @@ DECLARE_MATH_NIF_FUN(sqrt)
 DECLARE_MATH_NIF_FUN(tan)
 DECLARE_MATH_NIF_FUN(tanh)
 
+// Builds with C assertions check that leaf NIFs do nothing that this type does not
+// allow (see LeafNIFFunctionType), whatever the code that calls them.
+#ifdef NDEBUG
+#define LEAF_NIF_PTR(name) name
+#define CHECKED_LEAF_NIF(name)
+#else
+static term call_checked_leaf_nif(NifImpl nif_ptr, Context *ctx, int argc, term argv[])
+{
+    const HeapFragment *saved_root = ctx->heap.root;
+    const term *saved_heap_ptr = ctx->heap.heap_ptr;
+    const term *saved_stack = ctx->e;
+    cp_t saved_cp = ctx->cp;
+    term result = nif_ptr(ctx, argc, argv);
+    assert(ctx->heap.root == saved_root && ctx->heap.heap_ptr == saved_heap_ptr);
+    assert(ctx->e == saved_stack && ctx->cp == saved_cp);
+    assert(!context_get_flags(ctx, Trap));
+    return result;
+}
+
+#define LEAF_NIF_PTR(name) name##_checked
+#define CHECKED_LEAF_NIF(name)                                      \
+    static term name##_checked(Context *ctx, int argc, term argv[]) \
+    {                                                               \
+        return call_checked_leaf_nif(name, ctx, argc, argv);        \
+    }
+#endif
+
+CHECKED_LEAF_NIF(nif_erlang_erase_1)
+CHECKED_LEAF_NIF(nif_erlang_is_process_alive_1)
+CHECKED_LEAF_NIF(nif_erts_debug_flat_size)
+CHECKED_LEAF_NIF(nif_erts_internal_cmp_term)
+CHECKED_LEAF_NIF(nif_erlang_put_2)
+CHECKED_LEAF_NIF(nif_erlang_demonitor)
+
 static const struct Nif binary_at_nif = {
     .base.type = NIFFunctionType,
     .nif_ptr = nif_binary_at_2
@@ -477,7 +512,7 @@ static const struct Nif erase_0_nif = {
 
 static const struct Nif erase_1_nif = {
     .base.type = LeafNIFFunctionType,
-    .nif_ptr = nif_erlang_erase_1
+    .nif_ptr = LEAF_NIF_PTR(nif_erlang_erase_1)
 };
 
 static const struct Nif error_nif = {
@@ -522,7 +557,7 @@ static const struct Nif fun_info_nif = {
 
 static const struct Nif is_process_alive_nif = {
     .base.type = LeafNIFFunctionType,
-    .nif_ptr = nif_erlang_is_process_alive_1
+    .nif_ptr = LEAF_NIF_PTR(nif_erlang_is_process_alive_1)
 };
 
 static const struct Nif list_to_binary_nif = {
@@ -647,12 +682,12 @@ static const struct Nif tuple_to_list_nif = {
 
 static const struct Nif flat_size_nif = {
     .base.type = LeafNIFFunctionType,
-    .nif_ptr = nif_erts_debug_flat_size
+    .nif_ptr = LEAF_NIF_PTR(nif_erts_debug_flat_size)
 };
 
 static const struct Nif erts_internal_cmp_term_nif = {
     .base.type = LeafNIFFunctionType,
-    .nif_ptr = nif_erts_internal_cmp_term
+    .nif_ptr = LEAF_NIF_PTR(nif_erts_internal_cmp_term)
 };
 
 static const struct Nif erts_internal_map_next_nif = {
@@ -682,7 +717,7 @@ static const struct Nif get_0_nif = {
 
 static const struct Nif put_nif = {
     .base.type = LeafNIFFunctionType,
-    .nif_ptr = nif_erlang_put_2
+    .nif_ptr = LEAF_NIF_PTR(nif_erlang_put_2)
 };
 
 static const struct Nif system_info_nif = {
@@ -766,7 +801,7 @@ static const struct Nif monitor_nif = {
 
 static const struct Nif demonitor_1_nif = {
     .base.type = LeafNIFFunctionType,
-    .nif_ptr = nif_erlang_demonitor
+    .nif_ptr = LEAF_NIF_PTR(nif_erlang_demonitor)
 };
 
 static const struct Nif demonitor_nif = {

@@ -136,8 +136,9 @@
 -define(PRIM_PUT_MAP_EXACT_ONE_GC, 111).
 % Only in the table for aarch64 and x86_64
 -define(PRIM_CALL_IMPORT, 112).
-% Only in the table for aarch64
--define(PRIM_FINISH_IMPORT_NIF, 113).
+
+% Parameter to ?PRIM_CALL_IMPORT on aarch64, in place of what a NIF returned
+-define(NIF_NOT_CALLED, 1).
 
 % Parameters to ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS
 % -define(MEMORY_NO_SHRINK, 0).
