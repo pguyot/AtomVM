@@ -158,6 +158,10 @@ struct Context
     // Set when growing the remembered set failed: the next collection must
     // be a full one (which clears the set and the flag).
     bool gc_remembered_overflow;
+    // Set when a lookup in a flat map failed because there was not enough
+    // memory to compare keys. (Placed here to fill the padding hole before
+    // gc_count.)
+    bool map_lookup_out_of_memory;
     size_t gc_count;
 
     // Test_heap must look at the heap, to shrink it or to merge fragments, if

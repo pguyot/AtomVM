@@ -3120,19 +3120,17 @@ static int jit_term_find_map_pos(Context *ctx, term map, term key)
     return term_find_map_pos(map, key, ctx->global);
 }
 
-// OP_GET_MAP_ELEMENTS miss-path disambiguation. It is reached only after
-// term_get_map_assoc already walked the map and returned invalid_term, so the
-// key is absent (or, for a flat map, the rare compare-OOM rather than a true
-// miss). A trie was thus already walked once and its lookup never surfaces the
-// compare-OOM, so it is definitively not-found -- skip the second walk entirely;
-// only a flat map still needs term_find_map_pos to tell a miss from an alloc
-// failure.
+// Why jit_term_get_map_assoc returned the invalid term. OP_GET_MAP_ELEMENTS calls
+// it right after, on the path where there is no value.
 static int jit_term_get_map_assoc_miss(Context *ctx, term map, term key)
 {
-    if (term_is_map_hash(map)) {
-        return TERM_MAP_NOT_FOUND;
+    UNUSED(map);
+    UNUSED(key);
+    if (UNLIKELY(ctx->map_lookup_out_of_memory)) {
+        ctx->map_lookup_out_of_memory = false;
+        return TERM_MAP_MEMORY_ALLOC_FAIL;
     }
-    return term_find_map_pos(map, key, ctx->global);
+    return TERM_MAP_NOT_FOUND;
 }
 
 static int jit_bitstring_utf8_size(avm_int_t c)
@@ -3495,7 +3493,7 @@ static term jit_map_get_value(Context *ctx, term map, int pos)
 // Tree-backed maps take a single direct walk (term_map_hash_get) instead of the
 // find_pos (rank) + map_get_value (select) pair. A flat map that hits the rare
 // compare-OOM also returns invalid here; OP_GET_MAP_ELEMENTS disambiguates
-// not-found from OOM with a term_find_map_pos call only on the (cold) miss path.
+// not-found from OOM with jit_term_get_map_assoc_miss only on the miss path.
 static term jit_term_get_map_assoc(Context *ctx, term map, term key)
 {
     if (term_is_map_hash(map)) {
@@ -3503,6 +3501,9 @@ static term jit_term_get_map_assoc(Context *ctx, term map, term key)
     }
     int pos = term_find_map_pos(map, key, ctx->global);
     if (pos < 0) {
+        if (UNLIKELY(pos == TERM_MAP_MEMORY_ALLOC_FAIL)) {
+            ctx->map_lookup_out_of_memory = true;
+        }
         return term_invalid_term();
     }
     return term_get_map_value(map, (avm_uint_t) pos);
