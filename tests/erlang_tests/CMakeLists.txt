@@ -490,6 +490,7 @@ compile_erlang(test_catch)
 compile_erlang(test_gc)
 compile_erlang(test_minor_gc_messages)
 compile_erlang(test_receive_loop_heap)
+compile_erlang(test_yield_fragments)
 compile_erlang(test_raise)
 compile_erlang(test_map)
 compile_erlang(test_jit_map_size)
@@ -744,6 +745,7 @@ compile_erlang(test_op_bs_create_bin)
 compile_assembler(test_op_bs_create_bin_asm)
 compile_erlang(test_extended_dest)
 compile_assembler(test_extended_dest_asm)
+compile_assembler(test_yield_fragments_asm)
 
 compile_erlang(test_op_bs_test_unit)
 compile_erlang(test_op_bs_test_tail2)
@@ -1148,6 +1150,7 @@ set(erlang_test_beams
     test_gc.beam
     test_minor_gc_messages.beam
     test_receive_loop_heap.beam
+    test_yield_fragments.beam
     test_raise.beam
     test_map.beam
     test_jit_map_size.beam
@@ -1410,6 +1413,7 @@ set(erlang_test_beams
     bs_get_binary2_all_asm.beam
     test_op_bs_create_bin_asm.beam
     test_extended_dest_asm.beam
+    test_yield_fragments_asm.beam
     test_bs_create_bin_accum_asm.beam
 
     test_crypto_pk.beam

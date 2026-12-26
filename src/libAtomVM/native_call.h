@@ -157,6 +157,9 @@ struct SchedulerCaches
     const struct ExportedFunction *apply_fn;
     Module *apply_module;
     int apply_label;
+    // jumps where a process went on without reductions, to merge the fragments
+    // of its heap in the next call, see jit_schedule_next_cp
+    uint32_t jumps_without_yield;
 };
 
 /**

@@ -367,7 +367,7 @@ decrement_reductions_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:jump_table(State0, 2),
     State2 = ?BACKEND:add_label(State1, 1),
-    State3 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State2),
+    State3 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State2, 2#1),
     Stream = ?BACKEND:stream(State3),
     Dump =
         <<
@@ -375,13 +375,14 @@ decrement_reductions_test() ->
             "   4:	ea000000 	b	0xc\n"
             "   8:	ffffffff 			@ <UNDEFINED> instruction: 0xffffffff\n"
             "   c:	e25bb001 	subs	fp, fp, #1\n"
-            "  10:	1a000005 	bne	0x2c\n"
-            "  14:	e28f6010 	add	r6, pc, #16\n"
+            "  10:	1a000006 	bne	0x30\n"
+            "  14:	e28f6014 	add	r6, pc, #20\n"
             "  18:	e58a6004 	str	r6, [sl, #4]\n"
             "  1c:	e5996008 	ldr	r6, [r9, #8]\n"
-            "  20:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
-            "  24:	e58ab008 	str	fp, [sl, #8]\n"
-            "  28:	e12fff16 	bx	r6"
+            "  20:	e3a00001 	mov	r0, #1\n"
+            "  24:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "  28:	e58ab008 	str	fp, [sl, #8]\n"
+            "  2c:	e12fff16 	bx	r6"
         >>,
     ?assertStream(arm32, Dump, Stream).
 
@@ -771,27 +772,28 @@ if_else_block_test() ->
 
 call_ext_only_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
-    State1 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State0),
+    State1 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State0, 2#1),
     State2 = ?BACKEND:call_primitive_last(State1, ?PRIM_CALL_EXT, [ctx, jit_state, offset, 2, 2, -1]),
     Stream = ?BACKEND:stream(State2),
     Dump =
         <<
             "   0:	e25bb001 	subs	fp, fp, #1\n"
-            "   4:	1a000005 	bne	0x20\n"
-            "   8:	e28f6010 	add	r6, pc, #16\n"
+            "   4:	1a000006 	bne	0x24\n"
+            "   8:	e28f6014 	add	r6, pc, #20\n"
             "   c:	e58a6004 	str	r6, [sl, #4]\n"
             "  10:	e5996008 	ldr	r6, [r9, #8]\n"
-            "  14:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
-            "  18:	e58ab008 	str	fp, [sl, #8]\n"
-            "  1c:	e12fff16 	bx	r6\n"
-            "  20:	e5996010 	ldr	r6, [r9, #16]\n"
-            "  24:	e3a00024 	mov	r0, #36	@ 0x24\n"
-            "  28:	e3a01002 	mov	r1, #2\n"
-            "  2c:	e3a02002 	mov	r2, #2\n"
-            "  30:	e3e03000 	mvn	r3, #0\n"
-            "  34:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
-            "  38:	e58ab008 	str	fp, [sl, #8]\n"
-            "  3c:	e12fff16 	bx	r6"
+            "  14:	e3a00001 	mov	r0, #1\n"
+            "  18:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "  1c:	e58ab008 	str	fp, [sl, #8]\n"
+            "  20:	e12fff16 	bx	r6\n"
+            "  24:	e5996010 	ldr	r6, [r9, #16]\n"
+            "  28:	e3a00028 	mov	r0, #40	@ 0x28\n"
+            "  2c:	e3a01002 	mov	r1, #2\n"
+            "  30:	e3a02002 	mov	r2, #2\n"
+            "  34:	e3e03000 	mvn	r3, #0\n"
+            "  38:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "  3c:	e58ab008 	str	fp, [sl, #8]\n"
+            "  40:	e12fff16 	bx	r6"
         >>,
     ?assertStream(arm32, Dump, Stream).
 
@@ -799,20 +801,21 @@ decrement_reductions_invalidates_cache_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, Reg} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
     State2 = ?BACKEND:free_native_registers(State1, [Reg]),
-    State3 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State2),
+    State3 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State2, 2#1),
     {State4, Reg} = ?BACKEND:move_to_native_register(State3, {x_reg, 0}),
     Stream = ?BACKEND:stream(State4),
     Dump = <<
         "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
         "   4:	e25bb001 	subs	fp, fp, #1\n"
-        "   8:	1a000005 	bne	0x24\n"
-        "   c:	e28f6010 	add	r6, pc, #16\n"
+        "   8:	1a000006 	bne	0x28\n"
+        "   c:	e28f6014 	add	r6, pc, #20\n"
         "  10:	e58a6004 	str	r6, [sl, #4]\n"
         "  14:	e5996008 	ldr	r6, [r9, #8]\n"
-        "  18:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
-        "  1c:	e58ab008 	str	fp, [sl, #8]\n"
-        "  20:	e12fff16 	bx	r6\n"
-        "  24:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c"
+        "  18:	e3a00001 	mov	r0, #1\n"
+        "  1c:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+        "  20:	e58ab008 	str	fp, [sl, #8]\n"
+        "  24:	e12fff16 	bx	r6\n"
+        "  28:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c"
     >>,
     ?assertStream(arm32, Dump, Stream).
 
@@ -820,7 +823,7 @@ call_only_or_schedule_next_and_label_relocation_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:jump_table(State0, 2),
     State2 = ?BACKEND:add_label(State1, 1),
-    State3 = ?BACKEND:call_only_or_schedule_next(State2, 2),
+    State3 = ?BACKEND:call_only_or_schedule_next(State2, 2, 2#1),
     State4 = ?BACKEND:add_label(State3, 2),
     State5 = ?BACKEND:call_primitive_last(State4, 0, [ctx, jit_state]),
     State6 = ?BACKEND:add_label(State5, 0),
@@ -829,25 +832,26 @@ call_only_or_schedule_next_and_label_relocation_test() ->
     Stream = ?BACKEND:stream(State8),
     Dump =
         <<
-            "   0:	ea00000d 	b	0x3c\n"
+            "   0:	ea00000e 	b	0x40\n"
             "   4:	ea000000 	b	0xc\n"
-            "   8:	ea000007 	b	0x2c\n"
+            "   8:	ea000008 	b	0x30\n"
             "   c:	e25bb001 	subs	fp, fp, #1\n"
-            "  10:	1a000005 	bne	0x2c\n"
+            "  10:	1a000006 	bne	0x30\n"
             "  14:	e24f5014 	sub	r5, pc, #20\n"
             "  18:	e58a5004 	str	r5, [sl, #4]\n"
             "  1c:	e5996008 	ldr	r6, [r9, #8]\n"
-            "  20:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
-            "  24:	e58ab008 	str	fp, [sl, #8]\n"
-            "  28:	e12fff16 	bx	r6\n"
-            "  2c:	e5996000 	ldr	r6, [r9]\n"
-            "  30:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
-            "  34:	e58ab008 	str	fp, [sl, #8]\n"
-            "  38:	e12fff16 	bx	r6\n"
-            "  3c:	e5996004 	ldr	r6, [r9, #4]\n"
-            "  40:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
-            "  44:	e58ab008 	str	fp, [sl, #8]\n"
-            "  48:	e12fff16 	bx	r6"
+            "  20:	e3a00001 	mov	r0, #1\n"
+            "  24:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "  28:	e58ab008 	str	fp, [sl, #8]\n"
+            "  2c:	e12fff16 	bx	r6\n"
+            "  30:	e5996000 	ldr	r6, [r9]\n"
+            "  34:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "  38:	e58ab008 	str	fp, [sl, #8]\n"
+            "  3c:	e12fff16 	bx	r6\n"
+            "  40:	e5996004 	ldr	r6, [r9, #4]\n"
+            "  44:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "  48:	e58ab008 	str	fp, [sl, #8]\n"
+            "  4c:	e12fff16 	bx	r6"
         >>,
     ?assertStream(arm32, Dump, Stream).
 
@@ -856,14 +860,14 @@ call_only_or_schedule_next_known_label_test() ->
     State1 = ?BACKEND:jump_table(State0, 2),
     State2 = ?BACKEND:add_label(State1, 1),
     State3 = ?BACKEND:add_label(State2, 2),
-    State4 = ?BACKEND:call_only_or_schedule_next(State3, 2),
+    State4 = ?BACKEND:call_only_or_schedule_next(State3, 2, 2#1),
     State5 = ?BACKEND:add_label(State4, 0),
     State6 = ?BACKEND:call_primitive_last(State5, 1, [ctx, jit_state]),
     State7 = ?BACKEND:update_branches(State6),
     Stream = ?BACKEND:stream(State7),
     Dump =
         <<
-            "   0:	ea000009 	b	0x2c\n"
+            "   0:	ea00000a 	b	0x30\n"
             "   4:	ea000000 	b	0xc\n"
             "   8:	eaffffff 	b	0xc\n"
             "   c:	e25bb001 	subs	fp, fp, #1\n"
@@ -871,13 +875,14 @@ call_only_or_schedule_next_known_label_test() ->
             "  14:	e24f5014 	sub	r5, pc, #20\n"
             "  18:	e58a5004 	str	r5, [sl, #4]\n"
             "  1c:	e5996008 	ldr	r6, [r9, #8]\n"
-            "  20:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
-            "  24:	e58ab008 	str	fp, [sl, #8]\n"
-            "  28:	e12fff16 	bx	r6\n"
-            "  2c:	e5996004 	ldr	r6, [r9, #4]\n"
-            "  30:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
-            "  34:	e58ab008 	str	fp, [sl, #8]\n"
-            "  38:	e12fff16 	bx	r6"
+            "  20:	e3a00001 	mov	r0, #1\n"
+            "  24:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "  28:	e58ab008 	str	fp, [sl, #8]\n"
+            "  2c:	e12fff16 	bx	r6\n"
+            "  30:	e5996004 	ldr	r6, [r9, #4]\n"
+            "  34:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "  38:	e58ab008 	str	fp, [sl, #8]\n"
+            "  3c:	e12fff16 	bx	r6"
         >>,
     ?assertStream(arm32, Dump, Stream).
 
@@ -940,7 +945,7 @@ call_or_schedule_next_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:jump_table(State0, 3),
     State2 = ?BACKEND:add_label(State1, 1),
-    State3 = ?BACKEND:call_or_schedule_next(State2, 2),
+    State3 = ?BACKEND:call_or_schedule_next(State2, 2, 2#1),
     State4 = ?BACKEND:add_label(State3, 2),
     State5 = ?BACKEND:call_primitive_last(State4, 0, [ctx, jit_state]),
     State6 = ?BACKEND:add_label(State5, 3),
@@ -951,34 +956,35 @@ call_or_schedule_next_test() ->
     Stream = ?BACKEND:stream(State10),
     Dump =
         <<
-            "   0:	ea000016 	b	0x60\n"
+            "   0:	ea000017 	b	0x64\n"
             "   4:	ea000001 	b	0x10\n"
-            "   8:	ea00000c 	b	0x40\n"
-            "   c:	ea00000f 	b	0x50\n"
-            "  10:	e28f0028 	add	r0, pc, #40	@ 0x28\n"
+            "   8:	ea00000d 	b	0x44\n"
+            "   c:	ea000010 	b	0x54\n"
+            "  10:	e28f002c 	add	r0, pc, #44	@ 0x2c\n"
             "  14:	e320f000 	nop	{0}\n"
             "  18:	e59a1000 	ldr	r1, [sl]\n"
             "  1c:	e1c707f0 	strd	r0, [r7, #112]	@ 0x70\n"
             "  20:	e25bb001 	subs	fp, fp, #1\n"
-            "  24:	1a000005 	bne	0x40\n"
+            "  24:	1a000006 	bne	0x44\n"
             "  28:	e24f5028 	sub	r5, pc, #40	@ 0x28\n"
             "  2c:	e58a5004 	str	r5, [sl, #4]\n"
             "  30:	e5996008 	ldr	r6, [r9, #8]\n"
-            "  34:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
-            "  38:	e58ab008 	str	fp, [sl, #8]\n"
-            "  3c:	e12fff16 	bx	r6\n"
-            "  40:	e5996000 	ldr	r6, [r9]\n"
-            "  44:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
-            "  48:	e58ab008 	str	fp, [sl, #8]\n"
-            "  4c:	e12fff16 	bx	r6\n"
-            "  50:	e5996004 	ldr	r6, [r9, #4]\n"
-            "  54:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
-            "  58:	e58ab008 	str	fp, [sl, #8]\n"
-            "  5c:	e12fff16 	bx	r6\n"
-            "  60:	e5996004 	ldr	r6, [r9, #4]\n"
-            "  64:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
-            "  68:	e58ab008 	str	fp, [sl, #8]\n"
-            "  6c:	e12fff16 	bx	r6"
+            "  34:	e3a00001 	mov	r0, #1\n"
+            "  38:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "  3c:	e58ab008 	str	fp, [sl, #8]\n"
+            "  40:	e12fff16 	bx	r6\n"
+            "  44:	e5996000 	ldr	r6, [r9]\n"
+            "  48:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "  4c:	e58ab008 	str	fp, [sl, #8]\n"
+            "  50:	e12fff16 	bx	r6\n"
+            "  54:	e5996004 	ldr	r6, [r9, #4]\n"
+            "  58:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "  5c:	e58ab008 	str	fp, [sl, #8]\n"
+            "  60:	e12fff16 	bx	r6\n"
+            "  64:	e5996004 	ldr	r6, [r9, #4]\n"
+            "  68:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "  6c:	e58ab008 	str	fp, [sl, #8]\n"
+            "  70:	e12fff16 	bx	r6"
         >>,
     ?assertStream(arm32, Dump, Stream).
 

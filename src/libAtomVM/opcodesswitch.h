@@ -215,6 +215,23 @@ static inline dreg_t dreg_gc_safe_ptr(Context *ctx, dreg_gc_safe_t dreg_gc_safe)
     return extended_register_ptr(ctx, dreg_gc_safe.index);
 }
 
+// Merge the fragments of the heap in a call where the process runs out of
+// reductions. A loop may have no other occasion to do so, but it cannot run for
+// ever without a call, or a receive. See jit_schedule_next_cp for native code.
+static NOINLINE bool merge_fragments_in_call(Context *ctx, uint32_t live)
+{
+    // Extended registers always are roots
+    if (UNLIKELY(live > MAX_REG)) {
+        live = MAX_REG;
+    }
+    return memory_ensure_free_with_roots(ctx, 0, live, ctx->x, MEMORY_CAN_SHRINK) == MEMORY_GC_OK;
+}
+
+#define MERGE_FRAGMENTS_IN_CALL(live)                                                              \
+    if (UNLIKELY(ctx->heap.root->next) && UNLIKELY(!merge_fragments_in_call(ctx, live))) {         \
+        RAISE_ERROR(OUT_OF_MEMORY_ATOM);                                                           \
+    }
+
 #endif
 
 static void destroy_extended_registers(Context *ctx, unsigned int live)
@@ -2223,6 +2240,7 @@ schedule_in:
                     TRACE_CALL(ctx, mod, "call", label, arity);
                     JUMP_TO_ADDRESS(mod->labels[label]);
                 } else {
+                    MERGE_FRAGMENTS_IN_CALL(arity);
                     SCHEDULE_NEXT(mod, mod->labels[label]);
                 }
 
@@ -2250,6 +2268,7 @@ schedule_in:
                     TRACE_CALL(ctx, mod, "call_last", label, arity);
                     JUMP_TO_ADDRESS(mod->labels[label]);
                 } else {
+                    MERGE_FRAGMENTS_IN_CALL(arity);
                     SCHEDULE_NEXT(mod, mod->labels[label]);
                 }
                 break;
@@ -2269,6 +2288,7 @@ schedule_in:
                     TRACE_CALL(ctx, mod, "call_only", label, arity);
                     JUMP_TO_ADDRESS(mod->labels[label]);
                 } else {
+                    MERGE_FRAGMENTS_IN_CALL(arity);
                     SCHEDULE_NEXT(mod, mod->labels[label]);
                 }
                 break;
@@ -2280,6 +2300,10 @@ schedule_in:
 
                 remaining_reductions--;
                 if (UNLIKELY(!remaining_reductions)) {
+                    const uint8_t *live_pc = pc;
+                    uint32_t live;
+                    DECODE_LITERAL(live, live_pc);
+                    MERGE_FRAGMENTS_IN_CALL(live);
                     SCHEDULE_NEXT(mod, orig_pc);
                 }
                 uint32_t arity;
@@ -2404,6 +2428,10 @@ schedule_in:
 
                 remaining_reductions--;
                 if (UNLIKELY(!remaining_reductions)) {
+                    const uint8_t *live_pc = pc;
+                    uint32_t live;
+                    DECODE_LITERAL(live, live_pc);
+                    MERGE_FRAGMENTS_IN_CALL(live);
                     SCHEDULE_NEXT(mod, orig_pc);
                 }
                 uint32_t arity;
@@ -3318,7 +3346,14 @@ schedule_in:
                 remaining_reductions--;
                 if (LIKELY(remaining_reductions)) {
                     JUMP_TO_ADDRESS(mod->labels[label]);
+                } else if (ctx->heap.root->next && scheduler_caches.jumps_without_yield < DEFAULT_REDUCTIONS_AMOUNT) {
+                    // Go on until the next call, that merges the fragments: see
+                    // jit_schedule_next_cp
+                    scheduler_caches.jumps_without_yield++;
+                    remaining_reductions = 1;
+                    JUMP_TO_ADDRESS(mod->labels[label]);
                 } else {
+                    scheduler_caches.jumps_without_yield = 0;
                     SCHEDULE_NEXT(mod, mod->labels[label]);
                 }
                 break;
@@ -3464,6 +3499,10 @@ schedule_in:
             case OP_CALL_FUN: {
                 remaining_reductions--;
                 if (UNLIKELY(!remaining_reductions)) {
+                    const uint8_t *live_pc = pc;
+                    uint32_t live;
+                    DECODE_LITERAL(live, live_pc);
+                    MERGE_FRAGMENTS_IN_CALL(live + 1);
                     SCHEDULE_NEXT(mod, pc - 1);
                 }
                 uint32_t args_count;
@@ -3507,6 +3546,10 @@ schedule_in:
             case OP_CALL_EXT_ONLY: {
                 remaining_reductions--;
                 if (UNLIKELY(!remaining_reductions)) {
+                    const uint8_t *live_pc = pc;
+                    uint32_t live;
+                    DECODE_LITERAL(live, live_pc);
+                    MERGE_FRAGMENTS_IN_CALL(live);
                     SCHEDULE_NEXT(mod, pc - 1);
                 }
                 uint32_t arity;
@@ -5020,6 +5063,10 @@ schedule_in:
 
                 remaining_reductions--;
                 if (UNLIKELY(!remaining_reductions)) {
+                    const uint8_t *live_pc = pc;
+                    uint32_t live;
+                    DECODE_LITERAL(live, live_pc);
+                    MERGE_FRAGMENTS_IN_CALL(live + 2);
                     SCHEDULE_NEXT(mod, orig_pc);
                 }
                 uint32_t arity;
@@ -5063,6 +5110,10 @@ schedule_in:
             case OP_APPLY_LAST: {
                 remaining_reductions--;
                 if (UNLIKELY(!remaining_reductions)) {
+                    const uint8_t *live_pc = pc;
+                    uint32_t live;
+                    DECODE_LITERAL(live, live_pc);
+                    MERGE_FRAGMENTS_IN_CALL(live + 2);
                     SCHEDULE_NEXT(mod, pc - 1);
                 }
                 uint32_t arity;
@@ -6568,14 +6619,29 @@ schedule_in:
             }
 
             case OP_CALL_FUN2: {
-                remaining_reductions--;
-                if (UNLIKELY(!remaining_reductions)) {
-                    SCHEDULE_NEXT(mod, pc - 1);
-                }
+                const uint8_t *orig_pc = pc - 1;
                 term tag;
                 DECODE_COMPACT_TERM(tag, pc)
                 unsigned int args_count;
                 DECODE_LITERAL(args_count, pc)
+                remaining_reductions--;
+                if (UNLIKELY(!remaining_reductions)) {
+                    uint32_t live = args_count;
+                    uint8_t fun_operand = *pc == COMPACT_EXTENDED_TYPED_REGISTER ? pc[1] : pc[0];
+                    if ((fun_operand & 0xF) == COMPACT_XREG) {
+                        // The registers between the arguments and the fun are
+                        // not live
+                        uint32_t fun_reg = fun_operand >> 4;
+                        for (; live < fun_reg; live++) {
+                            x_regs[live] = term_nil();
+                        }
+                        if (live == fun_reg) {
+                            live++;
+                        }
+                    }
+                    MERGE_FRAGMENTS_IN_CALL(live);
+                    SCHEDULE_NEXT(mod, orig_pc);
+                }
                 term fun;
                 DECODE_COMPACT_TERM(fun, pc)
 

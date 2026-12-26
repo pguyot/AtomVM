@@ -141,6 +141,11 @@
 % Combined with one of the above: also do what ?PRIM_TRIM_LIVE_REGS does, first
 -define(MEMORY_TRIM_LIVE_REGS, 4).
 
+% Parameter of ?PRIM_SCHEDULE_NEXT_CP: a mask of the live x registers, only x0 to
+% x15 as extended registers always are valid terms, or that they are not known.
+-define(LIVE_MASK, 16#FFFF).
+-define(LIVE_UNKNOWN, 16#10000).
+
 % n_words parameter values for ?PRIM_CALL_EXT
 % n_words >= 0 means CALL_EXT_LAST (deallocate n_words from stack)
 -define(CALL_EXT_NO_DEALLOC, -1).

@@ -132,9 +132,9 @@
     read_heap_fragments/1,
     allocate_frame_fast/2,
     shift_right_arith/3,
-    decrement_reductions_and_maybe_schedule_next/1,
-    call_or_schedule_next/2,
-    call_only_or_schedule_next/2,
+    decrement_reductions_and_maybe_schedule_next/2,
+    call_or_schedule_next/3,
+    call_only_or_schedule_next/3,
     call_func_ptr/3,
     return_labels_and_lines/2,
     add_label/2,
@@ -267,7 +267,7 @@
     %% call_only blocks emitted before their target label existed branch to
     %% the cold entry; when a later site would reuse one and the label has
     %% since gained a hot entry, a fresh block is emitted instead.
-    cold_call_blocks = #{} :: #{non_neg_integer() => integer()},
+    cold_call_blocks = #{} :: #{non_neg_integer() => {integer(), non_neg_integer()}},
     %% Post-call VM x0-x3 home reload policy for the NEXT primitive call:
     %% 'all' reloads x25-x28 (any home may be stale after a GC-capable
     %% callee); 'x0' reloads only x25 — sound after a function call, where
@@ -1905,12 +1905,13 @@ invert_cc(vs) -> vc;
 invert_cc(vc) -> vs.
 
 jump_to_offset(#state{cold_call_blocks = CB, loop_entries = LE} = StateP, TargetOffset) when
-    is_map_key(TargetOffset, CB) andalso is_map_key(map_get(TargetOffset, CB), LE)
+    is_map_key(TargetOffset, CB) andalso is_map_key(element(1, map_get(TargetOffset, CB)), LE)
 ->
     %% The shared block branches to the target label's cold entry, but the
     %% label has a hot entry now: emit a fresh call_only block (site
     %% reconciliation + reduction + hot branch) instead of reusing it.
-    call_only_or_schedule_next(StateP, map_get(TargetOffset, CB));
+    #{TargetOffset := {Label, Live}} = CB,
+    call_only_or_schedule_next(StateP, Label, Live);
 jump_to_offset(#state{recon_blocks = RB} = StateP, TargetOffset) when
     is_map_key(TargetOffset, RB)
 ->
@@ -1961,7 +1962,7 @@ emit_backedge_recon(#state{stream_module = StreamModule, regs = Regs} = State, B
 
 %%-----------------------------------------------------------------------------
 %% @doc Return from the function. In general lr has the address of an instruction
-%% of this module, because the function was called by call_or_schedule_next/2.
+%% of this module, because the function was called by call_or_schedule_next/3.
 %% Otherwise it has a module and an offset, with bit 63 set: see CP_ENCODED in
 %% module.h.
 %%
@@ -5538,9 +5539,10 @@ allocate_frame_fast(#state{stream_module = StreamModule, stream = Stream0} = Sta
 %% @param State current backend state
 %% @return Updated backend state
 %%-----------------------------------------------------------------------------
--spec decrement_reductions_and_maybe_schedule_next(state()) -> state().
+-spec decrement_reductions_and_maybe_schedule_next(state(), non_neg_integer()) -> state().
 decrement_reductions_and_maybe_schedule_next(
-    #state{} = StateP
+    #state{} = StateP,
+    Live
 ) ->
     %% The out-of-reductions path leaves through the scheduler; pending
     %% stores must persist.
@@ -5567,7 +5569,7 @@ decrement_reductions_and_maybe_schedule_next(
     % Append the instructions to the stream
     Stream2 = StreamModule:append(Stream1, <<I4/binary, I5/binary, I6/binary>>),
     State1 = State0#state{stream = Stream2, regs = Regs1},
-    State2 = call_primitive_last(State1, ?PRIM_SCHEDULE_NEXT_CP, [ctx, jit_state]),
+    State2 = call_primitive_last(State1, ?PRIM_SCHEDULE_NEXT_CP, [ctx, jit_state, Live]),
     % Rewrite the branch and adr instructions
     #state{stream = Stream3} = State2,
     NewOffset = StreamModule:offset(Stream3),
@@ -5590,10 +5592,10 @@ decrement_reductions_and_maybe_schedule_next(
 %% @param Label label to call
 %% @return Updated backend state
 %%-----------------------------------------------------------------------------
--spec call_or_schedule_next(state(), non_neg_integer()) -> state().
-call_or_schedule_next(StateP, Label) ->
+-spec call_or_schedule_next(state(), non_neg_integer(), non_neg_integer()) -> state().
+call_or_schedule_next(StateP, Label, Live) ->
     %% The called function reads the x registers of its label: see
-    %% call_only_or_schedule_next/2.
+    %% call_only_or_schedule_next/3.
     #state{loop_entries = LoopEntries} = State0 = pending_filter_label(StateP, Label),
     {State1, Target} =
         case LoopEntries of
@@ -5616,7 +5618,7 @@ call_or_schedule_next(StateP, Label) ->
     #state{stream = Stream3, regs = Regs, deferred_stubs = DS} =
         State3 = bl_to_label(State2, Target),
     ReturnOffset = StreamModule:offset(Stream3),
-    Out = fun(BSt) -> emit_call_scheduled_out(BSt, Label, ReturnOffset) end,
+    Out = fun(BSt) -> emit_call_scheduled_out(BSt, Label, Live, ReturnOffset) end,
     %% The called function clobbers all registers
     State3#state{
         regs = jit_regs:invalidate_all(Regs), lr = dead, deferred_stubs = [{OutRef, Out} | DS]
@@ -5624,18 +5626,18 @@ call_or_schedule_next(StateP, Label) ->
 
 %% @private
 %% Schedule the process out before the call that returns at ReturnOffset.
-emit_call_scheduled_out(State0, Label, ReturnOffset) ->
+emit_call_scheduled_out(State0, Label, Live, ReturnOffset) ->
     #state{stream_module = StreamModule, stream = Stream0} =
         State1 = set_frame_state(State0, frameless),
     I1 = adr_near(?LR_REG, ReturnOffset - StreamModule:offset(Stream0)),
     {State2, Ref} = stub_ref(
         State1#state{stream = StreamModule:append(Stream0, I1)},
-        {schedule_next, Label},
+        {schedule_next, Label, Live},
         fun(BSt0) ->
             BSt1 = set_continuation_to_label(set_frame_state(BSt0, frameless), Label),
-            {BSt2, NextRef} = stub_ref(BSt1, schedule_next, fun(BSt) ->
+            {BSt2, NextRef} = stub_ref(BSt1, {schedule_next, Live}, fun(BSt) ->
                 call_primitive_last(
-                    set_frame_state(BSt, frameless), ?PRIM_SCHEDULE_NEXT_CP, [ctx, jit_state]
+                    set_frame_state(BSt, frameless), ?PRIM_SCHEDULE_NEXT_CP, [ctx, jit_state, Live]
                 )
             end),
             jump_to_label(BSt2, NextRef)
@@ -5652,10 +5654,11 @@ emit_call_scheduled_out(State0, Label, ReturnOffset) ->
 %% @param Label label to jump to
 %% @return Updated backend state
 %%-----------------------------------------------------------------------------
--spec call_only_or_schedule_next(state(), non_neg_integer()) -> state().
+-spec call_only_or_schedule_next(state(), non_neg_integer(), non_neg_integer()) -> state().
 call_only_or_schedule_next(
     #state{} = StateLR,
-    Label
+    Label,
+    Live
 ) ->
     %% Other sites may share this block: ctx->cp is not known to have lr.
     StateP = forget_saved_lr(StateLR),
@@ -5729,7 +5732,9 @@ call_only_or_schedule_next(
                     %% Forward block: targets the cold entry even if the label
                     %% later gains a hot one — record so reuse sites can emit
                     %% a fresh hot block instead (see jump_to_offset).
-                    cold_call_blocks = (State0#state.cold_call_blocks)#{EntryOffset => Label}
+                    cold_call_blocks = (State0#state.cold_call_blocks)#{
+                        EntryOffset => {Label, Live}
+                    }
                 },
                 eq,
                 Label,
@@ -5741,7 +5746,7 @@ call_only_or_schedule_next(
     % ?REDUCTIONS_REG unconditionally before tail-calling any primitive that
     % may not return directly, which covers this PRIM_SCHEDULE_NEXT_CP call.
     State2 = set_continuation_to_label(State1, Label),
-    call_primitive_last(State2, ?PRIM_SCHEDULE_NEXT_CP, [ctx, jit_state]).
+    call_primitive_last(State2, ?PRIM_SCHEDULE_NEXT_CP, [ctx, jit_state, Live]).
 
 %%-----------------------------------------------------------------------------
 %% @doc Emit a call to a primitive with continuation pointer setup. This is

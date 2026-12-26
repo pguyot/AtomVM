@@ -104,9 +104,9 @@
     sub/3,
     sub_overflow_check/3,
     mul/3,
-    decrement_reductions_and_maybe_schedule_next/1,
-    call_or_schedule_next/2,
-    call_only_or_schedule_next/2,
+    decrement_reductions_and_maybe_schedule_next/2,
+    call_or_schedule_next/3,
+    call_only_or_schedule_next/3,
     call_func_ptr/3,
     return_labels_and_lines/2,
     add_label/2,
@@ -1190,7 +1190,7 @@ record_cont_label(#state{beam_label = undefined} = State, _ContLabel) ->
 record_cont_label(#state{beam_label = BeamLabel, cont_label_map = Map} = State, ContLabel) ->
     State#state{cont_label_map = [{ContLabel, BeamLabel} | Map]}.
 
-decrement_reductions_and_maybe_schedule_next(State0) ->
+decrement_reductions_and_maybe_schedule_next(State0, Live) ->
     %% Split the function: WASM cannot resume mid-function after yielding,
     %% so both paths (yield and non-yield) go through a continuation.
     ContLabel = State0#state.labels_count + 1,
@@ -1213,7 +1213,7 @@ decrement_reductions_and_maybe_schedule_next(State0) ->
     State3 = emit(State2, Code),
     State4 = emit(State3, jit_wasm32_asm:if_(jit_wasm32_asm:blocktype_void())),
     State5 = emit_set_continuation_for_label(State4, ContLabel),
-    State6 = call_primitive_last(State5, ?PRIM_SCHEDULE_NEXT_CP, [ctx, jit_state]),
+    State6 = call_primitive_last(State5, ?PRIM_SCHEDULE_NEXT_CP, [ctx, jit_state, Live]),
     State7 = emit(State6, jit_wasm32_asm:end_()),
     State8 = free_native_register(State7, TempLocal),
     %% Non-yield path: also go to ContLabel
@@ -1242,7 +1242,7 @@ decrement_reductions_and_maybe_schedule_next(State0) ->
         regs = jit_regs:set_masks(Regs1, AllFree, 0)
     }.
 
-call_or_schedule_next(State0, Label) ->
+call_or_schedule_next(State0, Label, Live) ->
     %% WASM: Split the function at the call site.
 
     %% Allocate a new label number for the continuation
@@ -1254,7 +1254,7 @@ call_or_schedule_next(State0, Label) ->
     State2 = emit_set_cp_for_label(State1, ContLabel),
 
     %% Do the call (sets continuation for scheduling, then jumps)
-    State3 = call_only_or_schedule_next(State2, Label),
+    State3 = call_only_or_schedule_next(State2, Label, Live),
 
     %% Split: close current function, open continuation function
     #state{
@@ -1279,7 +1279,7 @@ call_or_schedule_next(State0, Label) ->
         regs = jit_regs:set_masks(Regs1, AllFree, 0)
     }.
 
-call_only_or_schedule_next(State0, Label) ->
+call_only_or_schedule_next(State0, Label, Live) ->
     {State1, TempLocal} = alloc_local(State0),
     %% Decrement reductions
     Code = <<
@@ -1300,7 +1300,7 @@ call_only_or_schedule_next(State0, Label) ->
     %% If zero: set continuation and schedule
     State3 = emit(State2, jit_wasm32_asm:if_(jit_wasm32_asm:blocktype_void())),
     State4 = emit_set_continuation_for_label(State3, Label),
-    State5 = call_primitive_last(State4, ?PRIM_SCHEDULE_NEXT_CP, [ctx, jit_state]),
+    State5 = call_primitive_last(State4, ?PRIM_SCHEDULE_NEXT_CP, [ctx, jit_state, Live]),
     State6 = emit(State5, jit_wasm32_asm:end_()),
     State7 = free_native_register(State6, TempLocal),
     %% If not zero: jump to label

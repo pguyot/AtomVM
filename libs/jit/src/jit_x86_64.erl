@@ -120,9 +120,9 @@
     allocate_frame_fast/2,
     term_from_float_inline/2,
     supports_vm_reg_cond/0,
-    decrement_reductions_and_maybe_schedule_next/1,
-    call_or_schedule_next/2,
-    call_only_or_schedule_next/2,
+    decrement_reductions_and_maybe_schedule_next/2,
+    call_or_schedule_next/3,
+    call_only_or_schedule_next/3,
     call_func_ptr/3,
     return_labels_and_lines/2,
     add_label/2,
@@ -4801,9 +4801,10 @@ read_fp_regs_ptr(
         Reg
     }.
 
--spec decrement_reductions_and_maybe_schedule_next(state()) -> state().
+-spec decrement_reductions_and_maybe_schedule_next(state(), non_neg_integer()) -> state().
 decrement_reductions_and_maybe_schedule_next(
-    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State0
+    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State0,
+    Live
 ) ->
     Avail = jit_regs:available_regs(Regs0),
     Temp = first_avail(Avail),
@@ -4816,7 +4817,7 @@ decrement_reductions_and_maybe_schedule_next(
     Code = <<I1/binary, I2/binary, I3/binary, I4/binary>>,
     Stream1 = StreamModule:append(Stream0, Code),
     State1 = State0#state{stream = Stream1, regs = Regs1},
-    State2 = call_primitive_last(State1, ?PRIM_SCHEDULE_NEXT_CP, [ctx, jit_state]),
+    State2 = call_primitive_last(State1, ?PRIM_SCHEDULE_NEXT_CP, [ctx, jit_state, Live]),
     % Rewrite jumps
     #state{stream = Stream2} = State2,
     NewOffset = StreamModule:offset(Stream2),
@@ -4832,15 +4833,16 @@ decrement_reductions_and_maybe_schedule_next(
     %% (preserved by invalidate_all) and drop any cached contents.
     State2#state{stream = Stream4, regs = jit_regs:invalidate_all(State1#state.regs)}.
 
--spec call_or_schedule_next(state(), non_neg_integer()) -> state().
-call_or_schedule_next(State0, Label) ->
+-spec call_or_schedule_next(state(), non_neg_integer(), non_neg_integer()) -> state().
+call_or_schedule_next(State0, Label, Live) ->
     {State1, RewriteOffset} = set_cp(State0),
-    State2 = call_only_or_schedule_next(State1, Label),
+    State2 = call_only_or_schedule_next(State1, Label, Live),
     rewrite_cp_offset(State2, RewriteOffset).
 
 call_only_or_schedule_next(
     StateP,
-    Label
+    Label,
+    Live
 ) ->
     %% Both the hot jump and the reschedule resume by reading ctx->x at
     %% Label: pendings the target reads keep their store.
@@ -4882,7 +4884,7 @@ call_only_or_schedule_next(
             }
     end,
     State2 = set_continuation_to_label(State1, Label),
-    call_primitive_last(State2, ?PRIM_SCHEDULE_NEXT_CP, [ctx, jit_state]).
+    call_primitive_last(State2, ?PRIM_SCHEDULE_NEXT_CP, [ctx, jit_state, Live]).
 
 call_primitive_with_cp(State0, Primitive, Args) ->
     {State1, RewriteOffset} = set_cp(State0),

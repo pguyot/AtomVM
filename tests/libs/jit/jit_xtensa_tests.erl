@@ -2507,7 +2507,7 @@ ldr_y_reg_invalidates_hidden_temp_cache_test() ->
 decrement_reductions_invalidates_cache_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, a15} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
-    State2 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State1),
+    State2 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State1, 2#1),
     %% After schedule_next, cache must be invalidated: a fresh load is emitted.
     {State3, a14} = ?BACKEND:move_to_native_register(State2, {x_reg, 0}),
     Stream = ?BACKEND:stream(State3),
@@ -2516,9 +2516,9 @@ decrement_reductions_invalidates_cache_test() ->
         "   3:	0223e2        	l32i	a14, a3, 8\n"
         "   6:	ffcee2        	addi	a14, a14, -1\n"
         "   9:	0263e2        	s32i	a14, a3, 8\n"
-        "   c:	029e56        	bnez	a14, 0x39\n"
+        "   c:	02ce56        	bnez	a14, 0x3c\n"
         "   f:	0423e2        	l32i	a14, a3, 16\n"
-        "  12:	36a082        	movi	a8, 54\n"
+        "  12:	39a082        	movi	a8, 57\n"
         "  15:	0020f0        	nop\n"
         "  18:	0020f0        	nop\n"
         "  1b:	0020f0        	nop\n"
@@ -2528,11 +2528,12 @@ decrement_reductions_invalidates_cache_test() ->
         "  27:	0224f2        	l32i	a15, a4, 8\n"
         "  2a:	02ad      	mov.n	a10, a2\n"
         "  2c:	03bd      	mov.n	a11, a3\n"
-        "  2e:	000fe0        	excw\n"
-        "  31:	0a2d      	mov.n	a2, a10\n"
-        "  33:	000090        	excw\n"
-        "  36:	00c136        	excw\n"
-        "  39:	0b22e2        	l32i	a14, a2, 44"
+        "  2e:	01a0c2        	movi	a12, 1\n"
+        "  31:	000fe0        	callx8	a15\n"
+        "  34:	0a2d      	mov.n	a2, a10\n"
+        "  36:	000090        	retw\n"
+        "  39:	00c136        	entry	a1, 96\n"
+        "  3c:	0b22e2        	l32i	a14, a2, 44"
     >>,
     ?assertStream(xtensa, Dump, Stream).
 

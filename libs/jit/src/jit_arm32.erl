@@ -91,9 +91,9 @@
     mul_overflow/3,
     supports_div/1,
     supports_fp/1,
-    decrement_reductions_and_maybe_schedule_next/1,
-    call_or_schedule_next/2,
-    call_only_or_schedule_next/2,
+    decrement_reductions_and_maybe_schedule_next/2,
+    call_or_schedule_next/3,
+    call_only_or_schedule_next/3,
     call_ext_with_cp_direct/4,
     call_ext_last_direct/5,
     call_fun_with_cp_direct/3,
@@ -4320,11 +4320,12 @@ supports_fp(_State) -> false.
 %% When reductions != 0, branch past the prolog directly to the function body.
 %% When reductions == 0, schedule next process; on resume, execute the prolog
 %% then continue to the function body.
--spec decrement_reductions_and_maybe_schedule_next(state()) -> state().
+-spec decrement_reductions_and_maybe_schedule_next(state(), non_neg_integer()) -> state().
 decrement_reductions_and_maybe_schedule_next(
     #state{
         stream_module = StreamModule, stream = Stream0, regs = Regs0
-    } = State0
+    } = State0,
+    Live
 ) ->
     Avail = jit_regs:available_regs(Regs0),
     Temp = first_avail(Avail),
@@ -4344,7 +4345,7 @@ decrement_reductions_and_maybe_schedule_next(
     % Append the instructions to the stream
     Stream2 = StreamModule:append(Stream1, <<I4/binary, I5/binary, I6/binary>>),
     State1 = State0#state{stream = Stream2},
-    State2 = call_primitive_last(State1, ?PRIM_SCHEDULE_NEXT_CP, [ctx, jit_state]),
+    State2 = call_primitive_last(State1, ?PRIM_SCHEDULE_NEXT_CP, [ctx, jit_state, Live]),
     % No prologue at the continuation point: the dispatch loop owns saving
     % r4-r6 and r11, and re-seeds the pinned registers on re-entry.
     #state{stream = Stream3} = State2,
@@ -4362,15 +4363,16 @@ decrement_reductions_and_maybe_schedule_next(
     %% schedule_next clobbers caller-saved regs; invalidate cache at continuation.
     State2#state{stream = Stream5, regs = jit_regs:invalidate_all(State1#state.regs)}.
 
--spec call_or_schedule_next(state(), non_neg_integer()) -> state().
-call_or_schedule_next(State0, Label) ->
+-spec call_or_schedule_next(state(), non_neg_integer(), non_neg_integer()) -> state().
+call_or_schedule_next(State0, Label, Live) ->
     {State1, RewriteOffset, TempReg} = set_cp(State0),
-    State2 = call_only_or_schedule_next(State1, Label),
+    State2 = call_only_or_schedule_next(State1, Label, Live),
     rewrite_cp_offset(State2, RewriteOffset, TempReg).
 
 call_only_or_schedule_next(
     StateP,
-    Label
+    Label,
+    Live
 ) ->
     %% Both the hot jump and the reschedule resume by reading ctx->x at
     %% Label: pendings the target reads keep their store.
@@ -4408,7 +4410,7 @@ call_only_or_schedule_next(
                 }
         end,
     State5 = set_continuation_to_label(State4, Label),
-    call_primitive_last(State5, ?PRIM_SCHEDULE_NEXT_CP, [ctx, jit_state]).
+    call_primitive_last(State5, ?PRIM_SCHEDULE_NEXT_CP, [ctx, jit_state, Live]).
 
 %% @doc Emit a call to a primitive with continuation point. Sets CP before
 %% calling, then rewrites the CP offset after the call returns.

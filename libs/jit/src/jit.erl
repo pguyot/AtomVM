@@ -146,6 +146,9 @@
     %% never observed before being overwritten. emit_pass skips them
     %% entirely — smaller and faster code on every backend.
     dead_moves = #{} :: #{non_neg_integer() => true},
+    %% Mask of the x registers that are read from every label, from
+    %% jit_liveness:analysis/1 (see live_at_label/3).
+    live_masks = #{} :: #{non_neg_integer() => non_neg_integer()},
     %% Size of the opcode stream, to turn a match context tail size into
     %% the current opcode's byte offset.
     code_size = 0 :: non_neg_integer(),
@@ -315,6 +318,7 @@ compile0(
         live_capable = LiveCapable,
         hot_capable = HotCapable,
         dead_moves = DeadMoves,
+        live_masks = LiveMasks,
         frame_states = FrameStates,
         code_size = byte_size(Opcodes),
         line_offsets = [],
@@ -639,10 +643,10 @@ emit_pass(
 emit_pass(<<?OP_CALL, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
     assert_frame(framed, State0),
-    {_Arity, Rest1} = decode_literal(Rest0),
+    {Arity, Rest1} = decode_literal(Rest0),
     {Label, Rest2} = decode_label(Rest1),
-    ?TRACE("OP_CALL ~p, ~p\n", [_Arity, Label]),
-    MSt1 = MMod:call_or_schedule_next(MSt0, Label),
+    ?TRACE("OP_CALL ~p, ~p\n", [Arity, Label]),
+    MSt1 = MMod:call_or_schedule_next(MSt0, Label, live_at_label(Label, Arity, State0)),
     ?ASSERT_ALL_NATIVE_FREE(MSt1),
     emit_pass(Rest2, MMod, MSt1, State0);
 % 5
@@ -654,15 +658,16 @@ emit_pass(
 ) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
     assert_frame(framed, State0),
-    {_Arity, Rest1} = decode_literal(Rest0),
+    {Arity, Rest1} = decode_literal(Rest0),
     {Label, Rest2} = decode_label(Rest1),
     {NWords, Rest3} = decode_literal(Rest2),
-    ?TRACE("OP_CALL_LAST ~p, ~p, ~p\n", [_Arity, Label, NWords]),
+    ?TRACE("OP_CALL_LAST ~p, ~p, ~p\n", [Arity, Label, NWords]),
+    Live = live_at_label(Label, Arity, State0),
     TailCacheKey0 = {op_call_last, NWords, Label},
     %% Backends with loop-header residency (set_live_masks) may open the
     %% call_only block with a site-specific register reconciliation; the
     %% whole-op block is then not re-enterable from another site. Only the
-    %% inner {op_call_only, Label} block is shared there — its entry is
+    %% inner {op_call_only, Label, Live} block is shared there — its entry is
     %% intercepted by the backend's jump_to_offset, which emits the
     %% reusing site's own reconciliation.
     case (not HotCapable) andalso tail_cache_find(TailCacheKey0, TC) of
@@ -671,7 +676,7 @@ emit_pass(
             MSt1 = MMod:move_to_cp(MSt0, {y_reg, NWords}),
             % The saved cp occupies one stack slot on 64-bit, two on 32-bit.
             MSt2 = MMod:increment_sp(MSt1, NWords + (8 div MMod:word_size())),
-            TailCacheKey1 = {op_call_only, Label},
+            TailCacheKey1 = {op_call_only, Label, Live},
             TC0 =
                 case HotCapable of
                     true -> TC;
@@ -680,7 +685,7 @@ emit_pass(
             case tail_cache_find(TailCacheKey1, TC) of
                 false ->
                     Offset1 = MMod:offset(MSt2),
-                    MSt3 = MMod:call_only_or_schedule_next(MSt2, Label),
+                    MSt3 = MMod:call_only_or_schedule_next(MSt2, Label, Live),
                     State1 = State0#state{
                         tail_cache = tail_cache_store(TailCacheKey1, Offset1, TC0)
                     };
@@ -698,14 +703,15 @@ emit_pass(
 emit_pass(<<?OP_CALL_ONLY, Rest0/binary>>, MMod, MSt0, #state{tail_cache = TC} = State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
     assert_frame(frameless, State0),
-    {_Arity, Rest1} = decode_literal(Rest0),
+    {Arity, Rest1} = decode_literal(Rest0),
     {Label, Rest2} = decode_label(Rest1),
-    ?TRACE("OP_CALL_ONLY ~p, ~p\n", [_Arity, Label]),
-    TailCacheKey = {op_call_only, Label},
+    ?TRACE("OP_CALL_ONLY ~p, ~p\n", [Arity, Label]),
+    Live = live_at_label(Label, Arity, State0),
+    TailCacheKey = {op_call_only, Label, Live},
     case tail_cache_find(TailCacheKey, TC) of
         false ->
             Offset = MMod:offset(MSt0),
-            MSt1 = MMod:call_only_or_schedule_next(MSt0, Label),
+            MSt1 = MMod:call_only_or_schedule_next(MSt0, Label, Live),
             State1 = State0#state{tail_cache = tail_cache_store(TailCacheKey, Offset, TC)};
         {TailCacheKey, Offset} ->
             MSt1 = MMod:jump_to_offset(MSt0, Offset),
@@ -720,7 +726,7 @@ emit_pass(<<?OP_CALL_EXT, Rest0/binary>>, MMod, MSt0, State0) ->
     {Arity, Rest1} = decode_literal(Rest0),
     {Index, Rest2} = decode_literal(Rest1),
     ?TRACE("OP_CALL_EXT ~p, ~p\n", [Arity, Index]),
-    MSt1 = MMod:decrement_reductions_and_maybe_schedule_next(MSt0),
+    MSt1 = MMod:decrement_reductions_and_maybe_schedule_next(MSt0, live_args(Arity)),
     State1 = record_continuation_line(MMod, MSt1, State0),
     MSt2 = call_ext_with_cp(MMod, MSt1, Arity, Index, ?CALL_EXT_NO_DEALLOC_MFA),
     ?ASSERT_ALL_NATIVE_FREE(MSt2),
@@ -733,7 +739,7 @@ emit_pass(<<?OP_CALL_EXT_LAST, Rest0/binary>>, MMod, MSt0, State0) ->
     {Index, Rest2} = decode_literal(Rest1),
     {NWords, Rest3} = decode_literal(Rest2),
     ?TRACE("OP_CALL_EXT_LAST ~p, ~p, ~p\n", [Arity, Index, NWords]),
-    MSt1 = MMod:decrement_reductions_and_maybe_schedule_next(MSt0),
+    MSt1 = MMod:decrement_reductions_and_maybe_schedule_next(MSt0, live_args(Arity)),
     State1 = record_continuation_line(MMod, MSt1, State0),
     MSt2 = call_ext_last(MMod, MSt1, Arity, Index, NWords),
     ?ASSERT_ALL_NATIVE_FREE(MSt2),
@@ -1342,11 +1348,13 @@ emit_pass(<<?OP_JUMP, Rest0/binary>>, MMod, MSt0, #state{tail_cache = TC} = Stat
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
     {Label, Rest1} = decode_label(Rest0),
     ?TRACE("OP_JUMP ~p\n", [Label]),
-    TailCacheKey = {op_call_only, Label},
+    %% The x registers that are live are not known, only some that are not.
+    Live = ?LIVE_UNKNOWN,
+    TailCacheKey = {op_call_only, Label, Live},
     case tail_cache_find(TailCacheKey, TC) of
         false ->
             Offset = MMod:offset(MSt0),
-            MSt1 = MMod:call_only_or_schedule_next(MSt0, Label),
+            MSt1 = MMod:call_only_or_schedule_next(MSt0, Label, Live),
             ?ASSERT_ALL_NATIVE_FREE(MSt1),
             emit_pass(Rest1, MMod, MSt1, State0#state{
                 tail_cache = tail_cache_store(TailCacheKey, Offset, TC)
@@ -1550,7 +1558,7 @@ emit_pass(<<?OP_CALL_FUN, Rest0/binary>>, MMod, MSt0, State0) ->
     assert_frame(framed, State0),
     {ArgsCount, Rest1} = decode_literal(Rest0),
     ?TRACE("OP_CALL_FUN ~p\n", [ArgsCount]),
-    MSt1 = MMod:decrement_reductions_and_maybe_schedule_next(MSt0),
+    MSt1 = MMod:decrement_reductions_and_maybe_schedule_next(MSt0, live_args(ArgsCount + 1)),
     State1a = record_continuation_line(MMod, MSt1, State0),
     {MSt2, FuncReg} = read_any_xreg(ArgsCount, MMod, MSt1),
     {MSt3, Reg} = verify_is_function(FuncReg, MMod, MSt2),
@@ -1573,7 +1581,7 @@ emit_pass(<<?OP_CALL_EXT_ONLY, Rest0/binary>>, MMod, MSt0, State0) ->
     {Arity, Rest1} = decode_literal(Rest0),
     {Index, Rest2} = decode_literal(Rest1),
     ?TRACE("OP_CALL_EXT_ONLY ~p, ~p\n", [Arity, Index]),
-    MSt1 = MMod:decrement_reductions_and_maybe_schedule_next(MSt0),
+    MSt1 = MMod:decrement_reductions_and_maybe_schedule_next(MSt0, live_args(Arity)),
     State1 = record_continuation_line(MMod, MSt1, State0),
     MSt2 = call_ext_last(MMod, MSt1, Arity, Index, ?CALL_EXT_NO_DEALLOC),
     ?ASSERT_ALL_NATIVE_FREE(MSt2),
@@ -1741,7 +1749,7 @@ emit_pass(<<?OP_APPLY, Rest0/binary>>, MMod, MSt0, State0) ->
     assert_frame(framed, State0),
     {Arity, Rest1} = decode_literal(Rest0),
     ?TRACE("OP_APPLY ~p\n", [Arity]),
-    MSt1 = MMod:decrement_reductions_and_maybe_schedule_next(MSt0),
+    MSt1 = MMod:decrement_reductions_and_maybe_schedule_next(MSt0, live_args(Arity + 2)),
     State1a = record_continuation_line(MMod, MSt1, State0),
     {MSt2, Module} = read_any_xreg(Arity, MMod, MSt1),
     {MSt3, Function} = read_any_xreg(Arity + 1, MMod, MSt2),
@@ -1759,7 +1767,7 @@ emit_pass(<<?OP_APPLY_LAST, Rest0/binary>>, MMod, MSt0, State0) ->
     {Arity, Rest1} = decode_literal(Rest0),
     {NWords, Rest2} = decode_literal(Rest1),
     ?TRACE("OP_APPLY_LAST ~p, ~p\n", [Arity, NWords]),
-    MSt1 = MMod:decrement_reductions_and_maybe_schedule_next(MSt0),
+    MSt1 = MMod:decrement_reductions_and_maybe_schedule_next(MSt0, live_args(Arity + 2)),
     State1 = record_continuation_line(MMod, MSt1, State0),
     {MSt2, Module} = read_any_xreg(Arity, MMod, MSt1),
     {MSt3, Function} = read_any_xreg(Arity + 1, MMod, MSt2),
@@ -3327,7 +3335,8 @@ emit_pass(<<?OP_CALL_FUN2, Rest0/binary>>, MMod, MSt0, State0) ->
     ?TRACE("OP_CALL_FUN2 ~p, ~p\n", [Tag, ArgsCount]),
     % We ignore Tag (could be literal 0 or atom unsafe)
     MSt2 = MMod:free_native_registers(MSt1, [Tag]),
-    MSt3 = MMod:decrement_reductions_and_maybe_schedule_next(MSt2),
+    Live = live_args(ArgsCount) bor live_operand(Rest2),
+    MSt3 = MMod:decrement_reductions_and_maybe_schedule_next(MSt2, Live),
     State1 = record_continuation_line(MMod, MSt3, State0),
     {MSt4, Fun, Rest3} = decode_typed_compact_term(Rest2, MMod, MSt3, State1),
     {MSt5, Reg} = verify_is_function(Fun, MMod, MSt4),
@@ -10113,6 +10122,25 @@ decode_typed_compact_term(<<?COMPACT_EXTENDED_TYPED_REGISTER, Rest0/binary>>, MM
     {MSt1, {typed, Dest, Type}, Rest2};
 decode_typed_compact_term(Other, MMod, MSt, State) ->
     decode_compact_term(Other, MMod, MSt, State).
+
+%% Masks of live x registers for ?PRIM_SCHEDULE_NEXT_CP. A collection takes these
+%% registers as roots, so each of them must have been stored. The masks of
+%% jit_liveness are not enough for that: when in doubt, they include a register.
+%% They are only used to exclude arguments here, as all arguments are written by
+%% the caller.
+live_args(Count) ->
+    ((1 bsl Count) - 1) band ?LIVE_MASK.
+
+%% An argument that is not read from the label on may not have been stored.
+live_at_label(Label, Arity, #state{live_masks = Masks}) ->
+    maps:get(Label, Masks, ?LIVE_MASK) band live_args(Arity).
+
+live_operand(<<?COMPACT_EXTENDED_TYPED_REGISTER, Rest/binary>>) ->
+    live_operand(Rest);
+live_operand(<<RegIndex:4, ?COMPACT_XREG:4, _Rest/binary>>) ->
+    1 bsl RegIndex;
+live_operand(_YRegisterOrLiteral) ->
+    0.
 
 %% Decode an operand of an exact comparison. Type information is for registers:
 %% an atom that is loaded from the table of the module is in a native register,

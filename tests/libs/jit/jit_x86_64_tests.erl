@@ -359,47 +359,49 @@ if_block_cond_and_neq_no_scratch_reg_test() ->
 
 call_ext_only_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
-    State1 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State0),
+    State1 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State0, 2#1),
     State2 = ?BACKEND:call_primitive_last(State1, ?PRIM_CALL_EXT, [ctx, jit_state, 2, 2, -1]),
     Stream = ?BACKEND:stream(State2),
     Dump =
         <<
             "   0:	41 ff 4d 10          	decl   0x10(%r13)\n"
-            "   4:	75 16                	jne    0x1c\n"
-            "   6:	48 8d 05 0f 00 00 00 	lea    0xf(%rip),%rax        # 0x1c\n"
+            "   4:	75 1b                	jne    0x21\n"
+            "   6:	48 8d 05 14 00 00 00 	lea    0x14(%rip),%rax        # 0x21\n"
             "   d:	49 89 45 08          	mov    %rax,0x8(%r13)\n"
-            "  11:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-            "  15:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-            "  19:	ff 63 10             	jmp    *0x10(%rbx)\n"
-            "  1c:	bf 02 00 00 00       	mov    $0x2,%edi\n"
-            "  21:	48 89 fe             	mov    %rdi,%rsi\n"
-            "  24:	48 c7 c2 ff ff ff ff 	mov    $0xffffffffffffffff,%rdx\n"
-            "  2b:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-            "  2f:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-            "  33:	ff 63 20             	jmp    *0x20(%rbx)"
+            "  11:	bf 01 00 00 00       	mov    $0x1,%edi\n"
+            "  16:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+            "  1a:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+            "  1e:	ff 63 10             	jmp    *0x10(%rbx)\n"
+            "  21:	bf 02 00 00 00       	mov    $0x2,%edi\n"
+            "  26:	48 89 fe             	mov    %rdi,%rsi\n"
+            "  29:	48 c7 c2 ff ff ff ff 	mov    $0xffffffffffffffff,%rdx\n"
+            "  30:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+            "  34:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+            "  38:	ff 63 20             	jmp    *0x20(%rbx)"
         >>,
     ?assertStream(x86_64, Dump, Stream).
 
 call_ext_last_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
-    State1 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State0),
+    State1 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State0, 2#1),
     State2 = ?BACKEND:call_primitive_last(State1, ?PRIM_CALL_EXT, [ctx, jit_state, 2, 2, 10]),
     Stream = ?BACKEND:stream(State2),
     Dump =
         <<
             "   0:	41 ff 4d 10          	decl   0x10(%r13)\n"
-            "   4:	75 16                	jne    0x1c\n"
-            "   6:	48 8d 05 0f 00 00 00 	lea    0xf(%rip),%rax        # 0x1c\n"
+            "   4:	75 1b                	jne    0x21\n"
+            "   6:	48 8d 05 14 00 00 00 	lea    0x14(%rip),%rax        # 0x21\n"
             "   d:	49 89 45 08          	mov    %rax,0x8(%r13)\n"
-            "  11:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-            "  15:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-            "  19:	ff 63 10             	jmp    *0x10(%rbx)\n"
-            "  1c:	bf 02 00 00 00       	mov    $0x2,%edi\n"
-            "  21:	48 89 fe             	mov    %rdi,%rsi\n"
-            "  24:	ba 0a 00 00 00       	mov    $0xa,%edx\n"
-            "  29:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-            "  2d:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-            "  31:	ff 63 20             	jmp    *0x20(%rbx)"
+            "  11:	bf 01 00 00 00       	mov    $0x1,%edi\n"
+            "  16:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+            "  1a:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+            "  1e:	ff 63 10             	jmp    *0x10(%rbx)\n"
+            "  21:	bf 02 00 00 00       	mov    $0x2,%edi\n"
+            "  26:	48 89 fe             	mov    %rdi,%rsi\n"
+            "  29:	ba 0a 00 00 00       	mov    $0xa,%edx\n"
+            "  2e:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+            "  32:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+            "  36:	ff 63 20             	jmp    *0x20(%rbx)"
         >>,
     ?assertStream(x86_64, Dump, Stream).
 
@@ -1516,7 +1518,7 @@ call_only_or_schedule_next_and_label_relocation_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:jump_table(State0, 2),
     State2 = ?BACKEND:add_label(State1, 1),
-    State3 = ?BACKEND:call_only_or_schedule_next(State2, 2),
+    State3 = ?BACKEND:call_only_or_schedule_next(State2, 2, 2#1),
     State4 = ?BACKEND:add_label(State3, 2),
     State5 = ?BACKEND:call_primitive_last(State4, 0, [ctx, jit_state]),
     % OP_INT_CALL_END
@@ -1526,23 +1528,24 @@ call_only_or_schedule_next_and_label_relocation_test() ->
     Stream = ?BACKEND:stream(State8),
     Dump =
         <<
-            "   0:	e9 35 00 00 00       	jmp    0x3a\n"
+            "   0:	e9 3a 00 00 00       	jmp    0x3f\n"
             "   5:	e9 05 00 00 00       	jmp    0xf\n"
-            "   a:	e9 21 00 00 00       	jmp    0x30\n"
+            "   a:	e9 26 00 00 00       	jmp    0x35\n"
             "   f:	41 ff 4d 10          	decl   0x10(%r13)\n"
             "  13:	74 05                	je     0x1a\n"
-            "  15:	e9 16 00 00 00       	jmp    0x30\n"
-            "  1a:	48 8d 05 0f 00 00 00 	lea    0xf(%rip),%rax        # 0x30\n"
+            "  15:	e9 1b 00 00 00       	jmp    0x35\n"
+            "  1a:	48 8d 05 14 00 00 00 	lea    0x14(%rip),%rax        # 0x35\n"
             "  21:	49 89 45 08          	mov    %rax,0x8(%r13)\n"
-            "  25:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-            "  29:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-            "  2d:	ff 63 10             	jmp    *0x10(%rbx)\n"
-            "  30:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-            "  34:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-            "  38:	ff 23                	jmp    *(%rbx)\n"
-            "  3a:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-            "  3e:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-            "  42:	ff 63 08             	jmp    *0x8(%rbx)"
+            "  25:	bf 01 00 00 00       	mov    $0x1,%edi\n"
+            "  2a:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+            "  2e:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+            "  32:	ff 63 10             	jmp    *0x10(%rbx)\n"
+            "  35:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+            "  39:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+            "  3d:	ff 23                	jmp    *(%rbx)\n"
+            "  3f:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+            "  43:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+            "  47:	ff 63 08             	jmp    *0x8(%rbx)"
         >>,
     ?assertStream(x86_64, Dump, Stream).
 
@@ -1551,7 +1554,7 @@ call_only_or_schedule_next_known_label_test() ->
     State1 = ?BACKEND:jump_table(State0, 2),
     State2 = ?BACKEND:add_label(State1, 1),
     State3 = ?BACKEND:add_label(State2, 2, 16#2a),
-    State4 = ?BACKEND:call_only_or_schedule_next(State3, 2),
+    State4 = ?BACKEND:call_only_or_schedule_next(State3, 2, 2#1),
     State5 = ?BACKEND:call_primitive_last(State4, 0, [ctx, jit_state]),
     % OP_INT_CALL_END
     State6 = ?BACKEND:add_label(State5, 0),
@@ -1560,7 +1563,7 @@ call_only_or_schedule_next_known_label_test() ->
     Stream = ?BACKEND:stream(State8),
     Dump =
         <<
-            "   0:	e9 35 00 00 00       	jmp    0x3a\n"
+            "   0:	e9 3a 00 00 00       	jmp    0x3f\n"
             "   5:	e9 05 00 00 00       	jmp    0xf\n"
             "   a:	e9 1b 00 00 00       	jmp    0x2a\n"
             "   f:	41 ff 4d 10          	decl   0x10(%r13)\n"
@@ -1568,15 +1571,16 @@ call_only_or_schedule_next_known_label_test() ->
             "  15:	e9 10 00 00 00       	jmp    0x2a\n"
             "  1a:	48 8d 05 09 00 00 00 	lea    0x9(%rip),%rax        # 0x2a\n"
             "  21:	49 89 45 08          	mov    %rax,0x8(%r13)\n"
-            "  25:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-            "  29:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-            "  2d:	ff 63 10             	jmp    *0x10(%rbx)\n"
-            "  30:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-            "  34:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-            "  38:	ff 23                	jmp    *(%rbx)\n"
-            "  3a:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-            "  3e:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-            "  42:	ff 63 08             	jmp    *0x8(%rbx)"
+            "  25:	bf 01 00 00 00       	mov    $0x1,%edi\n"
+            "  2a:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+            "  2e:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+            "  32:	ff 63 10             	jmp    *0x10(%rbx)\n"
+            "  35:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+            "  39:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+            "  3d:	ff 23                	jmp    *(%rbx)\n"
+            "  3f:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+            "  43:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+            "  47:	ff 63 08             	jmp    *0x8(%rbx)"
         >>,
     ?assertStream(x86_64, Dump, Stream).
 
@@ -1815,35 +1819,36 @@ call_primitive_with_cp_resumes_reachable_test() ->
 
 call_ext_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
-    State1 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State0),
+    State1 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State0, 2#1),
     State2 = ?BACKEND:call_primitive_with_cp(State1, 4, [ctx, jit_state, 2, 5, -1]),
     ?BACKEND:assert_all_native_free(State2),
     Stream = ?BACKEND:stream(State2),
     Dump = <<
         "   0:	41 ff 4d 10          	decl   0x10(%r13)\n"
-        "   4:	75 16                	jne    0x1c\n"
-        "   6:	48 8d 05 0f 00 00 00 	lea    0xf(%rip),%rax        # 0x1c\n"
+        "   4:	75 1b                	jne    0x21\n"
+        "   6:	48 8d 05 14 00 00 00 	lea    0x14(%rip),%rax        # 0x21\n"
         "   d:	49 89 45 08          	mov    %rax,0x8(%r13)\n"
-        "  11:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-        "  15:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-        "  19:	ff 63 10             	jmp    *0x10(%rbx)\n"
-        "  1c:	49 8b 45 00          	mov    0x0(%r13),%rax\n"
-        "  20:	8b 00                	mov    (%rax),%eax\n"
-        "  22:	48 c1 e0 18          	shl    $0x18,%rax\n"
-        "  26:	48 0d 3c 01 00 00    	or     $0x13c,%rax\n"
-        "  2c:	49 89 86 e0 00 00 00 	mov    %rax,0xe0(%r14)\n"
-        "  33:	bf 02 00 00 00       	mov    $0x2,%edi\n"
-        "  38:	be 05 00 00 00       	mov    $0x5,%esi\n"
-        "  3d:	48 c7 c2 ff ff ff ff 	mov    $0xffffffffffffffff,%rdx\n"
-        "  44:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-        "  48:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-        "  4c:	ff 63 20             	jmp    *0x20(%rbx)"
+        "  11:	bf 01 00 00 00       	mov    $0x1,%edi\n"
+        "  16:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+        "  1a:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+        "  1e:	ff 63 10             	jmp    *0x10(%rbx)\n"
+        "  21:	49 8b 45 00          	mov    0x0(%r13),%rax\n"
+        "  25:	8b 00                	mov    (%rax),%eax\n"
+        "  27:	48 c1 e0 18          	shl    $0x18,%rax\n"
+        "  2b:	48 0d 50 01 00 00    	or     $0x150,%rax\n"
+        "  31:	49 89 86 e0 00 00 00 	mov    %rax,0xe0(%r14)\n"
+        "  38:	bf 02 00 00 00       	mov    $0x2,%edi\n"
+        "  3d:	be 05 00 00 00       	mov    $0x5,%esi\n"
+        "  42:	48 c7 c2 ff ff ff ff 	mov    $0xffffffffffffffff,%rdx\n"
+        "  49:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+        "  4d:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+        "  51:	ff 63 20             	jmp    *0x20(%rbx)"
     >>,
     ?assertStream(x86_64, Dump, Stream).
 
 call_fun_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
-    State1 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State0),
+    State1 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State0, 2#1),
     FuncReg = {x_reg, 0},
     ArgsCount = 0,
     {State2, Reg} = ?BACKEND:move_to_native_register(State1, FuncReg),
@@ -1872,46 +1877,47 @@ call_fun_test() ->
     Stream = ?BACKEND:stream(State9),
     Dump = <<
         "   0:	41 ff 4d 10          	decl   0x10(%r13)\n"
-        "   4:	75 16                	jne    0x1c\n"
-        "   6:	48 8d 05 0f 00 00 00 	lea    0xf(%rip),%rax        # 0x1c\n"
+        "   4:	75 1b                	jne    0x21\n"
+        "   6:	48 8d 05 14 00 00 00 	lea    0x14(%rip),%rax        # 0x21\n"
         "   d:	49 89 45 08          	mov    %rax,0x8(%r13)\n"
-        "  11:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-        "  15:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-        "  19:	ff 63 10             	jmp    *0x10(%rbx)\n"
-        "  1c:	49 8b 46 58          	mov    0x58(%r14),%rax\n"
-        "  20:	49 89 c3             	mov    %rax,%r11\n"
-        "  23:	4d 89 da             	mov    %r11,%r10\n"
-        "  26:	41 80 e2 03          	and    $0x3,%r10b\n"
-        "  2a:	41 80 fa 02          	cmp    $0x2,%r10b\n"
-        "  2e:	0f 84 1b 00 00 00    	je     0x4f\n"
-        "  34:	bf 34 00 00 00       	mov    $0x34,%edi\n"
-        "  39:	be 8b 01 00 00       	mov    $0x18b,%esi\n"
-        "  3e:	4c 89 da             	mov    %r11,%rdx\n"
-        "  41:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-        "  45:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-        "  49:	ff a3 98 00 00 00    	jmp    *0x98(%rbx)\n"
-        "  4f:	49 83 e3 fc          	and    $0xfffffffffffffffc,%r11\n"
-        "  53:	4d 8b 1b             	mov    (%r11),%r11\n"
-        "  56:	4d 89 da             	mov    %r11,%r10\n"
-        "  59:	41 80 e2 3f          	and    $0x3f,%r10b\n"
-        "  5d:	41 80 fa 14          	cmp    $0x14,%r10b\n"
-        "  61:	0f 84 1b 00 00 00    	je     0x82\n"
-        "  67:	bf 67 00 00 00       	mov    $0x67,%edi\n"
-        "  6c:	be 8b 01 00 00       	mov    $0x18b,%esi\n"
-        "  71:	4c 89 da             	mov    %r11,%rdx\n"
-        "  74:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-        "  78:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-        "  7c:	ff a3 98 00 00 00    	jmp    *0x98(%rbx)\n"
-        "  82:	4d 8b 5d 00          	mov    0x0(%r13),%r11\n"
-        "  86:	45 8b 1b             	mov    (%r11),%r11d\n"
-        "  89:	49 c1 e3 18          	shl    $0x18,%r11\n"
-        "  8d:	49 81 cb b8 02 00 00 	or     $0x2b8,%r11\n"
-        "  94:	4d 89 9e e0 00 00 00 	mov    %r11,0xe0(%r14)\n"
-        "  9b:	48 89 c7             	mov    %rax,%rdi\n"
-        "  9e:	31 f6                	xor    %esi,%esi\n"
-        "  a0:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-        "  a4:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-        "  a8:	ff a3 00 01 00 00    	jmp    *0x100(%rbx)"
+        "  11:	bf 01 00 00 00       	mov    $0x1,%edi\n"
+        "  16:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+        "  1a:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+        "  1e:	ff 63 10             	jmp    *0x10(%rbx)\n"
+        "  21:	49 8b 46 58          	mov    0x58(%r14),%rax\n"
+        "  25:	49 89 c3             	mov    %rax,%r11\n"
+        "  28:	4d 89 da             	mov    %r11,%r10\n"
+        "  2b:	41 80 e2 03          	and    $0x3,%r10b\n"
+        "  2f:	41 80 fa 02          	cmp    $0x2,%r10b\n"
+        "  33:	0f 84 1b 00 00 00    	je     0x54\n"
+        "  39:	bf 39 00 00 00       	mov    $0x39,%edi\n"
+        "  3e:	be 8b 01 00 00       	mov    $0x18b,%esi\n"
+        "  43:	4c 89 da             	mov    %r11,%rdx\n"
+        "  46:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+        "  4a:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+        "  4e:	ff a3 98 00 00 00    	jmp    *0x98(%rbx)\n"
+        "  54:	49 83 e3 fc          	and    $0xfffffffffffffffc,%r11\n"
+        "  58:	4d 8b 1b             	mov    (%r11),%r11\n"
+        "  5b:	4d 89 da             	mov    %r11,%r10\n"
+        "  5e:	41 80 e2 3f          	and    $0x3f,%r10b\n"
+        "  62:	41 80 fa 14          	cmp    $0x14,%r10b\n"
+        "  66:	0f 84 1b 00 00 00    	je     0x87\n"
+        "  6c:	bf 6c 00 00 00       	mov    $0x6c,%edi\n"
+        "  71:	be 8b 01 00 00       	mov    $0x18b,%esi\n"
+        "  76:	4c 89 da             	mov    %r11,%rdx\n"
+        "  79:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+        "  7d:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+        "  81:	ff a3 98 00 00 00    	jmp    *0x98(%rbx)\n"
+        "  87:	4d 8b 5d 00          	mov    0x0(%r13),%r11\n"
+        "  8b:	45 8b 1b             	mov    (%r11),%r11d\n"
+        "  8e:	49 c1 e3 18          	shl    $0x18,%r11\n"
+        "  92:	49 81 cb cc 02 00 00 	or     $0x2cc,%r11\n"
+        "  99:	4d 89 9e e0 00 00 00 	mov    %r11,0xe0(%r14)\n"
+        "  a0:	48 89 c7             	mov    %rax,%rdi\n"
+        "  a3:	31 f6                	xor    %esi,%esi\n"
+        "  a5:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+        "  a9:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+        "  ad:	ff a3 00 01 00 00    	jmp    *0x100(%rbx)"
     >>,
     ?assertStream(x86_64, Dump, Stream).
 
@@ -1919,19 +1925,20 @@ decrement_reductions_invalidates_cache_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, Reg} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
     State2 = ?BACKEND:free_native_registers(State1, [Reg]),
-    State3 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State2),
+    State3 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State2, 2#1),
     {State4, Reg} = ?BACKEND:move_to_native_register(State3, {x_reg, 0}),
     Stream = ?BACKEND:stream(State4),
     Dump = <<
         "   0:	49 8b 46 58          	mov    0x58(%r14),%rax\n"
         "   4:	41 ff 4d 10          	decl   0x10(%r13)\n"
-        "   8:	75 16                	jne    0x20\n"
-        "   a:	48 8d 05 0f 00 00 00 	lea    0xf(%rip),%rax        # 0x20\n"
+        "   8:	75 1b                	jne    0x25\n"
+        "   a:	48 8d 05 14 00 00 00 	lea    0x14(%rip),%rax        # 0x25\n"
         "  11:	49 89 45 08          	mov    %rax,0x8(%r13)\n"
-        "  15:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-        "  19:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-        "  1d:	ff 63 10             	jmp    *0x10(%rbx)\n"
-        "  20:	49 8b 46 58          	mov    0x58(%r14),%rax"
+        "  15:	bf 01 00 00 00       	mov    $0x1,%edi\n"
+        "  1a:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+        "  1e:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+        "  22:	ff 63 10             	jmp    *0x10(%rbx)\n"
+        "  25:	49 8b 46 58          	mov    0x58(%r14),%rax"
     >>,
     ?assertStream(x86_64, Dump, Stream).
 

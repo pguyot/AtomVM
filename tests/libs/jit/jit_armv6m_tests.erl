@@ -276,7 +276,7 @@ call_primitive_few_free_regs_test() ->
 
 call_ext_only_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
-    State1 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State0),
+    State1 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State0, 2#1),
     State2 = ?BACKEND:call_primitive_last(State1, ?PRIM_CALL_EXT, [ctx, jit_state, offset, 2, 2, -1]),
     Stream = ?BACKEND:stream(State2),
     Dump = <<
@@ -289,11 +289,11 @@ call_ext_only_test() ->
         "   c:	3701      	adds	r7, #1\n"
         "   e:	6077      	str	r7, [r6, #4]\n"
         "  10:	6897      	ldr	r7, [r2, #8]\n"
-        "  12:	9e05      	ldr	r6, [sp, #20]\n"
-        "  14:	9705      	str	r7, [sp, #20]\n"
-        "  16:	46b6      	mov	lr, r6\n"
-        "  18:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
-        "  1a:	46c0      	nop			; (mov r8, r8)\n"
+        "  12:	2201      	movs	r2, #1\n"
+        "  14:	9e05      	ldr	r6, [sp, #20]\n"
+        "  16:	9705      	str	r7, [sp, #20]\n"
+        "  18:	46b6      	mov	lr, r6\n"
+        "  1a:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
         "  1c:	b5f2      	push	{r1, r4, r5, r6, r7, lr}\n"
         "  1e:	6917      	ldr	r7, [r2, #16]\n"
         "  20:	b082      	sub	sp, #8\n"
@@ -315,41 +315,43 @@ call_ext_only_unaligned_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
     %% First do a 2-byte instruction to create unaligned start
     State1 = ?BACKEND:move_to_vm_register(State0, r1, {ptr, r3}),
-    State2 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State1),
+    State2 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State1, 2#1),
     State3 = ?BACKEND:call_primitive_last(State2, ?PRIM_CALL_EXT, [ctx, jit_state, offset, 2, 2, -1]),
     Stream = ?BACKEND:stream(State3),
     Dump = <<
         % State1 = ?BACKEND:move_to_vm_register(State0, r1, {ptr, r3}),
         "   0:	6019      	str	r1, [r3, #0]\n"
-        % State2 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State1),
+        % State2 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State1, 2#1),
         "   2:	9e00      	ldr	r6, [sp, #0]\n"
         "   4:	68b7      	ldr	r7, [r6, #8]\n"
         "   6:	3f01      	subs	r7, #1\n"
         "   8:	60b7      	str	r7, [r6, #8]\n"
-        "   a:	d108      	bne.n	0x1e\n"
-        "   c:	a703      	add	r7, pc, #12	; (adr r7, 0x1c)\n"
+        "   a:	d10a      	bne.n	0x22\n"
+        "   c:	a704      	add	r7, pc, #16	; (adr r7, 0x20)\n"
         "   e:	3701      	adds	r7, #1\n"
         "  10:	6077      	str	r7, [r6, #4]\n"
         "  12:	6897      	ldr	r7, [r2, #8]\n"
-        "  14:	9e05      	ldr	r6, [sp, #20]\n"
-        "  16:	9705      	str	r7, [sp, #20]\n"
-        "  18:	46b6      	mov	lr, r6\n"
-        "  1a:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
-        "  1c:	b5f2      	push	{r1, r4, r5, r6, r7, lr}\n"
+        "  14:	2201      	movs	r2, #1\n"
+        "  16:	9e05      	ldr	r6, [sp, #20]\n"
+        "  18:	9705      	str	r7, [sp, #20]\n"
+        "  1a:	46b6      	mov	lr, r6\n"
+        "  1c:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
+        "  1e:	46c0      	nop			; (mov r8, r8)\n"
+        "  20:	b5f2      	push	{r1, r4, r5, r6, r7, lr}\n"
         % State3 = ?BACKEND:call_primitive_last(State2, ?PRIM_CALL_EXT, [ctx, jit_state, offset, 2, 2, -1]),
-        "  1e:	6917      	ldr	r7, [r2, #16]\n"
-        "  20:	b082      	sub	sp, #8\n"
-        "  22:	2601      	movs	r6, #1\n"
-        "  24:	4276      	negs	r6, r6\n"
-        "  26:	9601      	str	r6, [sp, #4]\n"
-        "  28:	2602      	movs	r6, #2\n"
-        "  2a:	9600      	str	r6, [sp, #0]\n"
-        "  2c:	9902      	ldr	r1, [sp, #8]\n"
-        "  2e:	2220      	movs	r2, #32\n"
-        "  30:	2302      	movs	r3, #2\n"
-        "  32:	47b8      	blx	r7\n"
-        "  34:	b002      	add	sp, #8\n"
-        "  36:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}"
+        "  22:	6917      	ldr	r7, [r2, #16]\n"
+        "  24:	b082      	sub	sp, #8\n"
+        "  26:	2601      	movs	r6, #1\n"
+        "  28:	4276      	negs	r6, r6\n"
+        "  2a:	9601      	str	r6, [sp, #4]\n"
+        "  2c:	2602      	movs	r6, #2\n"
+        "  2e:	9600      	str	r6, [sp, #0]\n"
+        "  30:	9902      	ldr	r1, [sp, #8]\n"
+        "  32:	2224      	movs	r2, #36	@ 0x24\n"
+        "  34:	2302      	movs	r3, #2\n"
+        "  36:	47b8      	blx	r7\n"
+        "  38:	b002      	add	sp, #8\n"
+        "  3a:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}"
     >>,
     ?assertStream(arm, Dump, Stream).
 
@@ -381,11 +383,11 @@ call_primitive_last_5_args_test() ->
 
 call_ext_last_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
-    State1 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State0),
+    State1 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State0, 2#1),
     State2 = ?BACKEND:call_primitive_last(State1, ?PRIM_CALL_EXT, [ctx, jit_state, offset, 2, 2, 10]),
     Stream = ?BACKEND:stream(State2),
     Dump = <<
-        % State1 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State0),
+        % State1 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State0, 2#1),
         "   0:	9e00      	ldr	r6, [sp, #0]\n"
         "   2:	68b7      	ldr	r7, [r6, #8]\n"
         "   4:	3f01      	subs	r7, #1\n"
@@ -395,14 +397,14 @@ call_ext_last_test() ->
         "   c:	3701      	adds	r7, #1\n"
         "   e:	6077      	str	r7, [r6, #4]\n"
         "  10:	6897      	ldr	r7, [r2, #8]\n"
-        "  12:	9e05      	ldr	r6, [sp, #20]\n"
-        "  14:	9705      	str	r7, [sp, #20]\n"
-        "  16:	46b6      	mov	lr, r6\n"
-        "  18:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
-        "  1a:	46c0      	nop			; (mov r8, r8)\n"
+        "  12:	2201      	movs	r2, #1\n"
+        "  14:	9e05      	ldr	r6, [sp, #20]\n"
+        "  16:	9705      	str	r7, [sp, #20]\n"
+        "  18:	46b6      	mov	lr, r6\n"
+        "  1a:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
         "  1c:	b5f2      	push	{r1, r4, r5, r6, r7, lr}\n"
         % State2 = ?BACKEND:call_primitive_last(State1, ?PRIM_CALL_EXT, [ctx, jit_state, offset, 2, 2, 10]),
-        "1e:	6917      	ldr	r7, [r2, #16]\n"
+        "  1e:	6917      	ldr	r7, [r2, #16]\n"
         "  20:	b082      	sub	sp, #8\n"
         "  22:	260a      	movs	r6, #10\n"
         "  24:	9601      	str	r6, [sp, #4]\n"
@@ -1441,7 +1443,7 @@ call_only_or_schedule_next_and_label_relocation_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:jump_table(State0, 2),
     State2 = ?BACKEND:add_label(State1, 1),
-    State3 = ?BACKEND:call_only_or_schedule_next(State2, 2),
+    State3 = ?BACKEND:call_only_or_schedule_next(State2, 2, 2#1),
     State4 = ?BACKEND:add_label(State3, 2),
     State5 = ?BACKEND:call_primitive_last(State4, 0, [ctx, jit_state]),
     % OP_INT_CALL_END
@@ -1480,17 +1482,17 @@ call_only_or_schedule_next_and_label_relocation_test() ->
             "  34:	46c0      	nop			; (mov r8, r8)\n"
             "  36:	46c0      	nop			; (mov r8, r8)\n"
             "  38:	a700      	add	r7, pc, #0	; (adr r7, 0x3c)\n"
-            "  3a:	2623      	movs	r6, #35	; 0x23\n"
+            "  3a:	2623      	movs	r6, #35	@ 0x23\n"
             "  3c:	4276      	negs	r6, r6\n"
             "  3e:	19f6      	adds	r6, r6, r7\n"
             "  40:	9f00      	ldr	r7, [sp, #0]\n"
             "  42:	607e      	str	r6, [r7, #4]\n"
             "  44:	6897      	ldr	r7, [r2, #8]\n"
-            "  46:	9e05      	ldr	r6, [sp, #20]\n"
-            "  48:	9705      	str	r7, [sp, #20]\n"
-            "  4a:	46b6      	mov	lr, r6\n"
-            "  4c:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
-            "  4e:	46c0      	nop			; (mov r8, r8)\n"
+            "  46:	2201      	movs	r2, #1\n"
+            "  48:	9e05      	ldr	r6, [sp, #20]\n"
+            "  4a:	9705      	str	r7, [sp, #20]\n"
+            "  4c:	46b6      	mov	lr, r6\n"
+            "  4e:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
             "  50:	6817      	ldr	r7, [r2, #0]\n"
             "  52:	9e05      	ldr	r6, [sp, #20]\n"
             "  54:	9705      	str	r7, [sp, #20]\n"
@@ -1512,7 +1514,7 @@ call_only_or_schedule_next_and_label_relocation_unaligned_test() ->
     State1 = ?BACKEND:move_to_vm_register(State0, r1, {ptr, r3}),
     State2 = ?BACKEND:jump_table(State1, 2),
     State3 = ?BACKEND:add_label(State2, 1),
-    State4 = ?BACKEND:call_only_or_schedule_next(State3, 2),
+    State4 = ?BACKEND:call_only_or_schedule_next(State3, 2, 2#1),
     State5 = ?BACKEND:add_label(State4, 2),
     State6 = ?BACKEND:call_primitive_last(State5, 0, [ctx, jit_state]),
     % OP_INT_CALL_END
@@ -1553,17 +1555,17 @@ call_only_or_schedule_next_and_label_relocation_unaligned_test() ->
             "  38:	46c0      	nop			; (mov r8, r8)\n"
             "  3a:	46c0      	nop			; (mov r8, r8)\n"
             "  3c:	a700      	add	r7, pc, #0	; (adr r7, 0x40)\n"
-            "  3e:	2627      	movs	r6, #39	; 0x27\n"
+            "  3e:	2627      	movs	r6, #39	@ 0x27\n"
             "  40:	4276      	negs	r6, r6\n"
             "  42:	19f6      	adds	r6, r6, r7\n"
             "  44:	9f00      	ldr	r7, [sp, #0]\n"
             "  46:	607e      	str	r6, [r7, #4]\n"
             "  48:	6897      	ldr	r7, [r2, #8]\n"
-            "  4a:	9e05      	ldr	r6, [sp, #20]\n"
-            "  4c:	9705      	str	r7, [sp, #20]\n"
-            "  4e:	46b6      	mov	lr, r6\n"
-            "  50:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
-            "  52:	46c0      	nop			; (mov r8, r8)\n"
+            "  4a:	2201      	movs	r2, #1\n"
+            "  4c:	9e05      	ldr	r6, [sp, #20]\n"
+            "  4e:	9705      	str	r7, [sp, #20]\n"
+            "  50:	46b6      	mov	lr, r6\n"
+            "  52:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
             "  54:	6817      	ldr	r7, [r2, #0]\n"
             "  56:	9e05      	ldr	r6, [sp, #20]\n"
             "  58:	9705      	str	r7, [sp, #20]\n"
@@ -1593,7 +1595,7 @@ call_only_or_schedule_next_and_label_relocation_large_gap_test() ->
         lists:seq(1, 128)
     ),
     State2 = ?BACKEND:add_label(StatePadded, 1),
-    State3 = ?BACKEND:call_only_or_schedule_next(State2, 2),
+    State3 = ?BACKEND:call_only_or_schedule_next(State2, 2, 2#1),
     State4 = ?BACKEND:add_label(State3, 2),
     State5 = ?BACKEND:call_primitive_last(State4, 0, [ctx, jit_state]),
     % OP_INT_CALL_END
@@ -1603,38 +1605,40 @@ call_only_or_schedule_next_and_label_relocation_large_gap_test() ->
     Stream = ?BACKEND:stream(State8),
     % Extract the final section starting at 0x124 to verify the literal pool pattern
     Dump = <<
-        " 124:	9e00      	ldr	r6, [sp, #0]\n"
-        " 126:	68b7      	ldr	r7, [r6, #8]\n"
-        " 128:	3f01      	subs	r7, #1\n"
-        " 12a:	60b7      	str	r7, [r6, #8]\n"
-        " 12c:	d004      	beq.n	0x138\n"
-        " 12e:	e00f      	b.n	0x150\n"
-        " 130:	46c0      	nop			; (mov r8, r8)\n"
-        " 132:	46c0      	nop			; (mov r8, r8)\n"
-        " 134:	46c0      	nop			; (mov r8, r8)\n"
-        " 136:	46c0      	nop			; (mov r8, r8)\n"
-        " 138:	a700      	add	r7, pc, #0	; (adr r7, 0x13c)\n"
-        " 13a:	4e04      	ldr	r6, [pc, #16]	; (0x14c)\n"
-        " 13c:	19f6      	adds	r6, r6, r7\n"
-        " 13e:	9f00      	ldr	r7, [sp, #0]\n"
-        " 140:	607e      	str	r6, [r7, #4]\n"
-        " 142:	6897      	ldr	r7, [r2, #8]\n"
-        " 144:	9e05      	ldr	r6, [sp, #20]\n"
-        " 146:	9705      	str	r7, [sp, #20]\n"
-        " 148:	46b6      	mov	lr, r6\n"
-        " 14a:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
-        " 14c:	fedd ffff 	mrc2	15, 6, pc, cr13, cr15, {7}\n"
-        " 150:	6817      	ldr	r7, [r2, #0]\n"
-        " 152:	9e05      	ldr	r6, [sp, #20]\n"
-        " 154:	9705      	str	r7, [sp, #20]\n"
-        " 156:	46b6      	mov	lr, r6\n"
-        " 158:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
-        " 15a:	46c0      	nop			; (mov r8, r8)\n"
-        " 15c:	6857      	ldr	r7, [r2, #4]\n"
-        " 15e:	9e05      	ldr	r6, [sp, #20]\n"
-        " 160:	9705      	str	r7, [sp, #20]\n"
-        " 162:	46b6      	mov	lr, r6\n"
-        " 164:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}"
+        "   0:	9e00      	ldr	r6, [sp, #0]\n"
+        "   2:	68b7      	ldr	r7, [r6, #8]\n"
+        "   4:	3f01      	subs	r7, #1\n"
+        "   6:	60b7      	str	r7, [r6, #8]\n"
+        "   8:	d004      	beq.n	0x14\n"
+        "   a:	e011      	b.n	0x30\n"
+        "   c:	46c0      	nop			; (mov r8, r8)\n"
+        "   e:	46c0      	nop			; (mov r8, r8)\n"
+        "  10:	46c0      	nop			; (mov r8, r8)\n"
+        "  12:	46c0      	nop			; (mov r8, r8)\n"
+        "  14:	a700      	add	r7, pc, #0	; (adr r7, 0x18)\n"
+        "  16:	4e05      	ldr	r6, [pc, #20]	; (0x2c)\n"
+        "  18:	19f6      	adds	r6, r6, r7\n"
+        "  1a:	9f00      	ldr	r7, [sp, #0]\n"
+        "  1c:	607e      	str	r6, [r7, #4]\n"
+        "  1e:	6897      	ldr	r7, [r2, #8]\n"
+        "  20:	2201      	movs	r2, #1\n"
+        "  22:	9e05      	ldr	r6, [sp, #20]\n"
+        "  24:	9705      	str	r7, [sp, #20]\n"
+        "  26:	46b6      	mov	lr, r6\n"
+        "  28:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
+        "  2a:	0000      	movs	r0, r0\n"
+        "  2c:	fedd ffff 	mrc2	15, 6, pc, cr13, cr15, {7}\n"
+        "  30:	6817      	ldr	r7, [r2, #0]\n"
+        "  32:	9e05      	ldr	r6, [sp, #20]\n"
+        "  34:	9705      	str	r7, [sp, #20]\n"
+        "  36:	46b6      	mov	lr, r6\n"
+        "  38:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
+        "  3a:	46c0      	nop			; (mov r8, r8)\n"
+        "  3c:	6857      	ldr	r7, [r2, #4]\n"
+        "  3e:	9e05      	ldr	r6, [sp, #20]\n"
+        "  40:	9705      	str	r7, [sp, #20]\n"
+        "  42:	46b6      	mov	lr, r6\n"
+        "  44:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}"
     >>,
     {_, RelevantBinary} = split_binary(Stream, 16#124),
     ?assertStream(arm, Dump, RelevantBinary).
@@ -1654,7 +1658,7 @@ call_only_or_schedule_next_and_label_relocation_large_gap_unaligned_test() ->
         lists:seq(1, 127)
     ),
     State2 = ?BACKEND:add_label(StatePadded, 1),
-    State3 = ?BACKEND:call_only_or_schedule_next(State2, 2),
+    State3 = ?BACKEND:call_only_or_schedule_next(State2, 2, 2#1),
     State4 = ?BACKEND:add_label(State3, 2),
     State5 = ?BACKEND:call_primitive_last(State4, 0, [ctx, jit_state]),
     % OP_INT_CALL_END
@@ -1664,39 +1668,41 @@ call_only_or_schedule_next_and_label_relocation_large_gap_unaligned_test() ->
     Stream = ?BACKEND:stream(State8),
     % Extract the final section starting at 0x122 to verify the literal pool pattern with different alignment
     Dump = <<
-        " 122:	46c0      	nop			; (mov r8, r8)\n"
-        " 124:	9e00      	ldr	r6, [sp, #0]\n"
-        " 126:	68b7      	ldr	r7, [r6, #8]\n"
-        " 128:	3f01      	subs	r7, #1\n"
-        " 12a:	60b7      	str	r7, [r6, #8]\n"
-        " 12c:	d004      	beq.n	0x138\n"
-        " 12e:	e00f      	b.n	0x150\n"
-        " 130:	46c0      	nop			; (mov r8, r8)\n"
-        " 132:	46c0      	nop			; (mov r8, r8)\n"
-        " 134:	46c0      	nop			; (mov r8, r8)\n"
-        " 136:	46c0      	nop			; (mov r8, r8)\n"
-        " 138:	a700      	add	r7, pc, #0	; (adr r7, 0x13c)\n"
-        " 13a:	4e04      	ldr	r6, [pc, #16]	; (0x14c)\n"
-        " 13c:	19f6      	adds	r6, r6, r7\n"
-        " 13e:	9f00      	ldr	r7, [sp, #0]\n"
-        " 140:	607e      	str	r6, [r7, #4]\n"
-        " 142:	6897      	ldr	r7, [r2, #8]\n"
-        " 144:	9e05      	ldr	r6, [sp, #20]\n"
-        " 146:	9705      	str	r7, [sp, #20]\n"
-        " 148:	46b6      	mov	lr, r6\n"
-        " 14a:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
-        " 14c:	fedd ffff 	mrc2	15, 6, pc, cr13, cr15, {7}\n"
-        " 150:	6817      	ldr	r7, [r2, #0]\n"
-        " 152:	9e05      	ldr	r6, [sp, #20]\n"
-        " 154:	9705      	str	r7, [sp, #20]\n"
-        " 156:	46b6      	mov	lr, r6\n"
-        " 158:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
-        " 15a:	46c0      	nop			; (mov r8, r8)\n"
-        " 15c:	6857      	ldr	r7, [r2, #4]\n"
-        " 15e:	9e05      	ldr	r6, [sp, #20]\n"
-        " 160:	9705      	str	r7, [sp, #20]\n"
-        " 162:	46b6      	mov	lr, r6\n"
-        " 164:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}"
+        "   0:	46c0      	nop			; (mov r8, r8)\n"
+        "   2:	9e00      	ldr	r6, [sp, #0]\n"
+        "   4:	68b7      	ldr	r7, [r6, #8]\n"
+        "   6:	3f01      	subs	r7, #1\n"
+        "   8:	60b7      	str	r7, [r6, #8]\n"
+        "   a:	d004      	beq.n	0x16\n"
+        "   c:	e011      	b.n	0x32\n"
+        "   e:	46c0      	nop			; (mov r8, r8)\n"
+        "  10:	46c0      	nop			; (mov r8, r8)\n"
+        "  12:	46c0      	nop			; (mov r8, r8)\n"
+        "  14:	46c0      	nop			; (mov r8, r8)\n"
+        "  16:	a700      	add	r7, pc, #0	; (adr r7, 0x18)\n"
+        "  18:	4e05      	ldr	r6, [pc, #20]	; (0x30)\n"
+        "  1a:	19f6      	adds	r6, r6, r7\n"
+        "  1c:	9f00      	ldr	r7, [sp, #0]\n"
+        "  1e:	607e      	str	r6, [r7, #4]\n"
+        "  20:	6897      	ldr	r7, [r2, #8]\n"
+        "  22:	2201      	movs	r2, #1\n"
+        "  24:	9e05      	ldr	r6, [sp, #20]\n"
+        "  26:	9705      	str	r7, [sp, #20]\n"
+        "  28:	46b6      	mov	lr, r6\n"
+        "  2a:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
+        "  2c:	0000      	movs	r0, r0\n"
+        "  2e:	fedd ffff 	mrc2	15, 6, pc, cr13, cr15, {7}\n"
+        "  32:	6817      	ldr	r7, [r2, #0]\n"
+        "  34:	9e05      	ldr	r6, [sp, #20]\n"
+        "  36:	9705      	str	r7, [sp, #20]\n"
+        "  38:	46b6      	mov	lr, r6\n"
+        "  3a:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
+        "  3c:	46c0      	nop			; (mov r8, r8)\n"
+        "  3e:	6857      	ldr	r7, [r2, #4]\n"
+        "  40:	9e05      	ldr	r6, [sp, #20]\n"
+        "  42:	9705      	str	r7, [sp, #20]\n"
+        "  44:	46b6      	mov	lr, r6\n"
+        "  46:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}"
     >>,
     {_, RelevantBinary} = split_binary(Stream, 16#122),
     ?assertStream(arm, Dump, RelevantBinary).
@@ -2409,7 +2415,7 @@ memory_ensure_free_with_roots_test() ->
 
 call_ext_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
-    State1 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State0),
+    State1 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State0, 2#1),
     State2 = ?BACKEND:call_primitive_with_cp(State1, 4, [ctx, jit_state, 2, 5, -1]),
     ?BACKEND:assert_all_native_free(State2),
     Stream = ?BACKEND:stream(State2),
@@ -2423,11 +2429,11 @@ call_ext_test() ->
         "   c:	3701      	adds	r7, #1\n"
         "   e:	6077      	str	r7, [r6, #4]\n"
         "  10:	6897      	ldr	r7, [r2, #8]\n"
-        "  12:	9e05      	ldr	r6, [sp, #20]\n"
-        "  14:	9705      	str	r7, [sp, #20]\n"
-        "  16:	46b6      	mov	lr, r6\n"
-        "  18:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
-        "  1a:	46c0      	nop			@ (mov r8, r8)\n"
+        "  12:	2201      	movs	r2, #1\n"
+        "  14:	9e05      	ldr	r6, [sp, #20]\n"
+        "  16:	9705      	str	r7, [sp, #20]\n"
+        "  18:	46b6      	mov	lr, r6\n"
+        "  1a:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
         "  1c:	b5f2      	push	{r1, r4, r5, r6, r7, lr}\n"
         "  1e:	9e00      	ldr	r6, [sp, #0]\n"
         "  20:	6837      	ldr	r7, [r6, #0]\n"
@@ -2454,7 +2460,7 @@ call_ext_test() ->
 
 call_fun_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
-    State1 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State0),
+    State1 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State0, 2#1),
     FuncReg = {x_reg, 0},
     ArgsCount = 0,
     {State2, Reg} = ?BACKEND:move_to_native_register(State1, FuncReg),
@@ -2491,11 +2497,11 @@ call_fun_test() ->
         "   c:	3701      	adds	r7, #1\n"
         "   e:	6077      	str	r7, [r6, #4]\n"
         "  10:	6897      	ldr	r7, [r2, #8]\n"
-        "  12:	9e05      	ldr	r6, [sp, #20]\n"
-        "  14:	9705      	str	r7, [sp, #20]\n"
-        "  16:	46b6      	mov	lr, r6\n"
-        "  18:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
-        "  1a:	46c0      	nop			@ (mov r8, r8)\n"
+        "  12:	2201      	movs	r2, #1\n"
+        "  14:	9e05      	ldr	r6, [sp, #20]\n"
+        "  16:	9705      	str	r7, [sp, #20]\n"
+        "  18:	46b6      	mov	lr, r6\n"
+        "  1a:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
         "  1c:	b5f2      	push	{r1, r4, r5, r6, r7, lr}\n"
         "  1e:	6ac7      	ldr	r7, [r0, #44]	@ 0x2c\n"
         "  20:	463e      	mov	r6, r7\n"
@@ -2556,7 +2562,7 @@ decrement_reductions_invalidates_cache_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, Reg} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
     State2 = ?BACKEND:free_native_registers(State1, [Reg]),
-    State3 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State2),
+    State3 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State2, 2#1),
     {State4, Reg} = ?BACKEND:move_to_native_register(State3, {x_reg, 0}),
     Stream = ?BACKEND:stream(State4),
     Dump = <<
@@ -2565,17 +2571,19 @@ decrement_reductions_invalidates_cache_test() ->
         "   4:	68b7      	ldr	r7, [r6, #8]\n"
         "   6:	3f01      	subs	r7, #1\n"
         "   8:	60b7      	str	r7, [r6, #8]\n"
-        "   a:	d108      	bne.n	0x1e\n"
-        "   c:	a703      	add	r7, pc, #12	@ (adr r7, 0x1c)\n"
+        "   a:	d10a      	bne.n	0x22\n"
+        "   c:	a704      	add	r7, pc, #16	@ (adr r7, 0x20)\n"
         "   e:	3701      	adds	r7, #1\n"
         "  10:	6077      	str	r7, [r6, #4]\n"
         "  12:	6897      	ldr	r7, [r2, #8]\n"
-        "  14:	9e05      	ldr	r6, [sp, #20]\n"
-        "  16:	9705      	str	r7, [sp, #20]\n"
-        "  18:	46b6      	mov	lr, r6\n"
-        "  1a:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
-        "  1c:	b5f2      	push	{r1, r4, r5, r6, r7, lr}\n"
-        "  1e:	6ac7      	ldr	r7, [r0, #44]	@ 0x2c"
+        "  14:	2201      	movs	r2, #1\n"
+        "  16:	9e05      	ldr	r6, [sp, #20]\n"
+        "  18:	9705      	str	r7, [sp, #20]\n"
+        "  1a:	46b6      	mov	lr, r6\n"
+        "  1c:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
+        "  1e:	46c0      	nop			@ (mov r8, r8)\n"
+        "  20:	b5f2      	push	{r1, r4, r5, r6, r7, lr}\n"
+        "  22:	6ac7      	ldr	r7, [r0, #44]	@ 0x2c"
     >>,
     ?assertStream(arm, Dump, Stream).
 
@@ -4059,7 +4067,7 @@ add_beam_test() ->
     State2 = ?BACKEND:add_label(State1, 1),
     State3 = ?BACKEND:move_to_vm_register(State2, 16#9f, {x_reg, 1}),
     State4 = ?BACKEND:move_to_vm_register(State3, 16#8f, {x_reg, 0}),
-    State5 = ?BACKEND:call_only_or_schedule_next(State4, 2),
+    State5 = ?BACKEND:call_only_or_schedule_next(State4, 2, 2#1),
     State6 = ?BACKEND:add_label(State5, 2),
     {State7, ResultReg} = ?BACKEND:call_primitive(State6, ?PRIM_ALLOCATE, [
         ctx, jit_state, 1, 0, 1
@@ -4068,7 +4076,7 @@ add_beam_test() ->
         ?BACKEND:call_primitive_last(BSt0, ?PRIM_HANDLE_ERROR, [ctx, jit_state, offset])
     end),
     State9 = ?BACKEND:move_to_vm_register(State8, ?TERM_NIL, {y_reg, 0}),
-    State10 = ?BACKEND:call_or_schedule_next(State9, 3),
+    State10 = ?BACKEND:call_or_schedule_next(State9, 3, 2#1),
     State11 = ?BACKEND:add_label(State10, 3),
     State12 = ?BACKEND:call_primitive_last(State11, ?PRIM_RETURN, [
         ctx, jit_state
@@ -4125,11 +4133,11 @@ add_beam_test() ->
             "  54:	9f00      	ldr	r7, [sp, #0]\n"
             "  56:	607e      	str	r6, [r7, #4]\n"
             "  58:	6897      	ldr	r7, [r2, #8]\n"
-            "  5a:	9e05      	ldr	r6, [sp, #20]\n"
-            "  5c:	9705      	str	r7, [sp, #20]\n"
-            "  5e:	46b6      	mov	lr, r6\n"
-            "  60:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
-            "  62:	46c0      	nop			@ (mov r8, r8)\n"
+            "  5a:	2201      	movs	r2, #1\n"
+            "  5c:	9e05      	ldr	r6, [sp, #20]\n"
+            "  5e:	9705      	str	r7, [sp, #20]\n"
+            "  60:	46b6      	mov	lr, r6\n"
+            "  62:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
             "  64:	6957      	ldr	r7, [r2, #20]\n"
             "  66:	b405      	push	{r0, r2}\n"
             "  68:	b082      	sub	sp, #8\n"
@@ -4175,11 +4183,11 @@ add_beam_test() ->
             "  b8:	9f00      	ldr	r7, [sp, #0]\n"
             "  ba:	607e      	str	r6, [r7, #4]\n"
             "  bc:	6897      	ldr	r7, [r2, #8]\n"
-            "  be:	9e05      	ldr	r6, [sp, #20]\n"
-            "  c0:	9705      	str	r7, [sp, #20]\n"
-            "  c2:	46b6      	mov	lr, r6\n"
-            "  c4:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
-            "  c6:	0000      	movs	r0, r0\n"
+            "  be:	2201      	movs	r2, #1\n"
+            "  c0:	9e05      	ldr	r6, [sp, #20]\n"
+            "  c2:	9705      	str	r7, [sp, #20]\n"
+            "  c4:	46b6      	mov	lr, r6\n"
+            "  c6:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
             "  c8:	0330      	lsls	r0, r6, #12\n"
             "  ca:	0000      	movs	r0, r0\n"
             "  cc:	b5f2      	push	{r1, r4, r5, r6, r7, lr}\n"

@@ -1311,7 +1311,7 @@ decrement_reductions_test() ->
     State0 = ?BACKEND:new(0, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:jump_table(State0, 1),
     State2 = ?BACKEND:add_label(State1, 0),
-    State3 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State2),
+    State3 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State2, 2#1),
     State4 = ?BACKEND:return_labels_and_lines(State3, []),
     Stream = ?BACKEND:stream(State4),
     Dump = <<
@@ -1332,24 +1332,25 @@ decrement_reductions_test() ->
         " 000102:	36 02 04                  	  i32.store 2 4\n"
         " 000105:	20 00                     	  local.get 0\n"
         " 000107:	20 01                     	  local.get 1\n"
-        " 000109:	20 02                     	  local.get 2\n"
-        " 00010b:	28 02 08                  	  i32.load 2 8\n"
-        " 00010e:	11 01 00                  	  call_indirect 0 <env.__indirect_function_table> (type 1)\n"
-        " 000111:	0f                        	  return\n"
-        " 000112:	0b                        	end\n"
-        " 000113:	20 01                     	local.get 1\n"
-        " 000115:	41 03                     	i32.const 3\n"
-        " 000117:	36 02 04                  	i32.store 2 4\n"
-        " 00011a:	20 00                     	local.get 0\n"
-        " 00011c:	0f                        	return\n"
-        " 00011d:	0b                        	end\n"
-        " 000120:	08 7f                     	local[3..10] type=i32\n"
-        " 000122:	20 00                     	local.get 0\n"
-        " 000124:	0b                        	end\n"
-        " 000127:	08 7f                     	local[3..10] type=i32\n"
-        " 000129:	20 00                     	local.get 0\n"
-        " 00012b:	0f                        	return\n"
-        " 00012c:	0b                        	end"
+        " 000109:	41 01                     	  i32.const 1\n"
+        " 00010b:	20 02                     	  local.get 2\n"
+        " 00010d:	28 02 08                  	  i32.load 2 8\n"
+        " 000110:	11 02 00                  	  call_indirect 0 <env.__indirect_function_table> (type 2)\n"
+        " 000113:	0f                        	  return\n"
+        " 000114:	0b                        	end\n"
+        " 000115:	20 01                     	local.get 1\n"
+        " 000117:	41 03                     	i32.const 3\n"
+        " 000119:	36 02 04                  	i32.store 2 4\n"
+        " 00011c:	20 00                     	local.get 0\n"
+        " 00011e:	0f                        	return\n"
+        " 00011f:	0b                        	end\n"
+        " 000122:	08 7f                     	local[3..10] type=i32\n"
+        " 000124:	20 00                     	local.get 0\n"
+        " 000126:	0b                        	end\n"
+        " 000129:	08 7f                     	local[3..10] type=i32\n"
+        " 00012b:	20 00                     	local.get 0\n"
+        " 00012d:	0f                        	return\n"
+        " 00012e:	0b                        	end"
     >>,
     ?assertStream(wasm32, Dump, Stream).
 
@@ -1359,7 +1360,7 @@ decrement_reductions_invalidates_cache_test() ->
     State2 = ?BACKEND:add_label(State1, 0),
     {State3, Reg} = ?BACKEND:move_to_native_register(State2, {x_reg, 0}),
     State4 = ?BACKEND:free_native_registers(State3, [Reg]),
-    State5 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State4),
+    State5 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State4, 2#1),
     {State6, Reg} = ?BACKEND:move_to_native_register(State5, {x_reg, 0}),
     State7 = ?BACKEND:return_labels_and_lines(State6, []),
     Stream = ?BACKEND:stream(State7),
@@ -1384,27 +1385,28 @@ decrement_reductions_invalidates_cache_test() ->
         " 0000dc:	36 02 04                  	  i32.store 2 4\n"
         " 0000df:	20 00                     	  local.get 0\n"
         " 0000e1:	20 01                     	  local.get 1\n"
-        " 0000e3:	20 02                     	  local.get 2\n"
-        " 0000e5:	28 02 08                  	  i32.load 2 8\n"
-        " 0000e8:	11 01 00                  	  call_indirect 0 <env.__indirect_function_table> (type 1)\n"
-        " 0000eb:	0f                        	  return\n"
-        " 0000ec:	0b                        	end\n"
-        " 0000ed:	20 01                     	local.get 1\n"
-        " 0000ef:	41 03                     	i32.const 3\n"
-        " 0000f1:	36 02 04                  	i32.store 2 4\n"
-        " 0000f4:	20 00                     	local.get 0\n"
-        " 0000f6:	0f                        	return\n"
-        " 0000f7:	0b                        	end\n"
-        " 0000fa:	08 7f                     	local[3..10] type=i32\n"
-        " 0000fc:	20 00                     	local.get 0\n"
-        " 0000fe:	0b                        	end\n"
-        " 000101:	08 7f                     	local[3..10] type=i32\n"
-        " 000103:	20 00                     	local.get 0\n"
-        " 000105:	28 02 2c                  	i32.load 2 44\n"
-        " 000108:	21 03                     	local.set 3\n"
-        " 00010a:	20 00                     	local.get 0\n"
-        " 00010c:	0f                        	return\n"
-        " 00010d:	0b                        	end"
+        " 0000e3:	41 01                     	  i32.const 1\n"
+        " 0000e5:	20 02                     	  local.get 2\n"
+        " 0000e7:	28 02 08                  	  i32.load 2 8\n"
+        " 0000ea:	11 02 00                  	  call_indirect 0 <env.__indirect_function_table> (type 2)\n"
+        " 0000ed:	0f                        	  return\n"
+        " 0000ee:	0b                        	end\n"
+        " 0000ef:	20 01                     	local.get 1\n"
+        " 0000f1:	41 03                     	i32.const 3\n"
+        " 0000f3:	36 02 04                  	i32.store 2 4\n"
+        " 0000f6:	20 00                     	local.get 0\n"
+        " 0000f8:	0f                        	return\n"
+        " 0000f9:	0b                        	end\n"
+        " 0000fc:	08 7f                     	local[3..10] type=i32\n"
+        " 0000fe:	20 00                     	local.get 0\n"
+        " 000100:	0b                        	end\n"
+        " 000103:	08 7f                     	local[3..10] type=i32\n"
+        " 000105:	20 00                     	local.get 0\n"
+        " 000107:	28 02 2c                  	i32.load 2 44\n"
+        " 00010a:	21 03                     	local.set 3\n"
+        " 00010c:	20 00                     	local.get 0\n"
+        " 00010e:	0f                        	return\n"
+        " 00010f:	0b                        	end"
     >>,
     ?assertStream(wasm32, Dump, Stream).
 
@@ -1412,7 +1414,7 @@ call_or_schedule_next_test() ->
     State0 = ?BACKEND:new(0, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:jump_table(State0, 3),
     State2 = ?BACKEND:add_label(State1, 0),
-    State3 = ?BACKEND:call_or_schedule_next(State2, 1),
+    State3 = ?BACKEND:call_or_schedule_next(State2, 1, 2#1),
     State4 = ?BACKEND:return_labels_and_lines(State3, []),
     Stream = ?BACKEND:stream(State4),
     Dump = <<
@@ -1442,32 +1444,33 @@ call_or_schedule_next_test() ->
         " 0000f7:	36 02 04                  	  i32.store 2 4\n"
         " 0000fa:	20 00                     	  local.get 0\n"
         " 0000fc:	20 01                     	  local.get 1\n"
-        " 0000fe:	20 02                     	  local.get 2\n"
-        " 000100:	28 02 08                  	  i32.load 2 8\n"
-        " 000103:	11 01 00                  	  call_indirect 0 <env.__indirect_function_table> (type 1)\n"
-        " 000106:	0f                        	  return\n"
-        " 000107:	0b                        	end\n"
-        " 000108:	20 01                     	local.get 1\n"
-        " 00010a:	41 02                     	i32.const 2\n"
-        " 00010c:	36 02 04                  	i32.store 2 4\n"
-        " 00010f:	20 00                     	local.get 0\n"
-        " 000111:	0f                        	return\n"
-        " 000112:	20 00                     	local.get 0\n"
-        " 000114:	0f                        	return\n"
-        " 000115:	0b                        	end\n"
-        " 000118:	08 7f                     	local[3..10] type=i32\n"
-        " 00011a:	20 00                     	local.get 0\n"
-        " 00011c:	0b                        	end\n"
-        " 00011f:	08 7f                     	local[3..10] type=i32\n"
-        " 000121:	20 00                     	local.get 0\n"
-        " 000123:	0b                        	end\n"
-        " 000126:	08 7f                     	local[3..10] type=i32\n"
-        " 000128:	20 00                     	local.get 0\n"
-        " 00012a:	0b                        	end\n"
-        " 00012d:	08 7f                     	local[3..10] type=i32\n"
-        " 00012f:	20 00                     	local.get 0\n"
-        " 000131:	0f                        	return\n"
-        " 000132:	0b                        	end"
+        " 0000fe:	41 01                     	  i32.const 1\n"
+        " 000100:	20 02                     	  local.get 2\n"
+        " 000102:	28 02 08                  	  i32.load 2 8\n"
+        " 000105:	11 02 00                  	  call_indirect 0 <env.__indirect_function_table> (type 2)\n"
+        " 000108:	0f                        	  return\n"
+        " 000109:	0b                        	end\n"
+        " 00010a:	20 01                     	local.get 1\n"
+        " 00010c:	41 02                     	i32.const 2\n"
+        " 00010e:	36 02 04                  	i32.store 2 4\n"
+        " 000111:	20 00                     	local.get 0\n"
+        " 000113:	0f                        	return\n"
+        " 000114:	20 00                     	local.get 0\n"
+        " 000116:	0f                        	return\n"
+        " 000117:	0b                        	end\n"
+        " 00011a:	08 7f                     	local[3..10] type=i32\n"
+        " 00011c:	20 00                     	local.get 0\n"
+        " 00011e:	0b                        	end\n"
+        " 000121:	08 7f                     	local[3..10] type=i32\n"
+        " 000123:	20 00                     	local.get 0\n"
+        " 000125:	0b                        	end\n"
+        " 000128:	08 7f                     	local[3..10] type=i32\n"
+        " 00012a:	20 00                     	local.get 0\n"
+        " 00012c:	0b                        	end\n"
+        " 00012f:	08 7f                     	local[3..10] type=i32\n"
+        " 000131:	20 00                     	local.get 0\n"
+        " 000133:	0f                        	return\n"
+        " 000134:	0b                        	end"
     >>,
     ?assertStream(wasm32, Dump, Stream).
 
@@ -1475,7 +1478,7 @@ call_only_or_schedule_next_test() ->
     State0 = ?BACKEND:new(0, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:jump_table(State0, 3),
     State2 = ?BACKEND:add_label(State1, 0),
-    State3 = ?BACKEND:call_only_or_schedule_next(State2, 1),
+    State3 = ?BACKEND:call_only_or_schedule_next(State2, 1, 2#1),
     State4 = ?BACKEND:return_labels_and_lines(State3, []),
     Stream = ?BACKEND:stream(State4),
     Dump = <<
@@ -1496,28 +1499,29 @@ call_only_or_schedule_next_test() ->
         " 000108:	36 02 04                  	  i32.store 2 4\n"
         " 00010b:	20 00                     	  local.get 0\n"
         " 00010d:	20 01                     	  local.get 1\n"
-        " 00010f:	20 02                     	  local.get 2\n"
-        " 000111:	28 02 08                  	  i32.load 2 8\n"
-        " 000114:	11 01 00                  	  call_indirect 0 <env.__indirect_function_table> (type 1)\n"
-        " 000117:	0f                        	  return\n"
-        " 000118:	0b                        	end\n"
-        " 000119:	20 01                     	local.get 1\n"
-        " 00011b:	41 02                     	i32.const 2\n"
-        " 00011d:	36 02 04                  	i32.store 2 4\n"
-        " 000120:	20 00                     	local.get 0\n"
-        " 000122:	0f                        	return\n"
-        " 000123:	20 00                     	local.get 0\n"
-        " 000125:	0f                        	return\n"
-        " 000126:	0b                        	end\n"
-        " 000129:	08 7f                     	local[3..10] type=i32\n"
-        " 00012b:	20 00                     	local.get 0\n"
-        " 00012d:	0b                        	end\n"
-        " 000130:	08 7f                     	local[3..10] type=i32\n"
-        " 000132:	20 00                     	local.get 0\n"
-        " 000134:	0b                        	end\n"
-        " 000137:	08 7f                     	local[3..10] type=i32\n"
-        " 000139:	20 00                     	local.get 0\n"
-        " 00013b:	0b                        	end"
+        " 00010f:	41 01                     	  i32.const 1\n"
+        " 000111:	20 02                     	  local.get 2\n"
+        " 000113:	28 02 08                  	  i32.load 2 8\n"
+        " 000116:	11 02 00                  	  call_indirect 0 <env.__indirect_function_table> (type 2)\n"
+        " 000119:	0f                        	  return\n"
+        " 00011a:	0b                        	end\n"
+        " 00011b:	20 01                     	local.get 1\n"
+        " 00011d:	41 02                     	i32.const 2\n"
+        " 00011f:	36 02 04                  	i32.store 2 4\n"
+        " 000122:	20 00                     	local.get 0\n"
+        " 000124:	0f                        	return\n"
+        " 000125:	20 00                     	local.get 0\n"
+        " 000127:	0f                        	return\n"
+        " 000128:	0b                        	end\n"
+        " 00012b:	08 7f                     	local[3..10] type=i32\n"
+        " 00012d:	20 00                     	local.get 0\n"
+        " 00012f:	0b                        	end\n"
+        " 000132:	08 7f                     	local[3..10] type=i32\n"
+        " 000134:	20 00                     	local.get 0\n"
+        " 000136:	0b                        	end\n"
+        " 000139:	08 7f                     	local[3..10] type=i32\n"
+        " 00013b:	20 00                     	local.get 0\n"
+        " 00013d:	0b                        	end"
     >>,
     ?assertStream(wasm32, Dump, Stream).
 

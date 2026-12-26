@@ -3862,7 +3862,8 @@ mul(
 %%
 decrement_reductions_and_maybe_schedule_next(
     #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} =
-        State0
+        State0,
+    Live
 ) ->
     Avail = jit_regs:available_regs(Regs0),
     Temp = first_avail(Avail),
@@ -3886,7 +3887,7 @@ decrement_reductions_and_maybe_schedule_next(
     % Append the instructions to the stream
     Stream2 = StreamModule:append(Stream1, <<I4/binary, I5/binary, I6/binary>>),
     State1 = State0#state{stream = Stream2, regs = Regs1},
-    State2 = call_primitive_last(State1, ?PRIM_SCHEDULE_NEXT_CP, [ctx, jit_state]),
+    State2 = call_primitive_last(State1, ?PRIM_SCHEDULE_NEXT_CP, [ctx, jit_state, Live]),
     % Rewrite the branch and adr instructions
     #state{stream = Stream3} = State2,
     NewOffset = StreamModule:offset(Stream3),
@@ -3912,14 +3913,15 @@ decrement_reductions_and_maybe_schedule_next(
     %% schedule_next clobbers caller-saved regs; invalidate cache at continuation.
     State2#state{stream = StreamN, regs = jit_regs:invalidate_all(State1#state.regs)}.
 
-call_or_schedule_next(State0, Label) ->
+call_or_schedule_next(State0, Label, Live) ->
     {State1, RewriteOffset, TempReg} = set_cp(State0),
-    State2 = call_only_or_schedule_next(State1, Label),
+    State2 = call_only_or_schedule_next(State1, Label, Live),
     rewrite_cp_offset(State2, RewriteOffset, TempReg).
 
 call_only_or_schedule_next(
     StateP,
-    Label
+    Label,
+    Live
 ) ->
     %% Both the hot jump and the reschedule resume by reading ctx->x at
     %% Label: pendings the target reads keep their store.
@@ -3994,7 +3996,7 @@ call_only_or_schedule_next(
                 State1#state{stream = Stream3}
         end,
     State5 = set_continuation_to_label(State4, Label),
-    call_primitive_last(State5, ?PRIM_SCHEDULE_NEXT_CP, [ctx, jit_state]).
+    call_primitive_last(State5, ?PRIM_SCHEDULE_NEXT_CP, [ctx, jit_state, Live]).
 
 call_primitive_with_cp(State0, Primitive, Args) ->
     {State1, RewriteOffset, TempReg} = set_cp(State0),

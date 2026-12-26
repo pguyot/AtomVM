@@ -2333,7 +2333,7 @@ type_test_of_literal_dump_test() ->
             "   0:	f9400267 	ldr	x7, [x19]\n"
             "   4:	f94058e7 	ldr	x7, [x7, #176]\n"
             "   8:	f94008e7 	ldr	x7, [x7, #16]\n"
-            "   c:	b4000d67 	cbz	x7, 0x1b8\n"
+            "   c:	b4000d87 	cbz	x7, 0x1bc\n"
             "  10:	3707fd47 	tbnz	w7, #0, 0xffffffffffffffb8\n"
             "  14:	f85fe0e8 	ldur	x8, [x7, #-2]\n"
             "  18:	92401510 	and	x16, x8, #0x3f\n"

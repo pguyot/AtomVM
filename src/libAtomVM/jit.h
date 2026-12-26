@@ -303,7 +303,7 @@ struct ModuleNativeInterface
     // Helpers
     Context *(*raise_error)(CTXP_ JSP_ int offset, term error_term);
     Context *(*do_return)(CTX_JS_PARAMS);
-    Context *(*schedule_next_cp)(CTX_JS_PARAMS);
+    Context *(*schedule_next_cp)(CTXP_ JSP_ uint32_t live_mask);
     term (*module_get_atom_term_by_id)(JSP_ int atom_index);
     Context *(*call_ext)(CTXP_ JSP_ int offset, int arity, int index, int n_words);
     bool (*allocate)(CTXP_ JSP_ uint32_t stack_need, uint32_t heap_need, uint32_t live);
@@ -437,6 +437,9 @@ enum TrapAndLoadResult
 // trim the extended registers first, as trim_live_regs does, with live being the
 // number of roots.
 #define JIT_MEMORY_TRIM_LIVE_REGS 4
+
+// Instead of a mask of live x registers: native code does not know them
+#define JIT_LIVE_UNKNOWN 0x10000
 
 // What put_map_exact_one_gc returns instead of a map. A map is a boxed term
 // and has bit 0 clear, both of these have it set, so generated code finds out

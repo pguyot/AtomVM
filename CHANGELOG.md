@@ -498,6 +498,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   spawner waiting forever
 - Fixed native code on aarch64, x86_64 and arm32 keeping every message received by a loop that
   only receives: the heap of the process grew until the loop returned or built a term
+- Fixed the heap of a process keeping every large integer that a loop reads from a binary, when the
+  loop only makes tail calls and does not build terms: it grew until the end of the loop
 - Fixed a lock never released when a driver task sends a message to a process that is dead, which could
   block the creation and the termination of processes
 - Fixed `maps:fold/3`, `maps:map/2`, `maps:filter/2`, `maps:foreach/2` and `maps:to_list/1`

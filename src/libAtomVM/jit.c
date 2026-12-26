@@ -298,6 +298,10 @@ _Static_assert(
 _Static_assert(
     CALL_EXT_NO_DEALLOC_MFA == -2, "CALL_EXT_NO_DEALLOC_MFA is -2 in libs/jit/src/primitives.hrl");
 
+// Verify the masks of live x registers in primitives.hrl
+_Static_assert(JIT_LIVE_UNKNOWN == 0x10000, "LIVE_UNKNOWN is 16#10000 in libs/jit/src/primitives.hrl");
+_Static_assert(MAX_REG == 16, "LIVE_MASK is 16#FFFF in libs/jit/src/primitives.hrl");
+
 // Verify the flag of memory_ensure_free_with_roots in primitives.hrl, and that
 // it is not part of an allocation mode
 _Static_assert(JIT_MEMORY_TRIM_LIVE_REGS == 4, "MEMORY_TRIM_LIVE_REGS is 4 in libs/jit/src/primitives.hrl");
@@ -956,12 +960,55 @@ static Context *jit_raw_raise(Context *ctx, JITState *jit_state)
     return jit_handle_error(ctx, jit_state, 0);
 }
 
-static Context *jit_schedule_next_cp(Context *ctx, JITState *jit_state)
+// Words of fragments a process keeps before a receive, or running out of
+// reductions, merges them into the heap, about the size of the heap of a small
+// process with BEAM (233).
+#define FRAGMENTS_MERGE_THRESHOLD 256
+
+static void jit_merge_fragments(Context *ctx, size_t live);
+
+// Native code does not store the x registers that it knows are not live, even
+// when they are arguments: what they have in ctx->x can be a term that was
+// collected. Make them valid roots, and return how many registers to consider.
+// Extended registers are not in the mask: they always are roots.
+static size_t jit_clear_dead_regs(Context *ctx, uint32_t live_mask)
 {
-    TRACE("jit_schedule_next_cp: ctx->process_id = %" PRId32 "\n", ctx->process_id);
+    size_t live = 0;
+    for (size_t i = 0; i < MAX_REG; i++) {
+        if (live_mask & ((uint32_t) 1 << i)) {
+            for (; live < i; live++) {
+                ctx->x[live] = term_nil();
+            }
+            live++;
+        }
+    }
+    return live;
+}
+
+// live_mask has a bit for every x register that is live where the process will
+// resume, or is JIT_LIVE_UNKNOWN.
+static Context *jit_schedule_next_cp(Context *ctx, JITState *jit_state, uint32_t live_mask)
+{
+    TRACE("jit_schedule_next_cp: ctx->process_id = %" PRId32 " live_mask=0x%" PRIx32 "\n", ctx->process_id, live_mask);
     ctx->saved_function_ptr = jit_state->continuation;
     ctx->saved_module = jit_state->module;
     jit_state->remaining_reductions = 0;
+    // A loop may have no receive, no frame and no test_heap, but it cannot run
+    // for ever without coming here.
+    if (UNLIKELY(ctx->fragments_size > FRAGMENTS_MERGE_THRESHOLD)) {
+        if (LIKELY(live_mask != JIT_LIVE_UNKNOWN)) {
+            jit_merge_fragments(ctx, jit_clear_dead_regs(ctx, live_mask));
+        } else if (jit_state->caches->jumps_without_yield < DEFAULT_REDUCTIONS_AMOUNT) {
+            // Go on until the next call: a loop with jumps could run out of
+            // reductions on one of them every time. The compiler does not
+            // generate loops that have only jumps, but they are valid, and
+            // other processes have to run.
+            jit_state->caches->jumps_without_yield++;
+            jit_state->remaining_reductions = 1;
+            return ctx;
+        }
+        jit_state->caches->jumps_without_yield = 0;
+    }
     return scheduler_next(ctx->global, ctx);
 }
 
@@ -1354,10 +1401,6 @@ static term jit_module_load_literal(Context *ctx, JITState *jit_state, int index
     return module_load_literal(jit_state->module, index, ctx);
 }
 
-// Words of fragments a process keeps before a receive merges them into the
-// heap, about the size of the heap of a small process with BEAM (233).
-#define FRAGMENTS_MERGE_THRESHOLD 256
-
 // Native code allocates stack frames without looking at the fragments of the
 // heap, unlike emulated code, that merges them there. The other places where
 // they are merged do not include tail calls, so a loop could keep every message
@@ -1407,8 +1450,9 @@ static inline void jit_dispose_signal(Context *ctx, MailboxMessage *signal)
 // the heap, as most messages are garbage by then: with other collections the
 // heap is sized for all of them to survive, whatever the growth strategy.
 //
-// To be called where x registers are not live and no memory is reserved.
-static NOINLINE void jit_merge_fragments(Context *ctx)
+// To be called where no memory is reserved, and where only the first live x
+// registers are.
+static NOINLINE void jit_merge_fragments(Context *ctx, size_t live)
 {
     if (ctx->heap.root->next == NULL) {
         ctx->fragments_size = 0;
@@ -1421,7 +1465,7 @@ static NOINLINE void jit_merge_fragments(Context *ctx)
     if (ctx->fragments_size <= used) {
         return;
     }
-    if (UNLIKELY(memory_ensure_free_opt(ctx, MIN_FREE_SPACE_SIZE, MEMORY_FORCE_SHRINK) != MEMORY_GC_OK)) {
+    if (UNLIKELY(memory_ensure_free_with_roots(ctx, MIN_FREE_SPACE_SIZE, live, ctx->x, MEMORY_FORCE_SHRINK) != MEMORY_GC_OK)) {
         // Leave no room, so that the next allocation of the process tries
         // again and raises out_of_memory where it can be caught.
         ctx->heap.heap_ptr += context_avail_free_memory(ctx);
@@ -1864,7 +1908,7 @@ static Context *jit_process_signal_messages(Context *ctx, JITState *jit_state)
     // before the first message is looked at, or by a receive that only has a
     // timeout: x registers are not live. They are in remove_message.
     if (UNLIKELY(ctx->fragments_size > FRAGMENTS_MERGE_THRESHOLD) && !ctx->mailbox.receive_has_match_clauses) {
-        jit_merge_fragments(ctx);
+        jit_merge_fragments(ctx, 0);
     }
     return ctx;
 }
@@ -3712,11 +3756,11 @@ static JIT_ENTRY_SHIM Context *jit_return_pin(void)
     return jit_return(ctx, jit_state);
 }
 
-static JIT_ENTRY_SHIM Context *jit_schedule_next_cp_pin(void)
+static JIT_ENTRY_SHIM Context *jit_schedule_next_cp_pin(uint32_t a1)
 {
     CTX_READ();
     JS_READ();
-    return jit_schedule_next_cp(ctx, jit_state);
+    return jit_schedule_next_cp(ctx, jit_state, a1);
 }
 
 static JIT_ENTRY_SHIM Context *jit_call_ext_pin(int a1, int a2, int a3, int a4)

@@ -477,6 +477,7 @@ struct Test tests[] = {
     TEST_CASE(test_gc),
     TEST_CASE(test_minor_gc_messages),
     TEST_CASE(test_receive_loop_heap),
+    TEST_CASE(test_yield_fragments),
     TEST_CASE_EXPECTED(test_raise, 7),
     TEST_CASE(test_map),
     TEST_CASE(test_jit_map_size),

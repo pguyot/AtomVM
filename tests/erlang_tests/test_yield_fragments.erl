@@ -1,0 +1,249 @@
+%
+% This file is part of AtomVM.
+%
+% Copyright 2026 Paul Guyot <pguyot@kallisys.net>
+%
+% Licensed under the Apache License, Version 2.0 (the "License");
+% you may not use this file except in compliance with the License.
+% You may obtain a copy of the License at
+%
+%    http://www.apache.org/licenses/LICENSE-2.0
+%
+% Unless required by applicable law or agreed to in writing, software
+% distributed under the License is distributed on an "AS IS" BASIS,
+% WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+% See the License for the specific language governing permissions and
+% limitations under the License.
+%
+% SPDX-License-Identifier: Apache-2.0 OR LGPL-2.1-or-later
+%
+
+%% @doc Loops that read large integers from a binary, and allocate nothing else.
+%%
+%% Each integer is a heap fragment, merged into the heap later. These loops do not
+%% receive nor build terms, which are occasions to merge fragments, and some have
+%% no stack frame either: what they all have is that a process that runs out of
+%% reductions is in one of their calls. Registers are roots there, including the
+%% arguments of the call that a loop does not use.
+%%
+%% The compiler does not generate loops that only have jumps, nor some others: they
+%% are in test_yield_fragments_asm.
+-module(test_yield_fragments).
+
+-export([start/0, use/1, tail_ext/3, apply_loop/4]).
+
+-define(INTEGERS, 10000).
+
+%% In words. An integer takes about 6 words, with its fragment.
+-define(MAX_HEAP_SIZE, 20000).
+
+start() ->
+    Bin = make_binary(?INTEGERS div 2, <<>>),
+    ok = for_each(fun(Opts) -> test_strategy(Opts, Bin) end, strategies()),
+    ok = test_preemption(Bin, erlang:system_info(machine)),
+    0.
+
+strategies() ->
+    case erlang:system_info(machine) of
+        "BEAM" ->
+            [[]];
+        _ ->
+            [
+                [{atomvm_heap_growth, bounded_free}],
+                [{atomvm_heap_growth, minimum}],
+                [{atomvm_heap_growth, fibonacci}]
+            ]
+    end.
+
+%% Positive integers of 63 and 64 bits.
+make_binary(0, Acc) ->
+    Acc;
+make_binary(N, Acc) ->
+    make_binary(
+        N - 1, <<Acc/binary, (16#7123456789ABCDEF - N):64, (16#F123456789ABCDEF - N):64>>
+    ).
+
+test_strategy(Opts, Bin) ->
+    N = ?INTEGERS,
+    ok = test_loop(fun(T) -> {tail(Bin, T, 0), N, T} end, Opts),
+    ok = test_loop(fun(T) -> {?MODULE:tail_ext(Bin, T, 0), N, T} end, Opts),
+    ok = test_loop(fun(T) -> {frame(Bin, T, 0), N, T} end, Opts),
+    ok = test_loop(fun(T) -> {callee(Bin, T, 0), N, T} end, Opts),
+    ok = test_loop(fun(T) -> {apply_loop(Bin, id(?MODULE), T, 0), N, T} end, Opts),
+    ok = test_loop(fun(T) -> {apply_frame(Bin, id(?MODULE), T, 0), N, T} end, Opts),
+    %% The last argument is not used, and native code may not store it. What the
+    %% register had before is garbage once the heap has moved.
+    ok = test_loop(
+        fun(T) ->
+            {test_yield_fragments_asm:unused_argument(Bin, T, 0, 0, make_tuple(T)), {N, T}, T}
+        end,
+        Opts
+    ),
+    %% A jump and a call for each integer: the process always runs out of
+    %% reductions in the same one of both, that depends on the calls before.
+    ok = test_loop(fun(T) -> {jump(Bin, T, 0), N * 2, T} end, Opts),
+    ok = test_loop(fun(T) -> {jump_after_call(Bin, T, 0), N * 2, T} end, Opts),
+    ok = test_loop(
+        fun(T) ->
+            {many(Bin, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, T, 0), {N, 135}, T}
+        end,
+        Opts
+    ),
+    %% The stack grows with the number of integers.
+    ok = test_result(fun(T) -> {fun_loop(Bin, fun fun_loop/4, T, 0), N, T} end, Opts),
+    ok = test_result(fun(T) -> {body(Bin, T), N, T} end, Opts),
+    %% The first loop only has jumps: nothing merges the fragments before the end.
+    Last = 16#F123456789ABCDEF - 1,
+    ok = test_result(
+        fun(T) -> {test_yield_fragments_asm:jump_loop(Bin, T), {Last, T}, T} end, Opts
+    ),
+    ok = test_loop(
+        fun(T) -> {test_yield_fragments_asm:test_heap_loop(Bin, T), {Last, T}, T} end, Opts
+    ),
+    ok.
+
+test_loop(Fun, Opts) ->
+    case run(Fun, Opts) of
+        Size when is_integer(Size) andalso Size =< ?MAX_HEAP_SIZE -> ok;
+        Other -> {error, Other, Opts}
+    end.
+
+test_result(Fun, Opts) ->
+    case run(Fun, Opts) of
+        Size when is_integer(Size) -> ok;
+        Other -> {error, Other, Opts}
+    end.
+
+%% Fun gets a term that is on the heap, that the loop has to preserve.
+run(Fun, Opts) ->
+    Self = self(),
+    {Pid, Ref} = spawn_opt(
+        fun() ->
+            T = make_tuple(id(1)),
+            {Result, Expected, T1} = Fun(T),
+            {total_heap_size, Size} = process_info(self(), total_heap_size),
+            {Result, {2, [1]}} = {Expected, T1},
+            Self ! {self(), Size}
+        end,
+        [monitor | Opts]
+    ),
+    receive
+        {'DOWN', Ref, process, Pid, normal} ->
+            receive
+                {Pid, Size} -> Size
+            end;
+        {'DOWN', Ref, process, Pid, Reason} ->
+            Reason
+    end.
+
+%% Other processes run when one only has jumps. With BEAM, jumps do not use
+%% reductions.
+test_preemption(_Bin, "BEAM") ->
+    ok;
+test_preemption(Bin, _) ->
+    Echo = spawn_opt(fun echo/0, []),
+    {Pid, Ref} = spawn_opt(fun() -> test_yield_fragments_asm:jump_forever(Bin) end, [monitor]),
+    ok = ping(Echo, 20),
+    exit(Pid, kill),
+    receive
+        {'DOWN', Ref, process, Pid, killed} -> ok
+    end,
+    Echo ! stop,
+    ok.
+
+echo() ->
+    receive
+        {ping, From} ->
+            From ! pong,
+            echo();
+        stop ->
+            ok
+    end.
+
+ping(_Pid, 0) ->
+    ok;
+ping(Pid, N) ->
+    Pid ! {ping, self()},
+    receive
+        pong -> ping(Pid, N - 1)
+    end.
+
+tail(<<I:64, Rest/binary>>, T, N) when I =/= N ->
+    tail(Rest, T, N + 1);
+tail(<<>>, {2, [1]}, N) ->
+    N.
+
+tail_ext(<<I:64, Rest/binary>>, T, N) when I =/= N ->
+    ?MODULE:tail_ext(Rest, T, N + 1);
+tail_ext(<<>>, {2, [1]}, N) ->
+    N.
+
+frame(<<I:64, Rest/binary>>, T, N) ->
+    ?MODULE:use(I),
+    frame(Rest, T, N + 1);
+frame(<<>>, {2, [1]}, N) ->
+    N.
+
+callee(<<I:64, Rest/binary>>, T, N) ->
+    use_twice(I),
+    callee(Rest, T, N + 1);
+callee(<<>>, {2, [1]}, N) ->
+    N.
+
+use_twice(I) ->
+    ?MODULE:use(I),
+    ?MODULE:use(I),
+    ok.
+
+apply_loop(<<I:64, Rest/binary>>, Module, T, N) when I =/= N ->
+    Module:apply_loop(Rest, Module, T, N + 1);
+apply_loop(<<>>, _Module, {2, [1]}, N) ->
+    N.
+
+apply_frame(<<I:64, Rest/binary>>, Module, T, N) ->
+    Module:use(I),
+    apply_frame(Rest, Module, T, N + 1);
+apply_frame(<<>>, _Module, {2, [1]}, N) ->
+    N.
+
+jump_after_call(Bin, T, N) ->
+    jump(Bin, T, N).
+
+jump(<<I:64, Rest/binary>>, T, N) ->
+    M =
+        if
+            I > 1000 -> N + 2;
+            true -> N + 1
+        end,
+    jump(Rest, T, M);
+jump(<<>>, {2, [1]}, N) ->
+    N.
+
+many(<<I:64, Rest/binary>>, A, B, C, D, E, F, G, H, J, K, L, M, O, P, Q, T, N) when I =/= N ->
+    many(Rest, B, C, D, E, F, G, H, J, K, L, M, O, P, Q, A, T, N + 1);
+many(<<>>, A, B, C, D, E, F, G, H, J, K, L, M, O, P, Q, {2, [1]}, N) ->
+    {N, A + B + C + D + E + F + G + H + J + K + L + M + O + P + Q}.
+
+fun_loop(<<I:64, Rest/binary>>, Fun, T, N) when I =/= N ->
+    Fun(Rest, Fun, T, N + 1);
+fun_loop(<<>>, _Fun, {2, [1]}, N) ->
+    N.
+
+body(<<I:64, Rest/binary>>, T) ->
+    ?MODULE:use(I),
+    1 + body(Rest, T);
+body(<<>>, {2, [1]}) ->
+    0.
+
+use(_) -> ok.
+
+make_tuple(1) -> {2, [id(1)]};
+make_tuple({A, B}) -> {A, B, id(1)}.
+
+for_each(_Fun, []) ->
+    ok;
+for_each(Fun, [H | T]) ->
+    ok = Fun(H),
+    for_each(Fun, T).
+
+id(X) -> X.
