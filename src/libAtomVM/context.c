@@ -433,6 +433,18 @@ void context_process_signal_trap_answer(Context *ctx, struct TermSignal *signal)
     ctx->x[0] = signal->signal_term;
 }
 
+void context_abandon_receive(Context *ctx)
+{
+    if (context_get_flags(ctx, WaitingTimeout | WaitingTimeoutExpired)) {
+        scheduler_cancel_timeout(ctx);
+    }
+#ifndef AVM_NO_EMU
+    ctx->waiting_with_timeout = false;
+#endif
+    ctx->mailbox.receive_has_match_clauses = false;
+    mailbox_reset(&ctx->mailbox);
+}
+
 void context_process_signal_set_group_leader(Context *ctx, const struct TermSignal *signal)
 {
     // This must not collect garbage: signals are processed where x registers can

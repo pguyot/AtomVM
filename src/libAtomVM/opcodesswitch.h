@@ -917,6 +917,7 @@ static void destroy_extended_registers(Context *ctx, unsigned int live)
             goto terminate_context;                                                             \
         }                                                                                       \
         if (handle_error) {                                                                     \
+            context_abandon_receive(ctx);                                                       \
             goto handle_error;                                                                  \
         }                                                                                       \
         if (context_get_flags(ctx, Trap)) {                                                     \

@@ -471,6 +471,16 @@ void context_process_signal_trap_answer(Context *ctx, struct TermSignal *signal)
 void context_process_flush_monitor_signal(Context *ctx, uint64_t ref_ticks, bool info);
 
 /**
+ * @brief Abandon the receive that a process is in, if any.
+ *
+ * @details To be called when a signal raises an error. The next receive starts
+ * from the first message, and with its own timeout.
+ *
+ * @param ctx the context being executed
+ */
+void context_abandon_receive(Context *ctx);
+
+/**
  * @brief Process set group leader signal
  *
  * @details The group leader becomes the term in the signal, that has to be

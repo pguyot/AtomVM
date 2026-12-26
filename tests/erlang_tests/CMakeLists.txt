@@ -247,6 +247,7 @@ compile_erlang(test_apply)
 compile_erlang(test_apply_last)
 compile_erlang(test_monitor)
 compile_erlang(test_receive_signal_error)
+compile_erlang(test_receive_after_signal_error)
 compile_erlang(test_set_tuple_element)
 compile_erlang(test_timestamp)
 compile_erlang(long_atoms)
@@ -817,6 +818,7 @@ set(erlang_test_beams
     test_apply_last.beam
     test_monitor.beam
     test_receive_signal_error.beam
+    test_receive_after_signal_error.beam
     test_set_tuple_element.beam
     test_timestamp.beam
     long_atoms.beam
