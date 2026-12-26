@@ -1868,7 +1868,9 @@ static COLD_FUNC void context_dump_cp(cp_t cp, Module **mod, GlobalContext *glob
     size_t offset;
     module_cp_to_label_offset(cp, *mod, &cp_mod, &label, &offset, NULL, global);
     if (cp_mod == NULL) {
-        fprintf(stderr, "#CP<0x%" CP_X_FMT ">\n", cp);
+        // Not CP_X_FMT: whether newlib defines PRIX64 depends on the order of includes with
+        // toolchains where gcc has its own stdint.h
+        fprintf(stderr, "#CP<0x%08" PRIX32 "%08" PRIX32 ">\n", (uint32_t) (cp >> 32), (uint32_t) cp);
         return;
     }
     *mod = cp_mod;
