@@ -80,6 +80,19 @@ ModuleNativeEntryPoint jit_stream_flash_entry_point(Context *ctx, term jit_strea
 void globalcontext_set_cache_native_code(GlobalContext *global, Module *mod, uint16_t version, ModuleNativeEntryPoint entry_point, uint32_t labels);
 
 /**
+ * @brief Find the native code of a given module in the flash cache. This is
+ * called by `sys_get_cache_native_code`.
+ *
+ * @param global Global context
+ * @param mod Module
+ * @param version set to the version of the format of the native code
+ * @param entry_point set to the entry point
+ * @param labels set to the number of labels
+ * @return true if the cache has native code for this module
+ */
+bool globalcontext_get_cache_native_code(GlobalContext *global, Module *mod, uint16_t *version, ModuleNativeEntryPoint *entry_point, uint32_t *labels);
+
+/**
  * @brief Initialize platform flash context
  * @return Platform flash context, or NULL on error
  */

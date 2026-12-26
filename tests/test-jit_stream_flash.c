@@ -461,7 +461,7 @@ void test_second_module_bug(void)
     Module fake_mod1;
     fake_mod1.code = (CodeChunk *) 0x12345678; // Fake code pointer for testing
 
-    globalcontext_set_cache_native_code(glb, &fake_mod1, 1, entry1, 100);
+    globalcontext_set_cache_native_code(glb, &fake_mod1, JIT_FORMAT_VERSION, entry1, 100);
 
     // Now simulate second module - this should trigger the bug
     // The bug was: when creating a new stream, if we're in a new sector
@@ -488,7 +488,7 @@ void test_second_module_bug(void)
     ModuleNativeEntryPoint entry2 = jit_stream_flash_entry_point(ctx, stream2);
     Module fake_mod2;
     fake_mod2.code = (CodeChunk *) 0x87654321; // Fake code pointer for testing
-    globalcontext_set_cache_native_code(glb, &fake_mod2, 1, entry2, 50);
+    globalcontext_set_cache_native_code(glb, &fake_mod2, JIT_FORMAT_VERSION, entry2, 50);
 
     scheduler_terminate(ctx);
     globalcontext_destroy(glb);
@@ -590,7 +590,7 @@ void test_garbage_flash_bug(void)
     ModuleNativeEntryPoint entry1 = jit_stream_flash_entry_point(ctx, stream1);
     Module fake_mod1;
     fake_mod1.code = (CodeChunk *) 0x12345678;
-    globalcontext_set_cache_native_code(glb, &fake_mod1, 1, entry1, 100);
+    globalcontext_set_cache_native_code(glb, &fake_mod1, JIT_FORMAT_VERSION, entry1, 100);
 
     scheduler_terminate(ctx);
     globalcontext_destroy(glb);
@@ -639,7 +639,7 @@ void test_esp32_crash_bug(void)
     ModuleNativeEntryPoint entry1 = jit_stream_flash_entry_point(ctx, stream1);
     Module fake_mod1;
     fake_mod1.code = (CodeChunk *) 0x12345678;
-    globalcontext_set_cache_native_code(glb, &fake_mod1, 1, entry1, 100);
+    globalcontext_set_cache_native_code(glb, &fake_mod1, JIT_FORMAT_VERSION, entry1, 100);
 
     // Second module like ESP32 pingpong: ~6690 bytes
     // This will start in sector 2 (which already has tail of first module!)
@@ -663,7 +663,7 @@ void test_esp32_crash_bug(void)
     ModuleNativeEntryPoint entry2 = jit_stream_flash_entry_point(ctx, stream2);
     Module fake_mod2;
     fake_mod2.code = (CodeChunk *) 0x87654321;
-    globalcontext_set_cache_native_code(glb, &fake_mod2, 1, entry2, 50);
+    globalcontext_set_cache_native_code(glb, &fake_mod2, JIT_FORMAT_VERSION, entry2, 50);
 
     scheduler_terminate(ctx);
     globalcontext_destroy(glb);
@@ -717,7 +717,7 @@ static void test_tail_corruption_bug(void)
 
     Module fake_mod1;
     fake_mod1.code = (CodeChunk *) 0x12345678;
-    globalcontext_set_cache_native_code(glb, &fake_mod1, 1, entry1, 30);
+    globalcontext_set_cache_native_code(glb, &fake_mod1, JIT_FORMAT_VERSION, entry1, 30);
 
     // Compute CRC of first module for verification
     uintptr_t data_addr1 = jit_stream_flash_platform_executable_to_ptr((uintptr_t) entry1);
@@ -756,7 +756,7 @@ static void test_tail_corruption_bug(void)
 
     Module fake_mod2;
     fake_mod2.code = (CodeChunk *) 0x87654321;
-    globalcontext_set_cache_native_code(glb, &fake_mod2, 1, entry2, 20);
+    globalcontext_set_cache_native_code(glb, &fake_mod2, JIT_FORMAT_VERSION, entry2, 20);
 
     // Verify first module's CRC is still intact
     uint32_t crc1_after_second = crc32((const uint8_t *) jit_entry1, sizeof(struct JITEntry) + jit_entry1->size);
@@ -814,7 +814,7 @@ static void test_stale_data_cleanup(void)
 
     Module fake_mod1;
     fake_mod1.code = (CodeChunk *) 0x12345678;
-    globalcontext_set_cache_native_code(glb, &fake_mod1, 1, entry1, 30);
+    globalcontext_set_cache_native_code(glb, &fake_mod1, JIT_FORMAT_VERSION, entry1, 30);
 
     // Compute CRC of first module
     uintptr_t data_addr1 = jit_stream_flash_platform_executable_to_ptr((uintptr_t) entry1);
@@ -853,7 +853,7 @@ static void test_stale_data_cleanup(void)
 
     Module fake_mod2;
     fake_mod2.code = (CodeChunk *) 0x87654321;
-    globalcontext_set_cache_native_code(glb, &fake_mod2, 1, entry2, 20);
+    globalcontext_set_cache_native_code(glb, &fake_mod2, JIT_FORMAT_VERSION, entry2, 20);
 
     fprintf(stderr, "Second module successfully created after cleanup\n");
 
@@ -960,7 +960,7 @@ void test_cache_valid_ignores_foreign_packs(void)
     ModuleNativeEntryPoint entry = jit_stream_flash_entry_point(ctx, stream);
     Module fake_mod;
     fake_mod.code = (CodeChunk *) 0x12345678;
-    globalcontext_set_cache_native_code(glb, &fake_mod, 1, entry, 10);
+    globalcontext_set_cache_native_code(glb, &fake_mod, JIT_FORMAT_VERSION, entry, 10);
 
     // The in-region pack's marker must have been flipped to "END" (the cache
     // is now valid)...
@@ -973,6 +973,103 @@ void test_cache_valid_ignores_foreign_packs(void)
     globalcontext_destroy(glb);
 
     fprintf(stderr, "PASS: Cache validity ignores foreign packs test\n");
+}
+
+// Write a module of size bytes to the cache, as code_server does
+static ModuleNativeEntryPoint cache_module(Context *ctx, Module *mod, uint16_t version, size_t size, uint8_t fill, uint32_t labels)
+{
+    term argv[2];
+    argv[0] = term_from_int(10);
+    argv[0] = get_nif("jit_stream_flash:new/1")(ctx, 1, argv);
+    uint8_t *code = malloc(size);
+    memset(code, fill, size);
+    argv[1] = make_binary_rooted(ctx, code, size, &argv[0], 1);
+    free(code);
+    argv[0] = get_nif("jit_stream_flash:append/2")(ctx, 2, argv);
+    argv[0] = get_nif("jit_stream_flash:flush/1")(ctx, 1, argv);
+    ModuleNativeEntryPoint entry_point = jit_stream_flash_entry_point(ctx, argv[0]);
+    globalcontext_set_cache_native_code(ctx->global, mod, version, entry_point, labels);
+    return entry_point;
+}
+
+static void assert_cached(GlobalContext *glb, Module *mod, ModuleNativeEntryPoint expected_entry_point, uint32_t expected_labels)
+{
+    uint16_t version;
+    ModuleNativeEntryPoint entry_point;
+    uint32_t labels;
+    assert(globalcontext_get_cache_native_code(glb, mod, &version, &entry_point, &labels));
+    assert(version == JIT_FORMAT_VERSION);
+    assert(entry_point == expected_entry_point);
+    assert(labels == expected_labels);
+}
+
+// The header of an entry can start at the end of a page
+static void test_header_spans_pages(void)
+{
+    fprintf(stderr, "\n=== Test: Entry Header Spanning Two Pages ===\n");
+
+    for (size_t header_bytes = 4; header_bytes <= sizeof(struct JITEntry); header_bytes += 4) {
+        memset(mock_flash, 0xFF, MOCK_FLASH_SIZE);
+        create_minimal_avmpack();
+
+        GlobalContext *glb = globalcontext_new();
+        Context *ctx = context_new(glb);
+        register_test_avmpack(glb);
+        jit_stream_flash_init(glb);
+
+        Module fake_mod1 = { .code = (CodeChunk *) 0x12345678 };
+        Module fake_mod2 = { .code = (CodeChunk *) 0x87654321 };
+
+        // Only header_bytes of the second header are in the page where it starts
+        size_t size1 = 2 * FLASH_PAGE_SIZE - header_bytes - sizeof(struct JITEntry);
+        ModuleNativeEntryPoint entry1 = cache_module(ctx, &fake_mod1, JIT_FORMAT_VERSION, size1, 0xAA, 30);
+        ModuleNativeEntryPoint entry2 = cache_module(ctx, &fake_mod2, JIT_FORMAT_VERSION, 100, 0xBB, 20);
+
+        struct JITEntry *jit_entry2 = (struct JITEntry *) (jit_stream_flash_platform_executable_to_ptr((uintptr_t) entry2) - sizeof(struct JITEntry));
+        assert(((uintptr_t) jit_entry2 & (FLASH_PAGE_SIZE - 1)) == FLASH_PAGE_SIZE - header_bytes);
+        assert(jit_entry2->size == 100);
+
+        assert_cached(glb, &fake_mod1, entry1, 30);
+        assert_cached(glb, &fake_mod2, entry2, 20);
+
+        scheduler_terminate(ctx);
+        globalcontext_destroy(glb);
+    }
+
+    fprintf(stderr, "PASS: Entry header spanning two pages test\n");
+}
+
+// Entries that a firmware with another format of native code wrote are discarded
+static void test_cache_of_another_version(void)
+{
+    fprintf(stderr, "\n=== Test: Cache Of Another Version ===\n");
+
+    memset(mock_flash, 0xFF, MOCK_FLASH_SIZE);
+    create_minimal_avmpack();
+
+    GlobalContext *glb = globalcontext_new();
+    Context *ctx = context_new(glb);
+    register_test_avmpack(glb);
+    jit_stream_flash_init(glb);
+
+    Module fake_mod1 = { .code = (CodeChunk *) 0x12345678 };
+    Module fake_mod2 = { .code = (CodeChunk *) 0x87654321 };
+
+    ModuleNativeEntryPoint old_entry1 = cache_module(ctx, &fake_mod1, JIT_FORMAT_VERSION - 1, 5000, 0xAA, 30);
+    cache_module(ctx, &fake_mod2, JIT_FORMAT_VERSION - 1, 300, 0xAB, 20);
+
+    // Modules are compiled again and not found with the older version
+    ModuleNativeEntryPoint entry2 = cache_module(ctx, &fake_mod2, JIT_FORMAT_VERSION, 400, 0xCB, 21);
+    assert(entry2 == old_entry1);
+    assert_cached(glb, &fake_mod2, entry2, 21);
+    ModuleNativeEntryPoint entry1 = cache_module(ctx, &fake_mod1, JIT_FORMAT_VERSION, 5100, 0xCA, 31);
+    assert_cached(glb, &fake_mod2, entry2, 21);
+    assert_cached(glb, &fake_mod1, entry1, 31);
+
+    scheduler_terminate(ctx);
+    globalcontext_destroy(glb);
+
+    fprintf(stderr, "PASS: Cache of another version test\n");
 }
 
 // --- Held-buffer stream tests -----------------------------------------------
@@ -1103,7 +1200,7 @@ void test_held_buffer_flush_upto(void)
     ModuleNativeEntryPoint entry = jit_stream_flash_entry_point(ctx, stream);
     Module fake_mod;
     fake_mod.code = (CodeChunk *) 0x12345678;
-    globalcontext_set_cache_native_code(glb, &fake_mod, 1, entry, 10);
+    globalcontext_set_cache_native_code(glb, &fake_mod, JIT_FORMAT_VERSION, entry, 10);
     struct JITEntry *jit_entry = (struct JITEntry *) (mock_flash + TEST_ENTRY_OFFSET);
     assert(jit_entry->size == 600);
 
@@ -1226,7 +1323,7 @@ void test_held_buffer_reset(void)
     ModuleNativeEntryPoint entry = jit_stream_flash_entry_point(ctx, stream);
     Module fake_mod;
     fake_mod.code = (CodeChunk *) 0x12345678;
-    globalcontext_set_cache_native_code(glb, &fake_mod, 1, entry, 10);
+    globalcontext_set_cache_native_code(glb, &fake_mod, JIT_FORMAT_VERSION, entry, 10);
     struct JITEntry *jit_entry = (struct JITEntry *) (mock_flash + TEST_ENTRY_OFFSET);
     assert(jit_entry->size == 750);
 
@@ -1253,6 +1350,8 @@ int main(int argc, char **argv)
     test_stale_data_cleanup();
     test_no_terminator_bug();
     test_cache_valid_ignores_foreign_packs();
+    test_header_spans_pages();
+    test_cache_of_another_version();
     test_held_buffer_no_autoflush();
     test_held_buffer_flush_upto();
     test_held_buffer_replace_above_horizon();

@@ -522,6 +522,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed the result of map updates, binary matching and construction, arithmetic and other operations
   that can collect garbage being lost, or written to freed memory, when it goes to an x register
   from x16 on that was not in use, as can happen in functions with 16 or more variables
+- Fixed the flash cache of code compiled at run time: the entry of a module was lost, and memory was
+  overwritten, when its header was at the end of a page, and after an update of the VM the entries
+  of the previous version were kept and hid the new ones, so modules were compiled at each boot
 
 ## [0.7.0-beta.0] - 2026-09-28
 
