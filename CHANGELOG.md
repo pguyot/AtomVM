@@ -260,6 +260,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed the `receive` that follows one that a signal ended with an error, for example because
   `garbage_collect/1` exceeds `max_heap_size`: it skipped messages, and could wait for the timeout of
   the first one
+- Fixed native code of 32-bit targets that matches a binary with a literal of 4 bytes or more: it could
+  read from an invalid address when the binary starts with other bytes, and it never matched some
+  literals, such as `<<16#1F, 16#8B, 8, 0>>`
 
 ## [0.7.0-beta.0] - 2026-09-28
 
