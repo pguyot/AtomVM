@@ -441,6 +441,8 @@ struct ModuleNativeInterface
 
     term (*put_map_assoc_one_gc)(CTXP_ JSP_ term src, term key, term value, uint32_t live);
     term (*put_map_exact_one_gc)(CTXP_ JSP_ term src, term key, term value, uint32_t live);
+    term (*mailbox_peek_copy)(CTXP_ONLY);
+    Context *(*process_signal_messages_live)(CTX_JS_PARAMS);
 };
 
 extern const ModuleNativeInterface module_native_interface;
@@ -471,7 +473,7 @@ enum TrapAndLoadResult
 #define JIT_PUT_MAP_EXACT_ERROR ((term) 1)
 #define JIT_PUT_MAP_EXACT_KEY_NOT_FOUND ((term) 3)
 
-#define JIT_FORMAT_VERSION 18
+#define JIT_FORMAT_VERSION 19
 
 #define JIT_VARIANT_PIC 1
 #define JIT_VARIANT_FLOAT32 2

@@ -4332,3 +4332,54 @@ decode_load(<<Instr:32/little, Rest/binary>>, PC) ->
                 <<16#2E5:10, Imm:12, Reg:5, Reg:5>> -> {ldr_w, Page + Imm * 4}
             end
     end.
+
+%% A receive copies the message to the heap when it looks at it: the pointer to
+%% the heap in memory is up to date for the call, and it is read again after.
+mailbox_peek_copy_test() ->
+    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    {State1, Reg1} = ?BACKEND:heap_bump_alloc(State0, 2),
+    State2 = ?BACKEND:free_native_registers(State1, [Reg1]),
+    {State3, Reg2} = ?BACKEND:call_primitive(State2, ?PRIM_MAILBOX_PEEK_COPY, [ctx]),
+    State4 = ?BACKEND:free_native_registers(State3, [Reg2]),
+    {State5, _Reg3} = ?BACKEND:heap_bump_alloc(State4, 2),
+    Dump =
+        <<
+            "   0:	aa1603e7 	mov	x7, x22\n"
+            "   4:	910042d6 	add	x22, x22, #0x10\n"
+            "   8:	f941c290 	ldr	x16, [x20, #896]\n"
+            "   c:	f9000eb6 	str	x22, [x21, #24]\n"
+            "  10:	f9002ab7 	str	x23, [x21, #80]\n"
+            "  14:	d63f0200 	blr	x16\n"
+            "  18:	f9400eb6 	ldr	x22, [x21, #24]\n"
+            "  1c:	f9402ab7 	ldr	x23, [x21, #80]\n"
+            "  20:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+            "  24:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+            "  28:	aa1603e7 	mov	x7, x22\n"
+            "  2c:	910042d6 	add	x22, x22, #0x10"
+        >>,
+    ?assertStream(aarch64, Dump, ?BACKEND:stream(State5)).
+
+% A signal can terminate the process when a receive removes a message: ctx is
+% only read once the result of the call has been tested.
+process_signal_messages_live_test() ->
+    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    {State1, r0} = ?BACKEND:call_primitive(State0, ?PRIM_PROCESS_SIGNAL_MESSAGES_LIVE, [
+        ctx, jit_state
+    ]),
+    State2 = ?BACKEND:return_if_not_equal_to_ctx(State1, {free, r0}),
+    Dump =
+        <<
+            "   0:	f941c690 	ldr	x16, [x20, #904]\n"
+            "   4:	f9000eb6 	str	x22, [x21, #24]\n"
+            "   8:	f9002ab7 	str	x23, [x21, #80]\n"
+            "   c:	d63f0200 	blr	x16\n"
+            "  10:	eb15001f 	cmp	x0, x21\n"
+            "  14:	54000060 	b.eq	0x20\n"
+            "  18:	f9401a7e 	ldr	x30, [x19, #48]\n"
+            "  1c:	d65f03c0 	ret\n"
+            "  20:	f9400eb6 	ldr	x22, [x21, #24]\n"
+            "  24:	f9402ab7 	ldr	x23, [x21, #80]\n"
+            "  28:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+            "  2c:	a946f2bb 	ldp	x27, x28, [x21, #104]"
+        >>,
+    ?assertStream(aarch64, Dump, ?BACKEND:stream(State2)).

@@ -109,7 +109,12 @@ struct MailboxMessage
     // Make sure MailboxMessage structure matches HeapFragment
     union
     {
-        enum MessageType type;
+        struct
+        {
+            enum MessageType type : 16;
+            // Only for messages: see mailbox_receive_peek.
+            unsigned int was_copied : 1;
+        };
         term *heap_fragment_end;
     };
 };
@@ -185,6 +190,10 @@ typedef struct
     // Used by wait_timeout to know if there are match clauses to try
     // when signal processing moved messages to the inner list.
     bool receive_has_match_clauses;
+    // Whether the receive copied the message it looks at to the heap, and
+    // whether it copied one that it did not take: see mailbox_receive_peek.
+    bool receive_has_copy;
+    bool receive_refused_copy;
     // Receive markers. The compiler brackets a reference-matching receive with
     // recv_marker_reserve/bind/use/clear: the reference is created after the
     // reserve, so no message already queued then can match, and the scan may
@@ -398,6 +407,50 @@ void mailbox_enqueue_message(Context *c, MailboxMessage *m);
  * @param mbox the mailbox to work with
  */
 void mailbox_reset(Mailbox *mbox);
+
+/**
+ * @brief Get the next message that a receive looks at.
+ *
+ * @details The message can be copied to the heap of the process, so that the
+ * block it came in can be freed when the receive takes the message. Otherwise
+ * the block is attached to the heap as a fragment, and a process with a
+ * fragment collects garbage the next time it needs memory.
+ *
+ * It is only copied if the heap of the process grows with the fibonacci strategy,
+ * as copies make the heap larger, if there is room in the heap and if the heap is
+ * not due for a collection, see memory_can_use_free_space. This function does not
+ * collect garbage.
+ *
+ * If the receive does not take the message, the copy is garbage. So a receive
+ * that did not take a message that was copied does not copy another one, and a
+ * message is never copied twice: receives that look for a message in a long
+ * queue do not fill the heap with copies.
+ *
+ * To be called from the process only, by the opcodes of a receive.
+ * @param ctx the process
+ * @param can_copy whether the message can be copied
+ * @returns the message, or the invalid term if there is none
+ */
+term mailbox_receive_peek(Context *ctx, bool can_copy);
+
+/**
+ * @brief Skip the message that a receive looks at.
+ *
+ * @details To be called from the process only, by the opcodes of a receive.
+ * @param mbox the mailbox to work with
+ */
+void mailbox_receive_next(Mailbox *mbox);
+
+/**
+ * @brief Take the message that a receive looks at.
+ *
+ * @details To be called from the process only, by the opcodes of a receive.
+ * @param ctx the process
+ * @returns the message that the caller has to attach to the heap or to send, or
+ * NULL if there is none because the term is not in it. With other strategies
+ * than fibonacci, it is always returned.
+ */
+Message *mailbox_receive_take(Context *ctx);
 
 /**
  * @brief End a receive that does not take a message.

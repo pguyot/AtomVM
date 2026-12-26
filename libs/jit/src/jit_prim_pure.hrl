@@ -118,6 +118,7 @@ prim_no_gc(_) -> false.
 -compile({nowarn_unused_function, [{prim_returns_context, 1}]}).
 
 prim_returns_context(?PRIM_PROCESS_SIGNAL_MESSAGES) -> true;
+prim_returns_context(?PRIM_PROCESS_SIGNAL_MESSAGES_LIVE) -> true;
 prim_returns_context(?PRIM_CALL_EXT_DIRECT) -> true;
 prim_returns_context(?PRIM_CALL_FUN_DIRECT) -> true;
 prim_returns_context(?PRIM_RETURN_DIRECT) -> true;

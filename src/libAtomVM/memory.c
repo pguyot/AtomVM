@@ -321,6 +321,47 @@ static size_t next_fibonacci_heap_size(size_t size)
 // 10000-word threshold, 50000 still loses on lists) and they stay in cache.
 #define FIBONACCI_YOUNG_SHRINK_THRESHOLD 100000
 
+// Whether the growth strategy wants a collection to shrink a heap that has room
+// for size.
+static bool memory_should_shrink(const Context *c, size_t size, size_t free_space)
+{
+    switch (c->heap_growth_strategy) {
+        case BoundedFreeHeapGrowth: {
+            size_t maximum_free_space = 2 * (size + MIN_FREE_SPACE_SIZE);
+            return free_space - size > maximum_free_space;
+        }
+        case MinimumHeapGrowth:
+            return free_space > size;
+        case FibonacciHeapGrowth: {
+            size_t memory_size = memory_heap_memory_size(&c->heap);
+            // A shrink-motivated collection only pays off if the young
+            // heap can actually end up smaller. min_heap_size pins a
+            // floor the young heap cannot cross, so when it already sits
+            // at that floor the GC would copy the whole live set for
+            // zero reclaimed space; skip it (a process that pins a large
+            // min_heap_size and frees most of it back would otherwise run
+            // a no-op shrink GC on nearly every allocation).
+            size_t young_size = memory_heap_youngest_size(&c->heap);
+            size_t min_floor = c->has_min_heap_size ? c->min_heap_size : 0;
+            return free_space - size > 3 * memory_size / 4 && young_size > min_floor;
+        }
+    }
+    return false;
+}
+
+bool memory_can_use_free_space(const Context *c, size_t size)
+{
+    size_t free_space = context_avail_free_memory(c);
+    if (free_space < size || c->heap.root->next != NULL) {
+        return false;
+    }
+    // Test_heap does not look at the heap in this case
+    if ((free_space - size) * sizeof(term) < c->heap_slack_limit) {
+        return true;
+    }
+    return !memory_should_shrink(c, size, free_space);
+}
+
 enum MemoryGCResult memory_ensure_free_with_roots(Context *c, size_t size, size_t num_roots, term *roots, enum MemoryAllocMode alloc_mode)
 {
     size_t free_space = context_avail_free_memory(c);
@@ -342,39 +383,10 @@ enum MemoryGCResult memory_ensure_free_with_roots(Context *c, size_t size, size_
         // Target heap size depends on:
         // - alloc_mode (MEMORY_FORCE_SHRINK takes precedence)
         // - heap growth strategy
-        bool should_gc = free_space < size || (alloc_mode == MEMORY_FORCE_SHRINK) || c->heap.root->next != NULL;
-        size_t memory_size = 0;
-        if (!should_gc) {
-            switch (c->heap_growth_strategy) {
-                case BoundedFreeHeapGrowth: {
-                    size_t maximum_free_space = 2 * (size + MIN_FREE_SPACE_SIZE);
-                    should_gc = ((alloc_mode == MEMORY_CAN_SHRINK) && free_space - size > maximum_free_space);
-                } break;
-                case MinimumHeapGrowth:
-                    should_gc = ((alloc_mode == MEMORY_CAN_SHRINK) && free_space > size);
-                    break;
-                case FibonacciHeapGrowth: {
-                    memory_size = memory_heap_memory_size(&c->heap);
-                    // A shrink-motivated collection only pays off if the young
-                    // heap can actually end up smaller. min_heap_size pins a
-                    // floor the young heap cannot cross, so when it already sits
-                    // at that floor the GC would copy the whole live set for
-                    // zero reclaimed space; skip it (a process that pins a large
-                    // min_heap_size and frees most of it back would otherwise run
-                    // a no-op shrink GC on nearly every allocation).
-                    size_t young_size = memory_heap_youngest_size(&c->heap);
-                    size_t min_floor = c->has_min_heap_size ? c->min_heap_size : 0;
-                    should_gc = ((alloc_mode == MEMORY_CAN_SHRINK)
-                        && free_space - size > 3 * memory_size / 4
-                        && young_size > min_floor);
-                    break;
-                }
-            }
-        }
+        bool should_gc = free_space < size || (alloc_mode == MEMORY_FORCE_SHRINK) || c->heap.root->next != NULL
+            || (alloc_mode == MEMORY_CAN_SHRINK && memory_should_shrink(c, size, free_space));
         if (should_gc) {
-            if (memory_size == 0) {
-                memory_size = memory_heap_memory_size(&c->heap);
-            }
+            size_t memory_size = memory_heap_memory_size(&c->heap);
             size_t target_size;
             switch (c->heap_growth_strategy) {
                 case BoundedFreeHeapGrowth:

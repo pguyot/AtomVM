@@ -35,8 +35,26 @@
 -define(ROUNDS, 100).
 -define(MESSAGES_PER_ROUND, 20).
 
-%% In words. The 2000 messages of a loop take 100 words each.
+%% In words. The 2000 messages of a loop take 100 or 1000 words each.
 -define(MAX_HEAP_SIZE, 20000).
+
+%% Largest heaps of the loops, in words, with bounded_free or minimum, with
+%% fibonacci, and for BEAM, a tenth of what the loop receives.
+%%
+%% With bounded_free and minimum, messages are not copied to the heap when a
+%% receive looks at them, as the heap would be larger: up to 1045 words for a
+%% loop that keeps nothing and receives messages of 1000 words, 2292 with a state
+%% of 200 words and 3015 if it keeps the last message, instead of 42, 1289 and
+%% 2082.
+%%
+%% With fibonacci, they are copied if there is room. The heap is larger but
+%% bounded: 4185 words with messages of 100 words, and 28690 with messages of
+%% 1000 words. The next sizes of this strategy are 6772 and 46420.
+-define(MAX_SIZES, {500, 5000, 20000}).
+-define(MAX_SIZES_STATE, {1000, 5000, 20000}).
+-define(MAX_SIZES_LARGE, {500, 40000, 200000}).
+-define(MAX_SIZES_LARGE_STATE, {1700, 40000, 200000}).
+-define(MAX_SIZES_LARGE_LAST, {2500, 40000, 200000}).
 
 start() ->
     ok = for_each(fun test_strategy/1, strategies()),
@@ -57,23 +75,26 @@ strategies() ->
 test_strategy(Opts) ->
     Payload = make_list(50, []),
     Message = {m, Payload},
-    ok = test_loop(fun() -> loop(0) end, Opts, [], Message, 2000),
-    ok = test_loop(fun() -> loop(0) end, Opts, [], {m, 1}, 2000),
+    ok = test_loop(fun() -> loop(0) end, Opts, [], Message, 2000, ?MAX_SIZES),
+    ok = test_loop(fun() -> loop(0) end, Opts, [], {m, 1}, 2000, ?MAX_SIZES),
     %% A message that is never matched stays first in the mailbox.
-    ok = test_loop(fun() -> loop(0) end, Opts, [unexpected], Message, 2000),
-    ok = test_loop(fun() -> poll_loop(0) end, Opts, [], Message, 2000),
+    ok = test_loop(fun() -> loop(0) end, Opts, [unexpected], Message, 2000, ?MAX_SIZES),
+    ok = test_loop(fun() -> poll_loop(0) end, Opts, [], Message, 2000, ?MAX_SIZES),
     %% Terms the loop still uses are on its heap, or in the last message.
-    ok = test_loop(
-        fun() -> state_loop(0, {make_list(50, []), Payload}) end, Opts, [], Message, 2000
-    ),
-    ok = test_loop(fun() -> last_loop(0, []) end, Opts, [], Message, 50),
+    StateLoop = fun() -> state_loop(0, {make_list(50, []), Payload}) end,
+    ok = test_loop(StateLoop, Opts, [], Message, 2000, ?MAX_SIZES_STATE),
+    ok = test_loop(fun() -> last_loop(0, []) end, Opts, [], Message, 50, ?MAX_SIZES_STATE),
+    Large = {m, make_list(500, [])},
+    ok = test_loop(fun() -> loop(0) end, Opts, [], Large, 2000, ?MAX_SIZES_LARGE),
+    ok = test_loop(StateLoop, Opts, [], Large, 2000, ?MAX_SIZES_LARGE_STATE),
+    ok = test_loop(fun() -> last_loop(0, []) end, Opts, [], Large, 500, ?MAX_SIZES_LARGE_LAST),
     ok = test_large_message(Opts, Payload).
 
-test_loop(Fun, Opts, FirstMessages, Message, Expected) ->
+test_loop(Fun, Opts, FirstMessages, Message, Expected, MaxSizes) ->
     {Pid, Ref} = spawn_opt(Fun, [monitor | Opts]),
     ok = for_each(fun(M) -> Pid ! M end, FirstMessages),
     Max = feed(Pid, Message, ?ROUNDS, 0),
-    ok = check_size(Max),
+    ok = check_loop_size(Opts, MaxSizes, Max),
     Expected = sync(Pid, result),
     ok = stop(Pid, Ref).
 
@@ -119,6 +140,17 @@ total_heap_size(Pid) ->
 
 check_size(Size) when Size =< ?MAX_HEAP_SIZE -> ok;
 check_size(Size) -> {heap_too_large, Size}.
+
+check_loop_size([], {_, _, MaxSize}, Size) when Size =< MaxSize ->
+    ok;
+check_loop_size([{atomvm_heap_growth, fibonacci}], {_, MaxSize, _}, Size) when Size =< MaxSize ->
+    ok;
+check_loop_size([{atomvm_heap_growth, Strategy}], {MaxSize, _, _}, Size) when
+    Strategy =/= fibonacci, Size =< MaxSize
+->
+    ok;
+check_loop_size(Opts, _MaxSizes, Size) ->
+    {loop_heap_too_large, Opts, Size}.
 
 stop(Pid, Ref) ->
     Pid ! stop,
