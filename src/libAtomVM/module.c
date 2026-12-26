@@ -935,21 +935,39 @@ static enum ModuleLoadResult module_alloc_constants(Module *mod)
 }
 
 #ifdef JIT_CONSTANTS_BEFORE_CODE
+static struct NativeCodeMapHeader *module_code_map_header(ModuleNativeEntryPoint entry_point)
+{
+    return ((struct NativeCodeMapHeader *) (uintptr_t) entry_point) - 1;
+}
+
+static struct ModuleCodeConstants *module_code_constants(ModuleNativeEntryPoint entry_point)
+{
+    return ((struct ModuleCodeConstants *) module_code_map_header(entry_point)) - 1;
+}
+
 bool module_move_constants_before_code(Module *mod, ModuleNativeEntryPoint entry_point)
 {
     struct ModuleConstantsCounts counts = module_get_constants_counts(mod);
     size_t size = (size_t) module_constants_size(&counts);
 
-    struct NativeCodeMapHeader *header = ((struct NativeCodeMapHeader *) (uintptr_t) entry_point) - 1;
-    if (UNLIKELY((uintptr_t) header - (uintptr_t) header->map < size)) {
+    struct NativeCodeMapHeader *header = module_code_map_header(entry_point);
+    if (UNLIKELY((uintptr_t) header - (uintptr_t) header->map < size + sizeof(struct ModuleCodeConstants))) {
         return false;
     }
 
-    void *constants = (uint8_t *) header - size;
+    void *constants = (uint8_t *) module_code_constants(entry_point) - size;
     memcpy(constants, mod->constants, size);
     module_set_constants(mod, constants);
 
     return true;
+}
+
+void module_set_code_constants(Module *mod, ModuleNativeEntryPoint entry_point)
+{
+    struct ModuleCodeConstants *constants = module_code_constants(entry_point);
+    constants->catch_labels_base = mod->catch_labels_base;
+    constants->module = mod;
+    constants->cp_base = module_cp_base(mod);
 }
 #endif
 
@@ -1851,7 +1869,7 @@ Module *module_new_from_iff_binary(GlobalContext *global, const void *iff_binary
 #ifdef JIT_CONSTANTS_BEFORE_CODE
                     struct ModuleConstantsCounts counts = module_get_constants_counts(mod);
                     module_entry_point = sys_map_native_code_with_constants(arch_code, arch_code_size,
-                        (size_t) module_constants_size(&counts), reloc_fn, reloc_arg);
+                        (size_t) module_constants_size(&counts) + sizeof(struct ModuleCodeConstants), reloc_fn, reloc_arg);
                     if (IS_NULL_PTR(module_entry_point)
                         || UNLIKELY(!module_move_constants_before_code(mod, module_entry_point))) {
                         fprintf(stderr, "Error: Failed to map native code: %s:%i.\n", __FILE__, __LINE__);
@@ -3079,12 +3097,18 @@ void module_set_native_code(Module *mod, uint32_t labels_count, ModuleNativeEntr
     mod->native_code_start = (uintptr_t) entry_point;
     // The tables of labels and lines are after the code
     mod->native_code_end = (uintptr_t) entry_point(NULL, NULL, NULL);
-    // globalcontext_insert_module does it for a module being loaded, that may
-    // still be destroyed
+#endif
+    // globalcontext_insert_module does it for a module being loaded, that has no
+    // index and may still be destroyed
     if (mod->module_index >= 0) {
+#ifdef JIT_CONSTANTS_BEFORE_CODE
+        module_set_code_constants(mod, entry_point);
+#endif
+#ifdef JIT_NATIVE_CP
         globalcontext_insert_native_module(global, mod);
+#endif
     }
-#else
+#ifndef JIT_NATIVE_CP
     UNUSED(global);
 #endif
     mod->labels_count = labels_count;

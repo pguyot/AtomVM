@@ -257,6 +257,24 @@ struct Module
 typedef struct Module Module;
 #endif
 
+#ifdef JIT_CONSTANTS_BEFORE_CODE
+/**
+ * @brief What native code reads of the module it belongs to
+ *
+ * @details It is between the constants of the module (see struct Module) and
+ * struct NativeCodeMapHeader, at an offset from the start of the code that does
+ * not depend on the module: see module_offset/1 in libs/jit/src/jit_constants.erl.
+ */
+struct ModuleCodeConstants
+{
+    // The one of struct Module
+    uint32_t catch_labels_base;
+    Module *module;
+    // module_cp_base(module)
+    uintptr_t cp_base;
+};
+#endif
+
 enum ModuleLoadResult
 {
     MODULE_LOAD_OK = 0,
@@ -958,6 +976,15 @@ void module_set_native_code(Module *mod, uint32_t labels_count, ModuleNativeEntr
  * @return \c false if there is not enough room
  */
 bool module_move_constants_before_code(Module *mod, ModuleNativeEntryPoint entry_point);
+
+/**
+ * @brief Set the constants that depend on the index of a module, that native
+ * code reads: see struct ModuleCodeConstants
+ *
+ * @param mod the module, which has an index
+ * @param entry_point its native code, that does not run yet
+ */
+void module_set_code_constants(Module *mod, ModuleNativeEntryPoint entry_point);
 #endif
 
 #if !defined(AVM_NO_JIT) && !defined(AVM_NO_EMU)

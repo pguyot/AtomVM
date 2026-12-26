@@ -389,9 +389,7 @@ verify_is_function_typed_optimization_x86_64_test() ->
     % for call
     % b6:	ff 62 10             	jmp    *0x10(%rdx)
     % b9:	48 8b 47 60          	mov    0x60(%rdi),%rax
-    % bd:	4c 8b 1e             	mov    (%rsi),%r11
-    % c0:	45 8b 1b             	mov    (%r11),%r11d
-    % c3:	49 c1 e3 18          	shl    $0x18,%r11
+    % bd:	4c 8b 1d xx xx xx xx 	mov    xx(%rip),%r11
     % ...
 
     % As opposed to:
@@ -419,17 +417,14 @@ verify_is_function_typed_optimization_x86_64_test() ->
     % 10c:	48 c7 c1 8b 01 00 00 	mov    $0x18b,%rcx
     % 113:	4d 89 d8             	mov    %r11,%r8
     % 116:	ff e0                	jmpq   *%rax
-    % 118:	4c 8b 1e             	mov    (%rsi),%r11
-    % 11b:	45 8b 1b             	mov    (%r11),%r11d
-    % 11e:	49 c1 e3 18          	shl    $0x18,%r11
+    % 118:	4c 8b 1d xx xx xx xx 	mov    xx(%rip),%r11
     % ...
 
     ?assertMatch(
-        {_, 18},
+        {_, 10},
         binary:match(
             CompiledCode,
-            <<16#ff, 16#63, 16#10, 16#49, 16#8b, 16#46, 16#60, 16#4d, 16#8b, 16#5d, 16#00, 16#45,
-                16#8b, 16#1b, 16#49, 16#c1, 16#e3, 16#18>>
+            <<16#ff, 16#63, 16#10, 16#49, 16#8b, 16#46, 16#60, 16#4c, 16#8b, 16#1d>>
         )
     ),
     ok.
@@ -2296,7 +2291,7 @@ stack_frame_hot_path_x86_64() ->
         "   0:	4c 89 f8             	mov    %r15,%rax\n"
         "   3:	4c 29 e0             	sub    %r12,%rax\n"
         "   6:	48 83 f8 10          	cmp    $0x10,%rax\n"
-        "   a:	0f 8c bb 00 00 00    	jl     0xcb\n"
+        "   a:	0f 8c b6 00 00 00    	jl     0xc6\n"
         "  10:	49 83 ef 10          	sub    $0x10,%r15\n"
         "  14:	49 8b 86 e0 00 00 00 	mov    0xe0(%r14),%rax\n"
         "  1b:	49 89 47 08          	mov    %rax,0x8(%r15)\n"
@@ -2328,8 +2323,8 @@ type_test_of_literal_dump_test() ->
     Code = function_code(jit_aarch64, type_test_of_literal_body(?OP_IS_MAP), {16#58, 16#7c}),
     Dump =
         <<
-            "   0:	58fa20c7 	ldr	x7, 0xffffffffffff4418\n"
-            "   4:	b4000ce7 	cbz	x7, 0x1a0\n"
+            "   0:	58fa2007 	ldr	x7, 0xffffffffffff4400\n"
+            "   4:	b4000c67 	cbz	x7, 0x190\n"
             "   8:	3707fd87 	tbnz	w7, #0, 0xffffffffffffffb8\n"
             "   c:	f85fe0e8 	ldur	x8, [x7, #-2]\n"
             "  10:	92401510 	and	x16, x8, #0x3f\n"
@@ -2542,16 +2537,16 @@ exact_compare_atom_dump_test_() ->
      || {Backend, Arch, Range, Dump} <- [
             {jit_aarch64, aarch64, {16#44, 16#6c}, exact_compare_atom_aarch64()},
             {jit_arm32, arm32, {16#38, 16#60}, exact_compare_atom_arm32()},
-            {jit_x86_64, x86_64, {16#39, 16#6b}, exact_compare_atom_x86_64()}
+            {jit_x86_64, x86_64, {16#39, 16#69}, exact_compare_atom_x86_64()}
         ]
     ].
 
 exact_compare_atom_aarch64() ->
     <<
-        "   0:	18fa1747 	ldr	w7, 0xffffffffffff42e8\n"
+        "   0:	18fa1687 	ldr	w7, 0xffffffffffff42d0\n"
         "   4:	eb07033f 	cmp	x25, x7\n"
         "   8:	54fffe21 	b.ne	0xffffffffffffffcc\n"
-        "   c:	18fa16e7 	ldr	w7, 0xffffffffffff42e8\n"
+        "   c:	18fa1627 	ldr	w7, 0xffffffffffff42d0\n"
         "  10:	eb07035f 	cmp	x26, x7\n"
         "  14:	54fffdc0 	b.eq	0xffffffffffffffcc\n"
         "  18:	b7f8005e 	tbnz	x30, #63, 0x20\n"
@@ -2576,20 +2571,18 @@ exact_compare_atom_arm32() ->
 
 exact_compare_atom_x86_64() ->
     <<
-        "   0:	8b 05 ed 42 ff ff    	mov    -0xbd13(%rip),%eax        # 0xffffffffffff42f3\n"
+        "   0:	8b 05 d5 42 ff ff    	mov    -0xbd2b(%rip),%eax        # 0xffffffffffff42db\n"
         "   6:	4d 8b 5e 58          	mov    0x58(%r14),%r11\n"
         "   a:	49 39 c3             	cmp    %rax,%r11\n"
         "   d:	74 02                	je     0x11\n"
         "   f:	eb ca                	jmp    0xffffffffffffffdb\n"
-        "  11:	8b 05 dc 42 ff ff    	mov    -0xbd24(%rip),%eax        # 0xffffffffffff42f3\n"
+        "  11:	8b 05 c4 42 ff ff    	mov    -0xbd3c(%rip),%eax        # 0xffffffffffff42db\n"
         "  17:	4d 8b 5e 60          	mov    0x60(%r14),%r11\n"
         "  1b:	49 39 c3             	cmp    %rax,%r11\n"
         "  1e:	75 02                	jne    0x22\n"
         "  20:	eb b9                	jmp    0xffffffffffffffdb\n"
         "  22:	49 8b 86 e0 00 00 00 	mov    0xe0(%r14),%rax\n"
-        "  29:	4d 8b 5d 28          	mov    0x28(%r13),%r11\n"
-        "  2d:	49 c1 eb 18          	shr    $0x18,%r11\n"
-        "  31:	49                   	rex.WB"
+        "  29:	4c 8b 1d 7f ff ff ff 	mov    -0x81(%rip),%r11        # 0xffffffffffffffaf"
     >>.
 
 %% is_tagged_tuple {f,1} {x,0} 3 {atom,1} and select_tuple_arity {x,1} {f,1} with the
@@ -2622,7 +2615,7 @@ tuple_header_aarch64() ->
         "   8:	f10300ff 	cmp	x7, #0xc0\n"
         "   c:	54fffe01 	b.ne	0xffffffffffffffcc\n"
         "  10:	f8406327 	ldur	x7, [x25, #6]\n"
-        "  14:	18fa16a8 	ldr	w8, 0xffffffffffff42e8\n"
+        "  14:	18fa15e8 	ldr	w8, 0xffffffffffff42d0\n"
         "  18:	eb0800ff 	cmp	x7, x8\n"
         "  1c:	54fffd81 	b.ne	0xffffffffffffffcc\n"
         "  20:	f85fe347 	ldur	x7, [x26, #-2]\n"
@@ -2674,7 +2667,7 @@ tuple_header_x86_64() ->
         "  1f:	74 02                	je     0x23\n"
         "  21:	eb b8                	jmp    0xffffffffffffffdb\n"
         "  23:	48 8b 40 08          	mov    0x8(%rax),%rax\n"
-        "  27:	44 8b 1d c5 42 ff ff 	mov    -0xbd3b(%rip),%r11d        # 0xffffffffffff42f3\n"
+        "  27:	44 8b 1d ad 42 ff ff 	mov    -0xbd53(%rip),%r11d        # 0xffffffffffff42db\n"
         "  2e:	4c 39 d8             	cmp    %r11,%rax\n"
         "  31:	74 02                	je     0x35\n"
         "  33:	eb a6                	jmp    0xffffffffffffffdb\n"
@@ -2689,10 +2682,7 @@ tuple_header_x86_64() ->
         "  52:	eb 87                	jmp    0xffffffffffffffdb\n"
         "  54:	eb 85                	jmp    0xffffffffffffffdb\n"
         "  56:	49 8b 86 e0 00 00 00 	mov    0xe0(%r14),%rax\n"
-        "  5d:	4d 8b 5d 28          	mov    0x28(%r13),%r11\n"
-        "  61:	49                   	rex.WB\n"
-        "  62:	c1                   	.byte 0xc1\n"
-        "  63:	eb                   	.byte 0xeb"
+        "  5d:	4c 8b 1d 4b ff ff ff 	mov    -0xb5(%rip),%r11        # 0xffffffffffffffaf"
     >>.
 
 %% is_ge {f,1} {tr,{x,0},integer} {integer,3} and is_ge {f,1} {integer,3} {tr,{x,1},integer}:

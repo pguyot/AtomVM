@@ -59,8 +59,12 @@ size_test_() ->
         ?_assertEqual(40, jit_constants:size({3, 2, 1}, 8)),
         ?_assertEqual(48, jit_constants:size({4, 2, 1}, 8)),
         ?_assertEqual(8, jit_constants:size({1, 0, 0}, 8)),
+        ?_assertEqual(64, jit_constants:size_before_code({3, 2, 1})),
         % The header that is before the code has two words
-        ?_assertEqual(-56, jit_constants:code_offset({3, 2, 1}))
+        ?_assertEqual(-80, jit_constants:code_offset({3, 2, 1})),
+        ?_assertEqual(-40, jit_constants:module_offset(catch_labels_base)),
+        ?_assertEqual(-32, jit_constants:module_offset(module)),
+        ?_assertEqual(-24, jit_constants:module_offset(cp_base))
     ].
 
 %% The loader reads the numbers at the end of the header, whatever is before

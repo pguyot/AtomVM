@@ -1918,7 +1918,9 @@ schedule_in:
             jit_state.remaining_reductions = remaining_reductions;
             jit_state.fr = fr_bank;
             jit_state.caches = &scheduler_caches;
+#ifndef JIT_CONSTANTS_BEFORE_CODE
             jit_state.cp_base = module_cp_base(mod);
+#endif
 #ifdef JIT_STATE_HAS_CONSTANTS
             jit_state.constants = mod->constants;
 #endif

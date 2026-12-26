@@ -255,12 +255,24 @@ struct JITState
     // primitives, never by generated code, so its offset is not part of the
     // native code ABI.
     struct SchedulerCaches *caches;
+#ifdef JIT_CONSTANTS_BEFORE_CODE
+    // Set by jit_handle_error when the continuation is a catch handler:
+    // jit_direct_continuation then routes it through the dispatcher (which
+    // re-seeds the VM x0-x3 home registers from ctx->x) instead of letting
+    // the call site branch to it directly. Handlers read x0-x2, which
+    // jit_handle_error writes to ctx->x MEMORY only, and call sites are
+    // free to reload fewer than all four homes after a call (only x0 is
+    // live across a function call). Only used by C.
+    bool continuation_via_dispatcher;
+#else
     // module_cp_base(module), kept in sync with the module field (see
     // jit_state_set_module in jit.c and the scheduler-loop initialization).
     // Generated 64-bit code reads it to build and check cp values without
     // the module->index dereference chain; its offset is part of the native
-    // code ABI (JITSTATE_CPBASE in jit_aarch64.erl).
+    // code ABI (JITSTATE_CPBASE in jit_riscv64.erl). With
+    // JIT_CONSTANTS_BEFORE_CODE it is in struct ModuleCodeConstants.
     uintptr_t cp_base;
+#endif
 #ifdef JIT_STATE_HAS_CONSTANTS
     // module->constants, in sync with the module field like cp_base, except that
     // calls that RISC-V code makes to another module only change the module. Its
@@ -275,14 +287,10 @@ struct JITState
     // Its offset is part of the native code ABI (JITSTATE_DISPATCHER_RET
     // in jit_aarch64.erl).
     const void *dispatcher_ret;
-    // Set by jit_handle_error when the continuation is a catch handler:
-    // jit_direct_continuation then routes it through the dispatcher (which
-    // re-seeds the VM x0-x3 home registers from ctx->x) instead of letting
-    // the call site branch to it directly. Handlers read x0-x2, which
-    // jit_handle_error writes to ctx->x MEMORY only, and call sites are
-    // free to reload fewer than all four homes after a call (only x0 is
-    // live across a function call). Only used by C.
+#ifndef JIT_CONSTANTS_BEFORE_CODE
+    // Same as above
     bool continuation_via_dispatcher;
+#endif
 };
 
 // Remember to keep this struct in sync with libs/jit/src/primitives.hrl

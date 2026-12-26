@@ -463,7 +463,7 @@ move_imported_bif_to_native_register_test() ->
     Stream = ?BACKEND:stream(State1),
     Dump =
         <<
-            "   0:	48 8b 05 91 43 ff ff 	mov    -0xbc6f(%rip),%rax        # 0xffffffffffff4398\n"
+            "   0:	48 8b 05 79 43 ff ff 	mov    -0xbc87(%rip),%rax        # 0xffffffffffff4380\n"
             "   7:	48 8b 40 08          	mov    0x8(%rax),%rax"
         >>,
     ?assertStream(x86_64, Dump, Stream).
@@ -1822,17 +1822,15 @@ call_ext_test() ->
         "  16:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
         "  1a:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
         "  1e:	ff 63 10             	jmp    *0x10(%rbx)\n"
-        "  21:	49 8b 45 00          	mov    0x0(%r13),%rax\n"
-        "  25:	8b 00                	mov    (%rax),%eax\n"
-        "  27:	48 c1 e0 18          	shl    $0x18,%rax\n"
-        "  2b:	48 0d 50 01 00 00    	or     $0x150,%rax\n"
-        "  31:	49 89 86 e0 00 00 00 	mov    %rax,0xe0(%r14)\n"
-        "  38:	bf 02 00 00 00       	mov    $0x2,%edi\n"
-        "  3d:	be 05 00 00 00       	mov    $0x5,%esi\n"
-        "  42:	48 c7 c2 ff ff ff ff 	mov    $0xffffffffffffffff,%rdx\n"
-        "  49:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-        "  4d:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-        "  51:	ff 63 20             	jmp    *0x20(%rbx)"
+        "  21:	48 8b 05 c0 ff ff ff 	mov    -0x40(%rip),%rax        # 0xffffffffffffffe8\n"
+        "  28:	48 0d 44 01 00 00    	or     $0x144,%rax\n"
+        "  2e:	49 89 86 e0 00 00 00 	mov    %rax,0xe0(%r14)\n"
+        "  35:	bf 02 00 00 00       	mov    $0x2,%edi\n"
+        "  3a:	be 05 00 00 00       	mov    $0x5,%esi\n"
+        "  3f:	48 c7 c2 ff ff ff ff 	mov    $0xffffffffffffffff,%rdx\n"
+        "  46:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+        "  4a:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+        "  4e:	ff 63 20             	jmp    *0x20(%rbx)"
     >>,
     ?assertStream(x86_64, Dump, Stream).
 
@@ -1898,16 +1896,14 @@ call_fun_test() ->
         "  79:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
         "  7d:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
         "  81:	ff a3 98 00 00 00    	jmp    *0x98(%rbx)\n"
-        "  87:	4d 8b 5d 00          	mov    0x0(%r13),%r11\n"
-        "  8b:	45 8b 1b             	mov    (%r11),%r11d\n"
-        "  8e:	49 c1 e3 18          	shl    $0x18,%r11\n"
-        "  92:	49 81 cb cc 02 00 00 	or     $0x2cc,%r11\n"
-        "  99:	4d 89 9e e0 00 00 00 	mov    %r11,0xe0(%r14)\n"
-        "  a0:	48 89 c7             	mov    %rax,%rdi\n"
-        "  a3:	31 f6                	xor    %esi,%esi\n"
-        "  a5:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-        "  a9:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-        "  ad:	ff a3 00 01 00 00    	jmp    *0x100(%rbx)"
+        "  87:	4c 8b 1d 5a ff ff ff 	mov    -0xa6(%rip),%r11        # 0xffffffffffffffe8\n"
+        "  8e:	49 81 cb bc 02 00 00 	or     $0x2bc,%r11\n"
+        "  95:	4d 89 9e e0 00 00 00 	mov    %r11,0xe0(%r14)\n"
+        "  9c:	48 89 c7             	mov    %rax,%rdi\n"
+        "  9f:	31 f6                	xor    %esi,%esi\n"
+        "  a1:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+        "  a5:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+        "  a9:	ff a3 00 01 00 00    	jmp    *0x100(%rbx)"
     >>,
     ?assertStream(x86_64, Dump, Stream).
 
@@ -2633,7 +2629,7 @@ move_imported_gcbif_to_native_register_test() ->
         "  15:	48 8b 43 38          	mov    0x38(%rbx),%rax\n"
         "  19:	ff d0                	call   *%rax\n"
         "  1b:	41 5b                	pop    %r11\n"
-        "  1d:	48 8b 05 84 43 ff ff 	mov    -0xbc7c(%rip),%rax        # 0xffffffffffff43a8\n"
+        "  1d:	48 8b 05 6c 43 ff ff 	mov    -0xbc94(%rip),%rax        # 0xffffffffffff4390\n"
         "  24:	48 8b 40 08          	mov    0x8(%rax),%rax"
     >>,
     ?assertStream(x86_64, Dump, Stream).
@@ -2964,11 +2960,11 @@ load_literal_test_() ->
         {"two literals", fun() ->
             Stream = jit_tests_common:compile_opcodes(?BACKEND, ?LOAD_LITERALS_OPCODES),
             Dump = <<
-                "   0:	48 8b 05 62 44 ff ff 	mov    -0xbb9e(%rip),%rax        # 0xffffffffffff4469\n"
+                "   0:	48 8b 05 4a 44 ff ff 	mov    -0xbbb6(%rip),%rax        # 0xffffffffffff4451\n"
                 "   7:	48 85 c0             	test   %rax,%rax\n"
                 "   a:	0f 84 54 00 00 00    	je     0x64\n"
                 "  10:	49 89 07             	mov    %rax,(%r15)\n"
-                "  13:	48 8b 05 57 44 ff ff 	mov    -0xbba9(%rip),%rax        # 0xffffffffffff4471\n"
+                "  13:	48 8b 05 3f 44 ff ff 	mov    -0xbbc1(%rip),%rax        # 0xffffffffffff4459\n"
                 "  1a:	48 85 c0             	test   %rax,%rax\n"
                 "  1d:	0f 84 4d 00 00 00    	je     0x70\n"
                 "  23:	49 89 47 08          	mov    %rax,0x8(%r15)\n"
@@ -3011,13 +3007,13 @@ load_literal_test_() ->
         {"literals in use", fun() ->
             Stream = jit_tests_common:compile_opcodes(?BACKEND, ?LOAD_LIVE_LITERALS_OPCODES),
             Dump = <<
-                "   0:	48 8b 05 62 44 ff ff 	mov    -0xbb9e(%rip),%rax        # 0xffffffffffff4469\n"
+                "   0:	48 8b 05 4a 44 ff ff 	mov    -0xbbb6(%rip),%rax        # 0xffffffffffff4451\n"
                 "   7:	48 85 c0             	test   %rax,%rax\n"
                 "   a:	0f 84 91 00 00 00    	je     0xa1\n"
-                "  10:	4c 8b 1d 5a 44 ff ff 	mov    -0xbba6(%rip),%r11        # 0xffffffffffff4471\n"
+                "  10:	4c 8b 1d 42 44 ff ff 	mov    -0xbbbe(%rip),%r11        # 0xffffffffffff4459\n"
                 "  17:	4d 85 db             	test   %r11,%r11\n"
                 "  1a:	0f 84 c3 00 00 00    	je     0xe3\n"
-                "  20:	4c 8b 15 52 44 ff ff 	mov    -0xbbae(%rip),%r10        # 0xffffffffffff4479\n"
+                "  20:	4c 8b 15 3a 44 ff ff 	mov    -0xbbc6(%rip),%r10        # 0xffffffffffff4461\n"
                 "  27:	4d 85 d2             	test   %r10,%r10\n"
                 "  2a:	0f 84 f6 00 00 00    	je     0x126\n"
                 "  30:	50                   	push   %rax\n"
@@ -3133,7 +3129,7 @@ load_literal_test_() ->
         {"far literal", fun() ->
             Stream = jit_tests_common:compile_opcodes(?BACKEND, ?LOAD_FAR_LITERAL_OPCODES),
             Dump = <<
-                "   0:	48 8b 05 9a e0 ff ff 	mov    -0x1f66(%rip),%rax        # 0xffffffffffffe0a1\n"
+                "   0:	48 8b 05 82 e0 ff ff 	mov    -0x1f7e(%rip),%rax        # 0xffffffffffffe089\n"
                 "   7:	48 85 c0             	test   %rax,%rax\n"
                 "   a:	0f 84 40 00 00 00    	je     0x50\n"
                 "  10:	49 89 07             	mov    %rax,(%r15)\n"
@@ -3172,19 +3168,19 @@ load_literal_test_() ->
         end}
     ].
 
-%% The constants end 16 bytes before the code: with ?CONSTANTS_COUNTS, that are
-%% 88 bytes of atoms, 30 functions and 6000 literals, they start at -48344.
+%% The constants end 40 bytes before the code: with ?CONSTANTS_COUNTS, that are
+%% 88 bytes of atoms, 30 functions and 6000 literals, they start at -48368.
 module_constants_test_() ->
     [
         {"atom", fun() ->
             Dump = <<
-                "   0:	8b 05 2e 43 ff ff    	mov    -0xbcd2(%rip),%eax        # 0xffffffffffff4334"
+                "   0:	8b 05 16 43 ff ff    	mov    -0xbcea(%rip),%eax        # 0xffffffffffff431c"
             >>,
             ?assertStream(x86_64, Dump, constant_code(get_module_atom_term, 3, 0))
         end},
         {"imported BIF", fun() ->
             Dump = <<
-                "   0:	48 8b 05 91 43 ff ff 	mov    -0xbc6f(%rip),%rax        # 0xffffffffffff4398\n"
+                "   0:	48 8b 05 79 43 ff ff 	mov    -0xbc87(%rip),%rax        # 0xffffffffffff4380\n"
                 "   7:	48 8b 40 08          	mov    0x8(%rax),%rax"
             >>,
             ?assertStream(
@@ -3196,7 +3192,7 @@ module_constants_test_() ->
                 lists:flatten(io_lib:format("address of ~s ~p at ~p", [Function, Index, PC])),
                 fun() ->
                     ?assertEqual(
-                        Offset - 48344, decode_load(constant_code(Function, Index, PC), PC)
+                        Offset - 48368, decode_load(constant_code(Function, Index, PC), PC)
                     )
                 end
             }

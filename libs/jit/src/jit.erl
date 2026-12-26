@@ -10866,7 +10866,7 @@ stream(MaxSize, ConstantsCounts) ->
     case ?MODULE:stream_module() of
         jit_stream_mmap ->
             % Some architectures have the constants just before the code
-            ConstantsSize = jit_constants:size(ConstantsCounts, erlang:system_info(wordsize)),
+            ConstantsSize = jit_constants:size_before_code(ConstantsCounts),
             {jit_stream_mmap, jit_stream_mmap:new(MaxSize, ConstantsSize)};
         StreamModule ->
             {StreamModule, StreamModule:new(MaxSize)}
