@@ -220,7 +220,7 @@ _Static_assert(sizeof(avm_float_t) == 0x8, "sizeof(avm_float_t) is 0x8 for doubl
             module_get_imported_function_module_and_name_atoms(                           \
                 (m), (i), &module_atom, &function_atom);                                  \
             ctx->exception_stacktrace = stacktrace_create_raw_mfa(ctx, jit_state->module, \
-                (offset), module_atom, function_atom, (a));                               \
+                (offset), true, module_atom, function_atom, (a));                         \
             return jit_handle_error(ctx, jit_state, 0);                                   \
         } else {                                                                          \
             return jit_schedule_wait_cp(jit_return(ctx, jit_state), jit_state);           \
@@ -397,7 +397,7 @@ static Context *jit_raise_error_mfa(
     context_set_exception_class_use_live_flag(ctx, ERROR_ATOM);
     ctx->exception_reason = FUNCTION_CLAUSE_ATOM;
     ctx->exception_stacktrace = stacktrace_create_raw_mfa(
-        ctx, jit_state->module, offset, module_atom, function_atom, arity);
+        ctx, jit_state->module, offset, false, module_atom, function_atom, arity);
     return jit_handle_error(ctx, jit_state, 0);
 }
 

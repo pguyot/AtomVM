@@ -118,21 +118,22 @@ extern "C" {
 #define SET_ERROR_MFA(error_type_atom, m, f, a)                 \
     context_set_exception_class_use_live_flag(ctx, ERROR_ATOM); \
     ctx->exception_reason = error_type_atom;                    \
-    ctx->exception_stacktrace = stacktrace_create_raw_mfa(ctx, mod, pc - code, m, f, a);
+    ctx->exception_stacktrace = stacktrace_create_raw_mfa(ctx, mod, pc - code, false, m, f, a);
 #elif AVM_NO_EMU
 #define SET_ERROR_MFA(error_type_atom, m, f, a)                 \
     context_set_exception_class_use_live_flag(ctx, ERROR_ATOM); \
     ctx->exception_reason = error_type_atom;                    \
-    ctx->exception_stacktrace = stacktrace_create_raw_mfa(ctx, mod, (uintptr_t) native_pc - (uintptr_t) mod->native_code, m, f, a);
+    ctx->exception_stacktrace = stacktrace_create_raw_mfa(ctx, mod, (uintptr_t) native_pc - (uintptr_t) mod->native_code, false, m, f, a);
 #else
 #define SET_ERROR_MFA(error_type_atom, m, f, a)                                              \
     context_set_exception_class_use_live_flag(ctx, ERROR_ATOM);                              \
     ctx->exception_reason = error_type_atom;                                                 \
     if (mod->native_code) {                                                                  \
         ctx->exception_stacktrace = stacktrace_create_raw_mfa(ctx, mod,                      \
-            (uintptr_t) native_pc - (uintptr_t) mod->native_code, m, f, a);                  \
+            (uintptr_t) native_pc - (uintptr_t) mod->native_code, false, m, f, a);           \
     } else {                                                                                 \
-        ctx->exception_stacktrace = stacktrace_create_raw_mfa(ctx, mod, pc - code, m, f, a); \
+        ctx->exception_stacktrace = stacktrace_create_raw_mfa(ctx, mod,                      \
+            pc - code, false, m, f, a);                                                      \
     }
 #endif
 
@@ -1039,8 +1040,9 @@ static inline ModuleNativeEntryPoint do_return_native(Module *mod, Context *ctx)
     ctx->exception_stacktrace = stacktrace_create_raw(ctx, mod, pc - code); \
     goto handle_error;
 
-#define HANDLE_ERROR_MFA(m, f, a)                                                              \
-    ctx->exception_stacktrace = stacktrace_create_raw_mfa(ctx, mod, pc - code, (m), (f), (a)); \
+// Error raised by a NIF, that the current function called
+#define HANDLE_ERROR_MFA(m, f, a)                                                                    \
+    ctx->exception_stacktrace = stacktrace_create_raw_mfa(ctx, mod, pc - code, true, (m), (f), (a)); \
     goto handle_error;
 
 #define VERIFY_IS_INTEGER(t, opcode_name, label)           \
