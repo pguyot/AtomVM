@@ -44,6 +44,8 @@
     and_/3,
     ldr/2,
     ldr_w/2,
+    ldr_literal/2,
+    ldr_w_literal/2,
     ldar_w/2,
     ldrb/2,
     strb/2,
@@ -328,6 +330,23 @@ ldr_w(Dst, {BaseReg, Offset}) when
     <<
         (16#B9400000 bor ((Offset div 4) bsl 10) bor (BaseRegNum bsl 5) bor DstNum):32/little
     >>.
+
+%% Emit a load register (LDR) instruction for a 64-bit load from an address
+%% relative to the one of the instruction (-1MB..+1MB, a multiple of 4)
+-spec ldr_literal(aarch64_gpr_register(), integer()) -> binary().
+ldr_literal(Dst, Imm) ->
+    ldr_literal(16#58000000, Dst, Imm).
+
+%% Same, for a 32-bit load, zero-extending into the 64-bit Dst
+-spec ldr_w_literal(aarch64_gpr_register(), integer()) -> binary().
+ldr_w_literal(Dst, Imm) ->
+    ldr_literal(16#18000000, Dst, Imm).
+
+ldr_literal(Opcode, Dst, Imm) when
+    is_atom(Dst), is_integer(Imm), Imm >= -1048576, Imm =< 1048572, (Imm band 3) =:= 0
+->
+    DstNum = reg_to_num(Dst),
+    <<(Opcode bor (((Imm bsr 2) band 16#7FFFF) bsl 5) bor DstNum):32/little>>.
 
 %% Emit a load-acquire register (LDAR) instruction for a 32-bit load from
 %% [BaseReg] (no offset form exists), zero-extending into the 64-bit Dst.

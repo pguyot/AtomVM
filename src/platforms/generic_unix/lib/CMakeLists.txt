@@ -47,9 +47,11 @@ set(SOURCE_FILES
 if(NOT AVM_DISABLE_JIT OR AVM_ENABLE_PRECOMPILED)
     set(HEADER_FILES ${HEADER_FILES}
         jit_stream_mmap.h
+        native_code_map.h
     )
     set(SOURCE_FILES ${SOURCE_FILES}
         jit_stream_mmap.c
+        native_code_map.c
     )
 endif()
 

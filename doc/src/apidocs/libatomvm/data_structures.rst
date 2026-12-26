@@ -109,6 +109,8 @@ Data Structures
    :allow-dot-graphs:
 .. doxygenstruct:: Monitor
    :allow-dot-graphs:
+.. doxygenstruct:: NativeCodeMapHeader
+   :allow-dot-graphs:
 .. doxygenstruct:: Nif
    :allow-dot-graphs:
 .. doxygenstruct:: PrinterFun

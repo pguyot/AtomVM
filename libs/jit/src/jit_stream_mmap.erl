@@ -24,6 +24,7 @@
 
 -export([
     new/1,
+    new/2,
     offset/1,
     committed_offset/1,
     append/2,
@@ -50,6 +51,18 @@
 %%-----------------------------------------------------------------------------
 -spec new(MaxSize :: pos_integer()) -> stream().
 new(_MaxSize) ->
+    erlang:nif_error(undefined).
+
+%%-----------------------------------------------------------------------------
+%% @returns An empty binary
+%% @param   MaxSize maximum size of the stream
+%% @param   ConstantsSize size of the constants of the module, see jit_constants
+%% @doc     Create a new stream, with room for the constants before the code on
+%%          the architectures that have them there.
+%% @end
+%%-----------------------------------------------------------------------------
+-spec new(MaxSize :: pos_integer(), ConstantsSize :: non_neg_integer()) -> stream().
+new(_MaxSize, _ConstantsSize) ->
     erlang:nif_error(undefined).
 
 %%-----------------------------------------------------------------------------

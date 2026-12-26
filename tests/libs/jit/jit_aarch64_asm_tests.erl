@@ -305,6 +305,37 @@ ldr_test_() ->
         )
     ].
 
+ldr_literal_test_() ->
+    [
+        ?_assertAsmEqual(
+            <<16#58000000:32/little>>, "ldr x0, .+0", jit_aarch64_asm:ldr_literal(r0, 0)
+        ),
+        ?_assertAsmEqual(
+            <<16#58ffffe7:32/little>>, "ldr x7, .-4", jit_aarch64_asm:ldr_literal(r7, -4)
+        ),
+        ?_assertAsmEqual(
+            <<16#5880001e:32/little>>,
+            "ldr x30, .-1048576",
+            jit_aarch64_asm:ldr_literal(r30, -1048576)
+        ),
+        ?_assertAsmEqual(
+            <<16#587fffe1:32/little>>,
+            "ldr x1, .+1048572",
+            jit_aarch64_asm:ldr_literal(r1, 1048572)
+        ),
+        ?_assertAsmEqual(
+            <<16#18ffffe7:32/little>>, "ldr w7, .-4", jit_aarch64_asm:ldr_w_literal(r7, -4)
+        ),
+        ?_assertAsmEqual(
+            <<16#18800001:32/little>>,
+            "ldr w1, .-1048576",
+            jit_aarch64_asm:ldr_w_literal(r1, -1048576)
+        ),
+        ?_assertError(function_clause, jit_aarch64_asm:ldr_literal(r0, -1048580)),
+        ?_assertError(function_clause, jit_aarch64_asm:ldr_literal(r0, 1048576)),
+        ?_assertError(function_clause, jit_aarch64_asm:ldr_w_literal(r0, -2))
+    ].
+
 ldr_w_test_() ->
     [
         ?_assertAsmEqual(

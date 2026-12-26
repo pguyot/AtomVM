@@ -21,7 +21,7 @@
 -module(jit).
 
 -export([
-    stream/1,
+    stream/2,
     backend/3,
     beam_chunk_header/4,
     compile/9,
@@ -10858,11 +10858,19 @@ stream_module() ->
 
 %% @doc Return a new stream for this platform
 %% @param MaxSize estimation of the maximum size of the stream
+%% @param ConstantsCounts numbers of constants of the module, see jit_constants
 %% @return A tuple with the stream module and the stream resource for this platform
--spec stream(MaxSize :: pos_integer()) -> {module(), stream()}.
-stream(MaxSize) ->
-    StreamModule = ?MODULE:stream_module(),
-    {StreamModule, StreamModule:new(MaxSize)}.
+-spec stream(MaxSize :: pos_integer(), ConstantsCounts :: jit_constants:counts()) ->
+    {module(), stream()}.
+stream(MaxSize, ConstantsCounts) ->
+    case ?MODULE:stream_module() of
+        jit_stream_mmap ->
+            % Some architectures have the constants just before the code
+            ConstantsSize = jit_constants:size(ConstantsCounts, erlang:system_info(wordsize)),
+            {jit_stream_mmap, jit_stream_mmap:new(MaxSize, ConstantsSize)};
+        StreamModule ->
+            {StreamModule, StreamModule:new(MaxSize)}
+    end.
 
 %% @doc Get the backend module
 %% @return The backend module for jit on this platform

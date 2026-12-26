@@ -216,7 +216,9 @@ load(Module) ->
                         RecordResolver = fun(Name) ->
                             code_server:record_resolver(Module, Name)
                         end,
-                        {StreamModule, Stream0} = jit:stream(jit_mmap_size(byte_size(Code))),
+                        {StreamModule, Stream0} = jit:stream(
+                            jit_mmap_size(byte_size(Code)), ConstantsCounts
+                        ),
                         {BackendModule, BackendState0} = jit:backend(
                             StreamModule, Stream0, ConstantsCounts
                         ),

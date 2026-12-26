@@ -8015,6 +8015,13 @@ static term nif_code_server_set_native_code(Context *ctx, int argc, term argv[])
             SMP_MODULE_UNLOCK(mod);
             RAISE_ERROR(BADARG_ATOM);
         }
+#ifdef JIT_CONSTANTS_BEFORE_CODE
+        if (UNLIKELY(!module_move_constants_before_code(mod, entry_point))) {
+            SMP_MODULE_UNLOCK(mod);
+            sys_release_native_code(entry_point);
+            RAISE_ERROR(BADARG_ATOM);
+        }
+#endif
         module_set_native_code(mod, labels_count, entry_point);
         published = true;
     }

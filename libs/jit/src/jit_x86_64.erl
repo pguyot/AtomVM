@@ -324,8 +324,6 @@
 -define(GLOBAL_ATOM_TABLE, 16#8).
 -define(ATOM_TABLE_INDEX_TO_NODE, 16#20).
 -define(HNODE_SORT_KEY, 16#10).
-% module->constants (see _Static_assert in jit.c, and jit_constants.erl).
--define(MODULE_CONSTANTS, 16#80).
 % Offsets for inlining the imported-BIF pointer resolution at gc_bif call sites.
 % Kept in sync with src/libAtomVM/jit.c via _Static_assert.
 -define(CTX_EXTENDED_X_REGS, 16#F8).
@@ -3882,7 +3880,7 @@ move_imported_gcbif_to_native_register(
     Stream2 = State2#state.stream,
     Avail2 = jit_regs:available_regs(State2#state.regs),
     PtrReg = first_avail(Avail2),
-    J1 = load_imported_function_code(State0, PtrReg, Bif),
+    J1 = load_imported_function_code(State2, PtrReg, Bif),
     J2 = jit_x86_64_asm:movq({?BIF_BIF0_PTR, PtrReg}, PtrReg),
     Stream3 = StreamModule:append(Stream2, <<J1/binary, J2/binary>>),
     Bit = reg_bit(PtrReg),
@@ -3893,7 +3891,7 @@ move_imported_gcbif_to_native_register(
     }.
 
 %% Load an imported plain-BIF function pointer into a freshly allocated
-%% register: the same 4-load chain as the gcbif variant, without the
+%% register: the same two loads as in the gcbif variant, without the
 %% extended-register cleanup prelude (plain BIFs cannot GC). Replaces the
 %% PRIM_GET_IMPORTED_BIF primitive call per bif0/1/2 site.
 -spec move_imported_bif_to_native_register(state(), non_neg_integer()) ->
@@ -3973,18 +3971,33 @@ get_module_catch_labels_base(
         Reg
     }.
 
-%% @private Code that loads a constant of the module, at Offset, to Reg. Load is
-%% movq, or movl for the 32 bits of an atom.
-load_constant_code(Load, Reg, Offset) ->
-    <<
-        (jit_x86_64_asm:movq(?JITSTATE_MODULE, Reg))/binary,
-        (jit_x86_64_asm:movq({?MODULE_CONSTANTS, Reg}, Reg))/binary,
-        (jit_x86_64_asm:Load({Offset, Reg}, Reg))/binary
-    >>.
+%% @private Code that loads a constant of the module, at Offset in the block, to
+%% Reg. This code must be appended to the stream as it is in State. Load is movq,
+%% or movl for the 32 bits of an atom.
+%%
+%% The block is just before the code (see jit_constants:code_offset/1).
+load_constant_code(
+    #state{
+        stream_module = StreamModule,
+        stream = Stream,
+        offset = CodeOffset,
+        constants_counts = Counts
+    },
+    Load,
+    Reg,
+    Offset
+) ->
+    %% From the current address
+    Rel = jit_constants:code_offset(Counts) + Offset - (StreamModule:offset(Stream) - CodeOffset),
+    %% rip is the address of the next instruction. The size of this one does not
+    %% depend on the distance.
+    Size = byte_size(jit_x86_64_asm:Load({rip, 0}, Reg)),
+    jit_x86_64_asm:Load({rip, Rel - Size}, Reg).
 
-%% @private Code that loads the pointer to an imported function
-load_imported_function_code(#state{constants_counts = Counts}, Reg, Index) ->
-    load_constant_code(movq, Reg, jit_constants:import_offset(Counts, ?WORD_SIZE, Index)).
+%% @private Code that loads the pointer to an imported function, to be appended
+%% to the stream as it is in State
+load_imported_function_code(#state{constants_counts = Counts} = State, Reg, Index) ->
+    load_constant_code(State, movq, Reg, jit_constants:import_offset(Counts, ?WORD_SIZE, Index)).
 
 %% @doc Load the term of an atom of the module into a fresh register. This is hot
 %% (every use of an atom that is not a default one).
@@ -3993,7 +4006,7 @@ get_module_atom_term(
     #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State, AtomIndex
 ) ->
     Reg = first_avail(jit_regs:available_regs(Regs0)),
-    Code = load_constant_code(movl, Reg, jit_constants:atom_offset(AtomIndex)),
+    Code = load_constant_code(State, movl, Reg, jit_constants:atom_offset(AtomIndex)),
     Regs1 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs0, Reg), reg_bit(Reg)),
     {State#state{stream = StreamModule:append(Stream0, Code), regs = Regs1}, Reg}.
 
@@ -4017,7 +4030,7 @@ get_module_literal(#state{} = StateP, Index) ->
     Reg = first_avail(jit_regs:available_regs(Regs0)),
     Offset = jit_constants:literal_offset(Counts, ?WORD_SIZE, Index),
     Code = <<
-        (load_constant_code(movq, Reg, Offset))/binary,
+        (load_constant_code(State0, movq, Reg, Offset))/binary,
         (jit_x86_64_asm:testq(Reg, Reg))/binary
     >>,
     Regs1 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs0, Reg), reg_bit(Reg)),

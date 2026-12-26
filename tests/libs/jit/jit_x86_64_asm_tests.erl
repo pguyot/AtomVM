@@ -1153,6 +1153,30 @@ jmpq_test_() ->
         )
     ].
 
+load_rip_test_() ->
+    [
+        ?_assertAsmEqual(
+            <<16#48, 16#8B, 16#05, 16#F0, 16#FF, 16#FF, 16#FF>>,
+            "movq -0x10(%rip),%rax",
+            jit_x86_64_asm:movq({rip, -16}, rax)
+        ),
+        ?_assertAsmEqual(
+            <<16#4C, 16#8B, 16#1D, 16#00, 16#00, 16#00, 16#00>>,
+            "movq 0x0(%rip),%r11",
+            jit_x86_64_asm:movq({rip, 0}, r11)
+        ),
+        ?_assertAsmEqual(
+            <<16#8B, 16#0D, 16#F0, 16#FF, 16#FF, 16#FF>>,
+            "movl -0x10(%rip),%ecx",
+            jit_x86_64_asm:movl({rip, -16}, rcx)
+        ),
+        ?_assertAsmEqual(
+            <<16#44, 16#8B, 16#05, 16#00, 16#10, 16#00, 16#00>>,
+            "movl 0x1000(%rip),%r8d",
+            jit_x86_64_asm:movl({rip, 4096}, r8)
+        )
+    ].
+
 leaq_rel32_test_() ->
     [
         ?_assertEqual(

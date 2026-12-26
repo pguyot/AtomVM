@@ -899,25 +899,59 @@ static uint64_t module_constants_imports_offset(const struct ModuleConstantsCoun
     return (atoms_size + sizeof(term) - 1) & ~(uint64_t) (sizeof(term) - 1);
 }
 
-static enum ModuleLoadResult module_alloc_constants(Module *mod)
+static uint64_t module_constants_size(const struct ModuleConstantsCounts *counts)
 {
     _Static_assert(sizeof(const struct ExportedFunction *) == sizeof(term),
         "imported functions and literals have the same size in the constants of a module");
 
-    struct ModuleConstantsCounts counts = module_get_constants_counts(mod);
-    uint64_t imports_offset = module_constants_imports_offset(&counts);
-    uint64_t size = imports_offset + ((uint64_t) counts.imports + counts.literals) * sizeof(term);
+    return module_constants_imports_offset(counts) + ((uint64_t) counts->imports + counts->literals) * sizeof(term);
+}
 
-    mod->constants = (size_t) size == size ? calloc(1, (size_t) size) : NULL;
-    if (IS_NULL_PTR(mod->constants)) {
+static void module_set_constants(Module *mod, void *constants)
+{
+    struct ModuleConstantsCounts counts = module_get_constants_counts(mod);
+
+    mod->constants = constants;
+    mod->imported_funcs = (const struct ExportedFunction **) ((uint8_t *) constants + module_constants_imports_offset(&counts));
+    mod->literals = (term *) (mod->imported_funcs + counts.imports);
+}
+
+static enum ModuleLoadResult module_alloc_constants(Module *mod)
+{
+    struct ModuleConstantsCounts counts = module_get_constants_counts(mod);
+    uint64_t size = module_constants_size(&counts);
+
+    void *constants = (size_t) size == size ? calloc(1, (size_t) size) : NULL;
+    if (IS_NULL_PTR(constants)) {
         fprintf(stderr, "Cannot allocate memory while loading module (line: %i).\n", __LINE__);
         return MODULE_ERROR_FAILED_ALLOCATION;
     }
-    mod->imported_funcs = (const struct ExportedFunction **) ((uint8_t *) mod->constants + imports_offset);
-    mod->literals = (term *) (mod->imported_funcs + counts.imports);
+    module_set_constants(mod, constants);
+#ifdef JIT_CONSTANTS_BEFORE_CODE
+    mod->allocated_constants = constants;
+#endif
 
     return MODULE_LOAD_OK;
 }
+
+#ifdef JIT_CONSTANTS_BEFORE_CODE
+bool module_move_constants_before_code(Module *mod, ModuleNativeEntryPoint entry_point)
+{
+    struct ModuleConstantsCounts counts = module_get_constants_counts(mod);
+    size_t size = (size_t) module_constants_size(&counts);
+
+    struct NativeCodeMapHeader *header = ((struct NativeCodeMapHeader *) (uintptr_t) entry_point) - 1;
+    if (UNLIKELY((uintptr_t) header - (uintptr_t) header->map < size)) {
+        return false;
+    }
+
+    void *constants = (uint8_t *) header - size;
+    memcpy(constants, mod->constants, size);
+    module_set_constants(mod, constants);
+
+    return true;
+}
+#endif
 
 static enum ModuleLoadResult module_populate_atoms_table(Module *this_module, uint8_t *table_data, GlobalContext *glb)
 {
@@ -1787,6 +1821,10 @@ Module *module_new_from_iff_binary(GlobalContext *global, const void *iff_binary
                     size_t header_offset = ENDIAN_SWAP_32(native_code->info_size) + arch_offset + sizeof(native_code->info_size);
                     const uint8_t *arch_code = (const uint8_t *) &native_code->info_size + header_offset;
                     ModuleNativeEntryPoint module_entry_point;
+#if defined(AVM_JIT_RELOC) || defined(JIT_CONSTANTS_BEFORE_CODE)
+                    NativeCodeRelocFn reloc_fn = NULL;
+                    void *reloc_arg = NULL;
+#endif
 #ifdef AVM_JIT_RELOC
                     // RELOC variant arch section:
                     //   [native code][veneer pool][reloc entries]
@@ -1799,16 +1837,33 @@ Module *module_new_from_iff_binary(GlobalContext *global, const void *iff_binary
                     uint32_t num_distinct = ENDIAN_SWAP_32(*(const uint32_t *) (trailer_end - 8));
                     uint32_t veneer_pool_offset = ENDIAN_SWAP_32(*(const uint32_t *) (trailer_end - 12));
                     size_t trailer_size = 3 * sizeof(uint32_t) + (size_t) num_relocs * 2 * sizeof(uint32_t);
-                    size_t real_code_size = arch_code_size - trailer_size;
+                    arch_code_size -= trailer_size;
                     struct NativeCodeReloc reloc = {
-                        .entries = (const uint32_t *) (arch_code + real_code_size),
+                        .entries = (const uint32_t *) (arch_code + arch_code_size),
                         .count = num_relocs,
                         .veneer_pool_offset = veneer_pool_offset,
                         .num_distinct = num_distinct,
                         .prim_table = (const void *const *) &module_native_interface,
                     };
-                    module_entry_point = sys_map_native_code_reloc(arch_code, real_code_size,
-                        (const void *) &module_native_interface, module_apply_native_relocs, &reloc);
+                    reloc_fn = module_apply_native_relocs;
+                    reloc_arg = &reloc;
+#endif
+#ifdef JIT_CONSTANTS_BEFORE_CODE
+                    struct ModuleConstantsCounts counts = module_get_constants_counts(mod);
+                    module_entry_point = sys_map_native_code_with_constants(arch_code, arch_code_size,
+                        (size_t) module_constants_size(&counts), reloc_fn, reloc_arg);
+                    if (IS_NULL_PTR(module_entry_point)
+                        || UNLIKELY(!module_move_constants_before_code(mod, module_entry_point))) {
+                        fprintf(stderr, "Error: Failed to map native code: %s:%i.\n", __FILE__, __LINE__);
+                        module_destroy(mod);
+                        return NULL;
+                    }
+                    // Nothing else can use this module yet
+                    free(mod->allocated_constants);
+                    mod->allocated_constants = NULL;
+#elif defined(AVM_JIT_RELOC)
+                    module_entry_point = sys_map_native_code_reloc(arch_code, arch_code_size,
+                        (const void *) &module_native_interface, reloc_fn, reloc_arg);
 #else
                     module_entry_point = sys_map_native_code(arch_code, arch_code_size);
 #endif
@@ -1943,7 +1998,11 @@ COLD_FUNC void module_destroy(Module *module)
         memory_destroy_heap_fragment(module->literal_fragments);
     }
     free(module->literals_offsets);
+#ifdef JIT_CONSTANTS_BEFORE_CODE
+    free(module->allocated_constants);
+#else
     free(module->constants);
+#endif
     free(module->line_refs_offsets);
     for (size_t i = 0; i < module->records_count; i++) {
         free((struct RecordFieldDef *) module->records_table[i].fields);
@@ -2311,8 +2370,15 @@ ModuleNativeEntryPoint module_get_native_entry_point(Module *module, int exporte
     }
     return jit_wasm_get_entry_point((const void *) module->native_code, exported_label);
 #else
-    assert(module->native_code);
-    return (ModuleNativeEntryPoint) (((const uint8_t *) module->native_code) + JIT_JUMPTABLE_OFFSET + JIT_JUMPTABLE_ENTRY_SIZE * exported_label);
+    // Pairs with the release store of module_set_native_code: a thread that runs
+    // the code sees the constants that are before it.
+#if defined(HAVE_ATOMIC) && !defined(__cplusplus)
+    ModuleNativeEntryPoint native_code = atomic_load_explicit((_Atomic ModuleNativeEntryPoint *) &module->native_code, memory_order_acquire);
+#else
+    ModuleNativeEntryPoint native_code = module->native_code;
+#endif
+    assert(native_code);
+    return (ModuleNativeEntryPoint) (((const uint8_t *) native_code) + JIT_JUMPTABLE_OFFSET + JIT_JUMPTABLE_ENTRY_SIZE * exported_label);
 #endif
 }
 #endif
@@ -3027,7 +3093,6 @@ void module_set_native_code(Module *mod, uint32_t labels_count, ModuleNativeEntr
         fprintf(stderr, "native-map: %.*s base=%p labels=%u\n", name_len, name,
             (const void *) entry_point, (unsigned) labels_count);
     }
-    mod->native_code = entry_point;
 #ifdef JIT_NATIVE_CP
     // The tables of labels and lines are after the code
     mod->native_code_end = (uintptr_t) entry_point(NULL, NULL, NULL);
@@ -3035,6 +3100,13 @@ void module_set_native_code(Module *mod, uint32_t labels_count, ModuleNativeEntr
     mod->labels_count = labels_count;
     // Extra function is OP_INT_CALL_END
     mod->end_instruction_ii = JIT_JUMPTABLE_OFFSET + JIT_JUMPTABLE_ENTRY_SIZE * labels_count;
+    // Other threads find the code without a lock, see
+    // module_get_native_entry_point
+#if defined(HAVE_ATOMIC) && !defined(__cplusplus)
+    atomic_store_explicit((_Atomic ModuleNativeEntryPoint *) &mod->native_code, entry_point, memory_order_release);
+#else
+    mod->native_code = entry_point;
+#endif
 #ifndef AVM_NO_EMU
     mod->execution_mode = ModuleExecutionModeNative;
 #endif

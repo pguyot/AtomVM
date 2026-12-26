@@ -199,6 +199,13 @@ typedef struct Module Module;
     || JIT_ARCH_TARGET == JIT_ARCH_RISCV32 || JIT_ARCH_TARGET == JIT_ARCH_RISCV64
 #define JIT_STATE_HAS_CONSTANTS 1
 #endif
+
+// Generated code of these backends reads the constants of its module relatively
+// to its own address: they are just before the code, see struct
+// NativeCodeMapHeader in sys.h
+#if JIT_ARCH_TARGET == JIT_ARCH_AARCH64 || JIT_ARCH_TARGET == JIT_ARCH_X86_64
+#define JIT_CONSTANTS_BEFORE_CODE 1
+#endif
 #endif
 
 // Interface to native code:

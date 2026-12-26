@@ -170,6 +170,8 @@ struct Module
     // - its literals, a term each, term_invalid_term() until the literal is
     //   first loaded, see module_load_literal
     // imported_funcs and literals point to the last two parts.
+    // With JIT_CONSTANTS_BEFORE_CODE, the constants of a module that has native
+    // code are in the memory of this code, see struct NativeCodeMapHeader.
     uint32_t *constants;
 
     unsigned int *line_refs_offsets;
@@ -220,6 +222,12 @@ struct Module
 #ifdef JIT_NATIVE_CP
     // End of the native code, that a native continuation pointer is before
     uintptr_t native_code_end;
+#endif
+
+#ifdef JIT_CONSTANTS_BEFORE_CODE
+    // Constants to free with the module, NULL if they only are with its native
+    // code
+    uint32_t *allocated_constants;
 #endif
 
 #if !defined(AVM_NO_JIT) && !defined(AVM_NO_EMU)
@@ -933,6 +941,20 @@ uint32_t module_label_code_offset(Module *mod, int label);
  * @param entry_point the native entry point
  */
 void module_set_native_code(Module *mod, uint32_t labels_count, ModuleNativeEntryPoint entry_point);
+
+#ifdef JIT_CONSTANTS_BEFORE_CODE
+/**
+ * @brief Move the constants of a module just before its native code
+ *
+ * @details To be called before `module_set_native_code`, with the module locked
+ * if other processes can use it. The previous ones are not freed until the module
+ * is destroyed, as other threads can be reading them.
+ * @param mod the module
+ * @param entry_point the native code, mapped with room for the constants
+ * @return \c false if there is not enough room
+ */
+bool module_move_constants_before_code(Module *mod, ModuleNativeEntryPoint entry_point);
+#endif
 
 #if !defined(AVM_NO_JIT) && !defined(AVM_NO_EMU)
 

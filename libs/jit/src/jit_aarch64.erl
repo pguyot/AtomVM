@@ -415,8 +415,6 @@
 % module->fun_table (see _Static_assert in jit.c); used by the inline
 % call_fun fast path.
 -define(MODULE_FUN_TABLE, 16#30).
-% module->constants (see _Static_assert in jit.c, and jit_constants.erl).
--define(MODULE_CONSTANTS, 16#80).
 % global->atom_table, atom_table->index_to_node, HNode->sort_key (see
 % _Static_assert in jit.c); used by the inline atom-vs-atom compare-stub
 % fast path. atom_table is the second field of GlobalContext on purpose, so
@@ -4248,7 +4246,7 @@ continuation_entry_point(State) ->
 %%-----------------------------------------------------------------------------
 %% @doc Resolve a plain BIF's function pointer inline, for OP_BIF0/1/2:
 %% exported is a constant of the module; bif0_ptr = [exported + BIF0_PTR]. The pointer is
-%% a load-time constant, so four loads replace the PRIM_GET_IMPORTED_BIF round
+%% a load-time constant, so two loads replace the PRIM_GET_IMPORTED_BIF round
 %% trip at every call site. Same chain as the gc_bif variant below, without the
 %% live-register trim that one has to do first.
 %% @end
@@ -4292,7 +4290,7 @@ move_imported_gcbif_to_native_register(
     Stream2 = State2#state.stream,
     Avail2 = jit_regs:available_regs(State2#state.regs),
     PtrReg = first_avail(Avail2),
-    J1 = load_imported_function_code(State0, PtrReg, Bif),
+    J1 = load_imported_function_code(State2, PtrReg, Bif),
     J2 = jit_aarch64_asm:ldr(PtrReg, {PtrReg, ?BIF_BIF0_PTR}),
     Stream3 = StreamModule:append(Stream2, <<J1/binary, J2/binary>>),
     Bit = reg_bit(PtrReg),
@@ -4314,36 +4312,44 @@ get_module_catch_labels_base(
     Regs1 = jit_regs:set_contents(Regs0, Reg, catch_labels_base),
     {State#state{stream = Stream1, regs = jit_regs:alloc_reg(Regs1, reg_bit(Reg))}, Reg}.
 
-%% @private Code that loads a constant of the module, at Offset, to Reg. Load is
-%% ldr, or ldr_w for the 32 bits of an atom.
-load_constant_code(Load, Reg, Offset) ->
-    %% What the scaled immediate reaches
-    MaxOffset =
-        case Load of
-            ldr_w -> 16380;
-            ldr -> 32760
-        end,
-    {AddHigh, Low} =
-        case Offset =< MaxOffset of
-            true ->
-                {<<>>, Offset};
-            false ->
-                {jit_aarch64_asm:add(Reg, Reg, Offset bsr 12, {lsl, 12}), Offset band 16#FFF}
-        end,
-    <<
-        (jit_aarch64_asm:ldr(Reg, ?JITSTATE_MODULE))/binary,
-        (jit_aarch64_asm:ldr(Reg, {Reg, ?MODULE_CONSTANTS}))/binary,
-        AddHigh/binary,
-        (jit_aarch64_asm:Load(Reg, {Reg, Low}))/binary
-    >>.
+%% @private Code that loads a constant of the module, at Offset in the block, to
+%% Reg. This code must be appended to the stream as it is in State. Load is ldr,
+%% or ldr_w for the 32 bits of an atom.
+%%
+%% The block is just before the code (see jit_constants:code_offset/1).
+load_constant_code(
+    #state{
+        stream_module = StreamModule,
+        stream = Stream,
+        offset = CodeOffset,
+        constants_counts = Counts
+    },
+    Load,
+    Reg,
+    Offset
+) ->
+    %% Both from the start of the code
+    PC = StreamModule:offset(Stream) - CodeOffset,
+    Target = jit_constants:code_offset(Counts) + Offset,
+    case Target - PC of
+        Rel when Rel >= -1048576, Load =:= ldr ->
+            jit_aarch64_asm:ldr_literal(Reg, Rel);
+        Rel when Rel >= -1048576, Load =:= ldr_w ->
+            jit_aarch64_asm:ldr_w_literal(Reg, Rel);
+        _ ->
+            %% The start of the code is on a 4 KiB page, whatever the size of
+            %% the pages of the system is, so the distance in such pages is
+            %% known.
+            <<
+                (jit_aarch64_asm:adrp(Reg, (Target bsr 12) - (PC bsr 12)))/binary,
+                (jit_aarch64_asm:Load(Reg, {Reg, Target band 16#FFF}))/binary
+            >>
+    end.
 
-%% @private Code that loads the pointer to an imported function
-load_imported_function_code(State, Reg, Index) ->
-    load_constant_code(ldr, Reg, import_offset(State, Index)).
-
-%% @private
-import_offset(#state{constants_counts = Counts}, Index) ->
-    jit_constants:import_offset(Counts, ?WORD_SIZE, Index).
+%% @private Code that loads the pointer to an imported function, to be appended
+%% to the stream as it is in State
+load_imported_function_code(#state{constants_counts = Counts} = State, Reg, Index) ->
+    load_constant_code(State, ldr, Reg, jit_constants:import_offset(Counts, ?WORD_SIZE, Index)).
 
 %% @doc Load the term of an atom of the module into a fresh register. This is hot
 %% (every use of an atom that is not a default one).
@@ -4352,7 +4358,7 @@ get_module_atom_term(
     #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State, AtomIndex
 ) ->
     Reg = first_avail(jit_regs:available_regs(Regs0)),
-    Code = load_constant_code(ldr_w, Reg, jit_constants:atom_offset(AtomIndex)),
+    Code = load_constant_code(State, ldr_w, Reg, jit_constants:atom_offset(AtomIndex)),
     Regs1 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs0, Reg), reg_bit(Reg)),
     {State#state{stream = StreamModule:append(Stream0, Code), regs = Regs1}, Reg}.
 
@@ -4378,7 +4384,8 @@ get_module_literal(
     Index
 ) ->
     Reg = first_avail(jit_regs:available_regs(Regs0)),
-    Code = load_constant_code(ldr, Reg, jit_constants:literal_offset(Counts, ?WORD_SIZE, Index)),
+    Offset = jit_constants:literal_offset(Counts, ?WORD_SIZE, Index),
+    Code = load_constant_code(State0, ldr, Reg, Offset),
     Regs1 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs0, Reg), reg_bit(Reg)),
     {State1, StubRef} = stub_ref(
         State0#state{stream = StreamModule:append(Stream0, Code), regs = Regs1},
@@ -5896,7 +5903,7 @@ call_ext_with_cp_direct(State0, Primitive, Index, [ctx, jit_state, offset | Args
     #state{regs = Regs1} = State1 = pending_clear_all(State0),
     Avail = mask_to_list(jit_regs:available_regs(Regs1)),
     {State2, CpRewrite} =
-        case length(Avail) >= 3 andalso import_offset(State1, Index) =< 32760 of
+        case length(Avail) >= 3 of
             true ->
                 [T1, T2, T3 | _] = Avail,
                 emit_call_ext_fast_path(State1, Index, T1, T2, T3);
@@ -5970,34 +5977,33 @@ rewrite_resume_offset(
     State0#state{stream = Stream1, regs = jit_regs:invalidate_all(State0#state.regs)}.
 
 %% @private
-%% The inline resolved call_ext: 14 instructions, plus the ones that set cp.
-%% The branch to the slow path targets the first instruction after this block.
+%% The inline resolved call_ext. The branch to the slow path targets the first
+%% instruction after this block.
 %% Returns the location to rewrite with rewrite_cp_offset/3.
 emit_call_ext_fast_path(State0, Index, T1, T2, T3) ->
     #state{stream_module = StreamModule, stream = Stream0} = State0,
     {CpCode, CpRewriteDelta, CpRewriteSize} = set_cp_code(State0),
+    Call = <<
+        % clear any stale continuation, like the *_direct C wrappers
+        (jit_aarch64_asm:str(xzr, ?JITSTATE_CONTINUATION))/binary,
+        % target Module* and native entry point
+        (jit_aarch64_asm:ldp(T3, T1, {T1, 8}))/binary,
+        % make it the current module
+        (set_module_code(T3, T2))/binary,
+        % branch to the callee's native entry
+        (jit_aarch64_asm:br(T1))/binary
+    >>,
     Check = <<
-        % 0-2: func, a constant of the module
+        % func, a constant of the module
         (load_imported_function_code(State0, T1, Index))/binary,
-        % 3-5: func->type must be ModuleNativeFunction (7). The acquire load
+        % func->type must be ModuleNativeFunction (7). The acquire load
         % pairs with the release store of the in-place
         % ModuleFunction -> ModuleNativeFunction upgrade in jit.c: seeing the
         % upgraded type implies seeing the entry_point written before it.
         (jit_aarch64_asm:ldar_w(T2, T1))/binary,
         (jit_aarch64_asm:cmp_w(T2, 7))/binary,
-        (jit_aarch64_asm:bcc(ne, (14 - 5) * 4 + byte_size(CpCode)))/binary
+        (jit_aarch64_asm:bcc(ne, 4 + byte_size(CpCode) + byte_size(Call)))/binary
     >>,
-    Call = <<
-        % 6: clear any stale continuation, like the *_direct C wrappers
-        (jit_aarch64_asm:str(xzr, ?JITSTATE_CONTINUATION))/binary,
-        % 7: target Module* and native entry point
-        (jit_aarch64_asm:ldp(T3, T1, {T1, 8}))/binary,
-        % 8-12: make it the current module
-        (set_module_code(T3, T2))/binary,
-        % 13: branch to the callee's native entry
-        (jit_aarch64_asm:br(T1))/binary
-    >>,
-    56 = byte_size(Check) + byte_size(Call),
     CpRewriteOffset = StreamModule:offset(Stream0) + byte_size(Check) + CpRewriteDelta,
     %% cp_base is still the one of this module when cp is set
     Stream1 = StreamModule:append(Stream0, <<Check/binary, CpCode/binary, Call/binary>>),
@@ -6015,7 +6021,7 @@ call_ext_last_direct(State0, Primitive, Index, NWords, Args) ->
     Avail = mask_to_list(jit_regs:available_regs(Regs1)),
     State2 =
         case
-            length(Avail) >= 3 andalso import_offset(State1, Index) =< 32760 andalso
+            length(Avail) >= 3 andalso
                 NWords * 8 =< 32760
         of
             true ->
@@ -6040,7 +6046,8 @@ emit_call_ext_last_fast_path(State0, Index, NWords, T1, T2, T3) ->
             false ->
                 <<>>
         end,
-    CheckSize = 6 * 4,
+    LoadFunc = load_imported_function_code(State0, T1, Index),
+    CheckSize = byte_size(LoadFunc) + 3 * 4,
     EncodeLR = encode_lr_code(
         State0, StreamModule:offset(Stream0) + CheckSize + byte_size(FramePop), T3, T2
     ),
@@ -6054,7 +6061,7 @@ emit_call_ext_last_fast_path(State0, Index, NWords, T1, T2, T3) ->
     >>,
     Check = <<
         % func, a constant of the module
-        (load_imported_function_code(State0, T1, Index))/binary,
+        LoadFunc/binary,
         % func->type must be ModuleNativeFunction (7); acquire pairs
         % with the in-place upgrade's release store (see jit.c).
         (jit_aarch64_asm:ldar_w(T2, T1))/binary,

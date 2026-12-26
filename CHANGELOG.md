@@ -238,6 +238,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runtime. A module takes 4 bytes less of RAM per literal on 32-bit systems, and 12 less on 64-bit ones
 - The riscv32 and riscv64 JIT backends keep the address of this block in a register, so that they
   read an atom, an imported function or a literal with a single instruction
+- On aarch64 and x86_64, this block is now just before the code of the module, and an atom, an
+  imported function or a literal also takes a single instruction, that no longer reads the address
+  of the module first
 - The aarch64 JIT reads the operands of tests and computes new terms in the registers of `x0` to
   `x3`, and no longer copies them from or to other registers. It also reads tuples and headers
   without clearing the tag of their pointer first. Native code is 1.4% smaller

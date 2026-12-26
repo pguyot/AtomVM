@@ -25,6 +25,7 @@
 #include "erl_nif.h"
 #include "erl_nif_priv.h"
 #include "jit.h"
+#include "native_code_map.h"
 #include "nifs.h"
 #include "platform_defaultatoms.h"
 #include "term.h"
@@ -54,60 +55,42 @@ const ErlNifResourceTypeInit jit_stream_mmap_resource_type_init = {
     .dtor = jit_stream_mmap_dtor
 };
 
-// sys_release_native_code expects a size_t header (NativeCodeMmapHeader in sys.c)
-// prepended before entry_point so it can recover the mmap base and size.
-// We reserve sizeof(size_t) at the start of every mmap for this header.
-#define JIT_MMAP_HEADER_SIZE sizeof(size_t)
-
 struct JITStreamMMap
 {
-    uint8_t *mmap_base; // real mmap base (includes header)
-    uint8_t *stream_base; // code area = mmap_base + JIT_MMAP_HEADER_SIZE
+    uint8_t *stream_base; // address of the code, NULL once a module has it
     size_t stream_offset;
     size_t stream_size; // usable code area size
-    size_t mmap_total; // total mmap allocation size
 };
 
 static term nif_jit_stream_mmap_new(Context *ctx, int argc, term argv[])
 {
-    UNUSED(argc);
     VALIDATE_VALUE(argv[0], term_is_integer);
-
-    size_t size = term_to_int(argv[0]);
-    size_t total = JIT_MMAP_HEADER_SIZE + size;
-
-    int prot = PROT_READ | PROT_WRITE | PROT_EXEC;
-    int flags = MAP_PRIVATE | MAP_ANONYMOUS | ATOMVM_MAP_JIT;
-    int fd = -1;
-    off_t offset = 0;
-
-    uint8_t *addr = (uint8_t *) mmap(0, total, prot, flags, fd, offset);
-    if (addr == MAP_FAILED) {
-        fprintf(stderr, "Could not allocate mmap for JIT: size=%zu, errno=%d\n", total, errno);
+    avm_int_t size = term_to_int(argv[0]);
+    avm_int_t constants_size = 0;
+    if (argc > 1) {
+        VALIDATE_VALUE(argv[1], term_is_integer);
+#ifdef JIT_CONSTANTS_BEFORE_CODE
+        constants_size = term_to_int(argv[1]);
+#endif
+    }
+    if (UNLIKELY(size <= 0 || constants_size < 0)) {
         RAISE_ERROR(BADARG_ATOM);
     }
 
-    // Write the total mmap size into the header so sys_release_native_code
-    // can recover it (it reads *(size_t *)(entry_point - sizeof(size_t))).
-#if HAVE_PTHREAD_JIT_WRITE_PROTECT_NP
-    pthread_jit_write_protect_np(0);
-#endif
-    *((size_t *) addr) = total;
-#if HAVE_PTHREAD_JIT_WRITE_PROTECT_NP
-    pthread_jit_write_protect_np(1);
-#endif
+    uint8_t *code = native_code_map(size, constants_size, PROT_READ | PROT_WRITE | PROT_EXEC, ATOMVM_MAP_JIT);
+    if (IS_NULL_PTR(code)) {
+        RAISE_ERROR(BADARG_ATOM);
+    }
 
     // Return a resource object
     struct JITStreamMMap *js = enif_alloc_resource(jit_stream_mmap_resource_type, sizeof(struct JITStreamMMap));
     if (IS_NULL_PTR(js)) {
-        munmap(addr, total);
+        native_code_unmap(code);
         RAISE_ERROR(OUT_OF_MEMORY_ATOM);
     }
-    js->mmap_base = addr;
-    js->stream_base = addr + JIT_MMAP_HEADER_SIZE;
+    js->stream_base = code;
     js->stream_offset = 0;
     js->stream_size = size;
-    js->mmap_total = total;
 
     if (UNLIKELY(memory_ensure_free(ctx, TERM_BOXED_REFERENCE_RESOURCE_SIZE) != MEMORY_GC_OK)) {
         enif_release_resource(js);
@@ -310,7 +293,7 @@ ModuleNativeEntryPoint jit_stream_entry_point(Context *ctx, term jit_stream)
     }
     struct JITStreamMMap *js_obj = (struct JITStreamMMap *) js_obj_ptr;
 
-    if (IS_NULL_PTR(js_obj->mmap_base)) {
+    if (IS_NULL_PTR(js_obj->stream_base)) {
         return NULL;
     }
 
@@ -322,7 +305,6 @@ ModuleNativeEntryPoint jit_stream_entry_point(Context *ctx, term jit_stream)
 #endif
 
     // Prevent module from being unmapped by dtor — ownership transfers to Module
-    js_obj->mmap_base = NULL;
     js_obj->stream_base = NULL;
     return result;
 }
@@ -332,8 +314,8 @@ static void jit_stream_mmap_dtor(ErlNifEnv *caller_env, void *obj)
     UNUSED(caller_env);
 
     struct JITStreamMMap *js_obj = (struct JITStreamMMap *) obj;
-    if (js_obj->mmap_base) {
-        munmap(js_obj->mmap_base, js_obj->mmap_total);
+    if (js_obj->stream_base) {
+        native_code_unmap(js_obj->stream_base);
     }
 }
 
@@ -348,7 +330,7 @@ const struct Nif *jit_stream_mmap_get_nif(const char *nifname)
     }
     if (strncmp("jit_stream_mmap:", nifname, 16) == 0) {
         const char *rest = nifname + 16;
-        if (strcmp("new/1", rest) == 0) {
+        if (strcmp("new/1", rest) == 0 || strcmp("new/2", rest) == 0) {
             return &jit_stream_mmap_new_nif;
         }
         if (strcmp("offset/1", rest) == 0) {

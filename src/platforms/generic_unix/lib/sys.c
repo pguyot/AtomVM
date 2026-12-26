@@ -47,6 +47,7 @@
 
 #ifndef AVM_NO_JIT
 #include "jit_stream_mmap.h"
+#include "native_code_map.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -856,59 +857,60 @@ void sys_mbedtls_ctr_drbg_context_unlock(GlobalContext *global)
 #endif
 
 #ifndef AVM_NO_JIT
-// A NativeCodeMmapHeader is prepended before the code copy in every mmap allocation.
-// entry_point = header + 1 (always), so recovery is trivial: header = entry_point - 1.
-struct NativeCodeMmapHeader
+static ModuleNativeEntryPoint map_native_code(const uint8_t *code, size_t code_size,
+    size_t constants_size, NativeCodeRelocFn reloc_fn, void *arg)
 {
-    size_t mmap_size; // total allocation size = sizeof(header) + code_size
-};
-
-ModuleNativeEntryPoint sys_map_native_code(const uint8_t *code, size_t code_size)
-{
-    size_t total = sizeof(struct NativeCodeMmapHeader) + code_size;
 #if defined(__arm__) || defined(__aarch64__) || defined(__xtensa__)
 #if defined(__APPLE__)
-    struct NativeCodeMmapHeader *header = mmap(0, total, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_JIT, -1, 0);
+    uint8_t *mapped_code = native_code_map(code_size, constants_size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_JIT);
 #else
-    struct NativeCodeMmapHeader *header = mmap(0, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-#endif
-    if (header == MAP_FAILED) {
-        fprintf(stderr, "Could not allocate mmap for native code: size=%zu, errno=%d\n", total, errno);
-        return NULL;
-    }
-#if defined(__APPLE__)
-    pthread_jit_write_protect_np(0);
-#endif
-    header->mmap_size = total;
-    memcpy(header + 1, code, code_size);
-#if defined(__APPLE__)
-    pthread_jit_write_protect_np(1);
-    sys_icache_invalidate(header + 1, code_size);
-#else
-    if (mprotect(header, total, PROT_READ | PROT_EXEC) != 0) {
-        fprintf(stderr, "Could not make native code executable: size=%zu, errno=%d\n", total, errno);
-        munmap(header, total);
-        return NULL;
-    }
-    __builtin___clear_cache((char *) (header + 1), (char *) (header + 1) + code_size);
-#endif
-#if JIT_ARCH_TARGET == JIT_ARCH_ARMV6M
-    // Set thumb bit for armv6m
-    return (ModuleNativeEntryPoint) ((uintptr_t) (header + 1) | 1);
-#else
-    return (ModuleNativeEntryPoint) (uintptr_t) (header + 1);
+    uint8_t *mapped_code = native_code_map(code_size, constants_size, PROT_READ | PROT_WRITE, 0);
 #endif
 #else
     // x86_64: mmap RWX so debuggers can set software breakpoints
-    struct NativeCodeMmapHeader *header = mmap(0, total, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (header == MAP_FAILED) {
-        fprintf(stderr, "Could not allocate mmap for native code: size=%zu, errno=%d\n", total, errno);
+    uint8_t *mapped_code = native_code_map(code_size, constants_size, PROT_READ | PROT_WRITE | PROT_EXEC, 0);
+#endif
+    if (IS_NULL_PTR(mapped_code)) {
         return NULL;
     }
-    header->mmap_size = total;
-    memcpy(header + 1, code, code_size);
-    return (ModuleNativeEntryPoint) (uintptr_t) (header + 1);
+
+#if defined(__APPLE__) && defined(__aarch64__)
+    pthread_jit_write_protect_np(0);
 #endif
+    memcpy(mapped_code, code, code_size);
+    if (reloc_fn != NULL) {
+        reloc_fn(mapped_code, arg);
+    }
+
+#if defined(__arm__) || defined(__aarch64__) || defined(__xtensa__)
+#if defined(__APPLE__)
+    pthread_jit_write_protect_np(1);
+    sys_icache_invalidate(mapped_code, code_size);
+#else
+    // Without constants, the header is in the first page of the code
+    struct NativeCodeMapHeader *header = ((struct NativeCodeMapHeader *) mapped_code) - 1;
+    uint8_t *first_page = constants_size > 0 ? mapped_code : (uint8_t *) header;
+    size_t protected_size = (size_t) (mapped_code - first_page) + code_size;
+    if (mprotect(first_page, protected_size, PROT_READ | PROT_EXEC) != 0) {
+        fprintf(stderr, "Could not make native code executable: size=%zu, errno=%d\n", protected_size, errno);
+        native_code_unmap(mapped_code);
+        return NULL;
+    }
+    __builtin___clear_cache((char *) mapped_code, (char *) mapped_code + code_size);
+#endif
+#endif
+
+#if JIT_ARCH_TARGET == JIT_ARCH_ARMV6M
+    // Set thumb bit for armv6m
+    return (ModuleNativeEntryPoint) ((uintptr_t) mapped_code | 1);
+#else
+    return (ModuleNativeEntryPoint) (uintptr_t) mapped_code;
+#endif
+}
+
+ModuleNativeEntryPoint sys_map_native_code(const uint8_t *code, size_t code_size)
+{
+    return map_native_code(code, code_size, 0, NULL, NULL);
 }
 
 ModuleNativeEntryPoint sys_map_native_code_reloc(const uint8_t *code, size_t code_size,
@@ -918,57 +920,21 @@ ModuleNativeEntryPoint sys_map_native_code_reloc(const uint8_t *code, size_t cod
     // anywhere relative to the primitive table; the hint only biases placement
     // nearer for instruction-cache locality.
     UNUSED(hint);
-    size_t total = sizeof(struct NativeCodeMmapHeader) + code_size;
-#if defined(__arm__) || defined(__aarch64__) || defined(__xtensa__)
-#if defined(__APPLE__)
-    struct NativeCodeMmapHeader *header = mmap(0, total, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_JIT, -1, 0);
-#else
-    struct NativeCodeMmapHeader *header = mmap(0, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-#endif
-    if (header == MAP_FAILED) {
-        fprintf(stderr, "Could not allocate mmap for native code: size=%zu, errno=%d\n", total, errno);
-        return NULL;
-    }
-#if defined(__APPLE__)
-    pthread_jit_write_protect_np(0);
-#endif
-    header->mmap_size = total;
-    memcpy(header + 1, code, code_size);
-    reloc_fn((uint8_t *) (header + 1), arg);
-#if defined(__APPLE__)
-    pthread_jit_write_protect_np(1);
-    sys_icache_invalidate(header + 1, code_size);
-#else
-    if (mprotect(header, total, PROT_READ | PROT_EXEC) != 0) {
-        fprintf(stderr, "Could not make native code executable: size=%zu, errno=%d\n", total, errno);
-        munmap(header, total);
-        return NULL;
-    }
-    __builtin___clear_cache((char *) (header + 1), (char *) (header + 1) + code_size);
-#endif
-#if JIT_ARCH_TARGET == JIT_ARCH_ARMV6M
-    return (ModuleNativeEntryPoint) ((uintptr_t) (header + 1) | 1);
-#else
-    return (ModuleNativeEntryPoint) (uintptr_t) (header + 1);
-#endif
-#else
-    struct NativeCodeMmapHeader *header = mmap(0, total, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (header == MAP_FAILED) {
-        fprintf(stderr, "Could not allocate mmap for native code: size=%zu, errno=%d\n", total, errno);
-        return NULL;
-    }
-    header->mmap_size = total;
-    memcpy(header + 1, code, code_size);
-    reloc_fn((uint8_t *) (header + 1), arg);
-    return (ModuleNativeEntryPoint) (uintptr_t) (header + 1);
-#endif
+    return map_native_code(code, code_size, 0, reloc_fn, arg);
 }
+
+#ifdef JIT_CONSTANTS_BEFORE_CODE
+ModuleNativeEntryPoint sys_map_native_code_with_constants(const uint8_t *code, size_t code_size,
+    size_t constants_size, NativeCodeRelocFn reloc_fn, void *arg)
+{
+    return map_native_code(code, code_size, constants_size, reloc_fn, arg);
+}
+#endif
 
 void sys_release_native_code(ModuleNativeEntryPoint entry_point)
 {
-    // entry_point = header + 1; clear the armv6m thumb bit before the cast.
-    struct NativeCodeMmapHeader *header = (struct NativeCodeMmapHeader *) ((uintptr_t) entry_point & ~(uintptr_t) 1) - 1;
-    munmap(header, header->mmap_size);
+    // Clear the armv6m thumb bit
+    native_code_unmap((uint8_t *) ((uintptr_t) entry_point & ~(uintptr_t) 1));
 }
 
 bool sys_get_cache_native_code(GlobalContext *global, Module *mod, uint16_t *version, ModuleNativeEntryPoint *entry_point, uint32_t *labels)

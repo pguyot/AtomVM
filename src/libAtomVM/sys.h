@@ -318,6 +318,37 @@ ModuleNativeEntryPoint sys_map_native_code_reloc(const uint8_t *code, size_t cod
     const void *hint, NativeCodeRelocFn reloc_fn, void *arg);
 
 /**
+ * @brief Header of the memory that native code and the constants of its module
+ * are mapped to, on platforms that allocate it. It is just before the code.
+ *
+ * @details With JIT_CONSTANTS_BEFORE_CODE, the constants (see struct Module) are
+ * just before this header, and the start of the code is aligned to 4 KiB at
+ * least: generated code relies on both, see code_offset/1 in
+ * libs/jit/src/jit_constants.erl.
+ */
+struct NativeCodeMapHeader
+{
+    void *map;
+    size_t map_size;
+};
+
+#ifdef JIT_CONSTANTS_BEFORE_CODE
+/**
+ * @brief Like sys_map_native_code, with room for the constants of the module
+ * before the code (see struct NativeCodeMapHeader).
+ *
+ * @details The constants can be written at any time, and are initially 0.
+ * @param code pointer to the native code
+ * @param code_size size of the native code
+ * @param constants_size size of the constants
+ * @param reloc_fn relocation callback invoked on the writable mapping, or NULL
+ * @param arg opaque context passed to reloc_fn
+ */
+ModuleNativeEntryPoint sys_map_native_code_with_constants(const uint8_t *code, size_t code_size,
+    size_t constants_size, NativeCodeRelocFn reloc_fn, void *arg);
+#endif
+
+/**
  * @brief Get the cache (typically on flash) of native code for a given module
  *
  * @details If module is found in cache, return a pointer to the entry point.

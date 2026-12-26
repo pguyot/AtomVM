@@ -148,10 +148,8 @@ move_imported_bif_to_native_register_test() ->
     Stream = ?BACKEND:stream(State1),
     Dump =
         <<
-            "   0:\tf9400267 \tldr\tx7, [x19]\n"
-            "   4:\tf94040e7 \tldr\tx7, [x7, #128]\n"
-            "   8:\tf94038e7 \tldr\tx7, [x7, #112]\n"
-            "   c:\tf94004e7 \tldr\tx7, [x7, #8]"
+            "   0:	58fa1cc7 	ldr	x7, 0xffffffffffff4398\n"
+            "   4:	f94004e7 	ldr	x7, [x7, #8]"
         >>,
     ?assertStream(aarch64, Dump, Stream).
 
@@ -441,10 +439,8 @@ move_imported_gcbif_to_native_register_test() ->
             "  18:	d63f0200 	blr	x16\n"
             "  1c:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
             "  20:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
-            "  24:	f9400267 	ldr	x7, [x19]\n"
-            "  28:	f94040e7 	ldr	x7, [x7, #128]\n"
-            "  2c:	f94040e7 	ldr	x7, [x7, #128]\n"
-            "  30:	f94004e7 	ldr	x7, [x7, #8]"
+            "  24:	58fa1c27 	ldr	x7, 0xffffffffffff43a8\n"
+            "  28:	f94004e7 	ldr	x7, [x7, #8]"
         >>,
     ?assertStream(aarch64, Dump, Stream).
 
@@ -2012,42 +2008,40 @@ call_ext_with_cp_direct_test() ->
     ),
     State1 = call_ext_with_cp_direct(State0),
     Dump = <<
-        "   0:	f9400267 	ldr	x7, [x19]\n"
-        "   4:	f94040e7 	ldr	x7, [x7, #128]\n"
-        "   8:	f94038e7 	ldr	x7, [x7, #112]\n"
-        "   c:	88dffce8 	ldar	w8, [x7]\n"
-        "  10:	71001d1f 	cmp	w8, #0x7\n"
-        "  14:	54000161 	b.ne	0x40\n"
-        "  18:	f940167e 	ldr	x30, [x19, #40]\n"
-        "  1c:	f280481e 	movk	x30, #0x240\n"
-        "  20:	f900067f 	str	xzr, [x19, #8]\n"
-        "  24:	a9409ce9 	ldp	x9, x7, [x7, #8]\n"
-        "  28:	f9000269 	str	x9, [x19]\n"
-        "  2c:	b9400128 	ldr	w8, [x9]\n"
-        "  30:	d3689d08 	lsl	x8, x8, #24\n"
-        "  34:	b2410108 	orr	x8, x8, #0x8000000000000000\n"
-        "  38:	f9001668 	str	x8, [x19, #40]\n"
-        "  3c:	d61f00e0 	br	x7\n"
-        "  40:	d2801200 	mov	x0, #0x90\n"
-        "  44:	b9001278 	str	w24, [x19, #16]\n"
-        "  48:	f9418a90 	ldr	x16, [x20, #784]\n"
-        "  4c:	d2800041 	mov	x1, #0x2\n"
-        "  50:	d2800062 	mov	x2, #0x3\n"
-        "  54:	92800023 	mov	x3, #0xfffffffffffffffe\n"
-        "  58:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  5c:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  60:	d63f0200 	blr	x16\n"
-        "  64:	37000060 	tbnz	w0, #0, 0x70\n"
-        "  68:	f9401a7e 	ldr	x30, [x19, #48]\n"
-        "  6c:	d65f03c0 	ret\n"
-        "  70:	f9400eb6 	ldr	x22, [x21, #24]\n"
-        "  74:	f9402ab7 	ldr	x23, [x21, #80]\n"
-        "  78:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-        "  7c:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
-        "  80:	37080080 	tbnz	w0, #1, 0x90\n"
-        "  84:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
-        "  88:	f94072be 	ldr	x30, [x21, #224]\n"
-        "  8c:	d61f0000 	br	x0"
+        "   0:	58fa1cc7 	ldr	x7, 0xffffffffffff4398\n"
+        "   4:	88dffce8 	ldar	w8, [x7]\n"
+        "   8:	71001d1f 	cmp	w8, #0x7\n"
+        "   c:	54000161 	b.ne	0x38\n"
+        "  10:	f940167e 	ldr	x30, [x19, #40]\n"
+        "  14:	f280441e 	movk	x30, #0x220\n"
+        "  18:	f900067f 	str	xzr, [x19, #8]\n"
+        "  1c:	a9409ce9 	ldp	x9, x7, [x7, #8]\n"
+        "  20:	f9000269 	str	x9, [x19]\n"
+        "  24:	b9400128 	ldr	w8, [x9]\n"
+        "  28:	d3689d08 	lsl	x8, x8, #24\n"
+        "  2c:	b2410108 	orr	x8, x8, #0x8000000000000000\n"
+        "  30:	f9001668 	str	x8, [x19, #40]\n"
+        "  34:	d61f00e0 	br	x7\n"
+        "  38:	d2801100 	mov	x0, #0x88\n"
+        "  3c:	b9001278 	str	w24, [x19, #16]\n"
+        "  40:	f9418a90 	ldr	x16, [x20, #784]\n"
+        "  44:	d2800041 	mov	x1, #0x2\n"
+        "  48:	d2800062 	mov	x2, #0x3\n"
+        "  4c:	92800023 	mov	x3, #0xfffffffffffffffe\n"
+        "  50:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  54:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  58:	d63f0200 	blr	x16\n"
+        "  5c:	37000060 	tbnz	w0, #0, 0x68\n"
+        "  60:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  64:	d65f03c0 	ret\n"
+        "  68:	f9400eb6 	ldr	x22, [x21, #24]\n"
+        "  6c:	f9402ab7 	ldr	x23, [x21, #80]\n"
+        "  70:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+        "  74:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+        "  78:	37080080 	tbnz	w0, #1, 0x88\n"
+        "  7c:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
+        "  80:	f94072be 	ldr	x30, [x21, #224]\n"
+        "  84:	d61f0000 	br	x0"
     >>,
     ?assertStream(aarch64, Dump, ?BACKEND:stream(State1)).
 
@@ -2082,16 +2076,16 @@ call_ext_with_cp_direct_far_test_() ->
      || Start <- [14332, 14336, 16380, 16384, 63484, 63488, 65532, 65536, 262140]
     ].
 
-%% The import is too far in the table for the path that branches to a resolved
-%% function: the primitive sets cp for all functions.
+%% The path that branches to a resolved function does not depend on the index of
+%% the import.
 call_ext_with_cp_direct_far_import_test() ->
     State0 = ?BACKEND:set_constants_counts(
         ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)), {20, 5000, 0}
     ),
-    State1 = call_ext_with_cp_direct(State0, 4096),
-    Resume = ?BACKEND:offset(State1),
-    MovResume = jit_aarch64_asm:mov(r0, Resume),
-    ?assertMatch(<<MovResume:4/binary, _/binary>>, ?BACKEND:stream(State1)).
+    <<LoadFunc:4/binary, Code/binary>> = ?BACKEND:stream(call_ext_with_cp_direct(State0, 4096)),
+    ?assertEqual({ldr, 88 + 4096 * 8 - (88 + 5000 * 8 + 16)}, decode_load(LoadFunc, 0)),
+    <<_:4/binary, OtherCode/binary>> = ?BACKEND:stream(call_ext_with_cp_direct(State0, 3)),
+    ?assertEqual(byte_size(OtherCode), byte_size(Code)).
 
 %% The register of the argument that gives the offset is used.
 call_ext_with_cp_direct_used_register_test() ->
@@ -2115,10 +2109,10 @@ call_ext_with_cp_direct_used_register_test() ->
     ]),
     ?assertEqual([r0], ?BACKEND:used_regs(State3)),
     %% After the path that branches to a resolved function
-    <<_:(Start + 16#40)/binary, Code:28/binary, _/binary>> = ?BACKEND:stream(State3),
-    ?assertEqual(16#e4, ?BACKEND:offset(State3)),
+    <<_:(Start + 16#38)/binary, Code:28/binary, _/binary>> = ?BACKEND:stream(State3),
+    ?assertEqual(16#dc, ?BACKEND:offset(State3)),
     Dump = <<
-        "   0:	d2801c87 	mov	x7, #0xe4\n"
+        "   0:	d2801b87 	mov	x7, #0xdc\n"
         "   4:	b9001278 	str	w24, [x19, #16]\n"
         "   8:	f9418a90 	ldr	x16, [x20, #784]\n"
         "   c:	f81f0fe0 	str	x0, [sp, #-16]!\n"
@@ -3058,12 +3052,57 @@ call_ext_last_test_() ->
                 ctx, jit_state, offset, 0, 3, -1
             ]),
             Dump = <<
-                "   0:	f9400267 	ldr	x7, [x19]\n"
-                "   4:	f94040e7 	ldr	x7, [x7, #128]\n"
-                "   8:	f94038e7 	ldr	x7, [x7, #112]\n"
-                "   c:	88dffce8 	ldar	w8, [x7]\n"
-                "  10:	71001d1f 	cmp	w8, #0x7\n"
-                "  14:	540001a1 	b.ne	0x48\n"
+                "   0:	58fa1cc7 	ldr	x7, 0xffffffffffff4398\n"
+                "   4:	88dffce8 	ldar	w8, [x7]\n"
+                "   8:	71001d1f 	cmp	w8, #0x7\n"
+                "   c:	540001a1 	b.ne	0x40\n"
+                "  10:	b7f800be 	tbnz	x30, #63, 0x24\n"
+                "  14:	10ffff69 	adr	x9, 0x0\n"
+                "  18:	cb0903c9 	sub	x9, x30, x9\n"
+                "  1c:	f9401668 	ldr	x8, [x19, #40]\n"
+                "  20:	8b09091e 	add	x30, x8, x9, lsl #2\n"
+                "  24:	a9409ce9 	ldp	x9, x7, [x7, #8]\n"
+                "  28:	f9000269 	str	x9, [x19]\n"
+                "  2c:	b9400128 	ldr	w8, [x9]\n"
+                "  30:	d3689d08 	lsl	x8, x8, #24\n"
+                "  34:	b2410108 	orr	x8, x8, #0x8000000000000000\n"
+                "  38:	f9001668 	str	x8, [x19, #40]\n"
+                "  3c:	d61f00e0 	br	x7\n"
+                "  40:	b9001278 	str	w24, [x19, #16]\n"
+                "  44:	f9418a90 	ldr	x16, [x20, #784]\n"
+                "  48:	d2800920 	mov	x0, #0x49\n"
+                "  4c:	d2800001 	mov	x1, #0x0\n"
+                "  50:	d2800062 	mov	x2, #0x3\n"
+                "  54:	92800003 	mov	x3, #0xffffffffffffffff\n"
+                "  58:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  5c:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  60:	f90072be 	str	x30, [x21, #224]\n"
+                "  64:	d63f0200 	blr	x16\n"
+                "  68:	37000060 	tbnz	w0, #0, 0x74\n"
+                "  6c:	f9401a7e 	ldr	x30, [x19, #48]\n"
+                "  70:	d65f03c0 	ret\n"
+                "  74:	f9400eb6 	ldr	x22, [x21, #24]\n"
+                "  78:	f9402ab7 	ldr	x23, [x21, #80]\n"
+                "  7c:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+                "  80:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+                "  84:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
+                "  88:	f94072be 	ldr	x30, [x21, #224]\n"
+                "  8c:	d61f0000 	br	x0"
+            >>,
+            ?assertStream(aarch64, Dump, ?BACKEND:stream(State1))
+        end},
+        {"call_ext_last", fun() ->
+            State0 = ?BACKEND:set_frame_state(new_state(), framed),
+            State1 = ?BACKEND:call_ext_last_direct(State0, ?PRIM_CALL_EXT_DIRECT, 3, 1, [
+                ctx, jit_state, offset, 0, 3, 1
+            ]),
+            Dump = <<
+                "   0:	58fa1cc7 	ldr	x7, 0xffffffffffff4398\n"
+                "   4:	88dffce8 	ldar	w8, [x7]\n"
+                "   8:	71001d1f 	cmp	w8, #0x7\n"
+                "   c:	540001e1 	b.ne	0x48\n"
+                "  10:	f94006fe 	ldr	x30, [x23, #8]\n"
+                "  14:	910042f7 	add	x23, x23, #0x10\n"
                 "  18:	b7f800be 	tbnz	x30, #63, 0x2c\n"
                 "  1c:	10ffff29 	adr	x9, 0x0\n"
                 "  20:	cb0903c9 	sub	x9, x30, x9\n"
@@ -3078,72 +3117,23 @@ call_ext_last_test_() ->
                 "  44:	d61f00e0 	br	x7\n"
                 "  48:	b9001278 	str	w24, [x19, #16]\n"
                 "  4c:	f9418a90 	ldr	x16, [x20, #784]\n"
-                "  50:	d2800a20 	mov	x0, #0x51\n"
+                "  50:	d2800a00 	mov	x0, #0x50\n"
                 "  54:	d2800001 	mov	x1, #0x0\n"
                 "  58:	d2800062 	mov	x2, #0x3\n"
-                "  5c:	92800003 	mov	x3, #0xffffffffffffffff\n"
+                "  5c:	d2800023 	mov	x3, #0x1\n"
                 "  60:	f9000eb6 	str	x22, [x21, #24]\n"
                 "  64:	f9002ab7 	str	x23, [x21, #80]\n"
-                "  68:	f90072be 	str	x30, [x21, #224]\n"
-                "  6c:	d63f0200 	blr	x16\n"
-                "  70:	37000060 	tbnz	w0, #0, 0x7c\n"
-                "  74:	f9401a7e 	ldr	x30, [x19, #48]\n"
-                "  78:	d65f03c0 	ret\n"
-                "  7c:	f9400eb6 	ldr	x22, [x21, #24]\n"
-                "  80:	f9402ab7 	ldr	x23, [x21, #80]\n"
-                "  84:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-                "  88:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
-                "  8c:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
-                "  90:	f94072be 	ldr	x30, [x21, #224]\n"
-                "  94:	d61f0000 	br	x0"
-            >>,
-            ?assertStream(aarch64, Dump, ?BACKEND:stream(State1))
-        end},
-        {"call_ext_last", fun() ->
-            State0 = ?BACKEND:set_frame_state(new_state(), framed),
-            State1 = ?BACKEND:call_ext_last_direct(State0, ?PRIM_CALL_EXT_DIRECT, 3, 1, [
-                ctx, jit_state, offset, 0, 3, 1
-            ]),
-            Dump = <<
-                "   0:	f9400267 	ldr	x7, [x19]\n"
-                "   4:	f94040e7 	ldr	x7, [x7, #128]\n"
-                "   8:	f94038e7 	ldr	x7, [x7, #112]\n"
-                "   c:	88dffce8 	ldar	w8, [x7]\n"
-                "  10:	71001d1f 	cmp	w8, #0x7\n"
-                "  14:	540001e1 	b.ne	0x50\n"
-                "  18:	f94006fe 	ldr	x30, [x23, #8]\n"
-                "  1c:	910042f7 	add	x23, x23, #0x10\n"
-                "  20:	b7f800be 	tbnz	x30, #63, 0x34\n"
-                "  24:	10fffee9 	adr	x9, 0x0\n"
-                "  28:	cb0903c9 	sub	x9, x30, x9\n"
-                "  2c:	f9401668 	ldr	x8, [x19, #40]\n"
-                "  30:	8b09091e 	add	x30, x8, x9, lsl #2\n"
-                "  34:	a9409ce9 	ldp	x9, x7, [x7, #8]\n"
-                "  38:	f9000269 	str	x9, [x19]\n"
-                "  3c:	b9400128 	ldr	w8, [x9]\n"
-                "  40:	d3689d08 	lsl	x8, x8, #24\n"
-                "  44:	b2410108 	orr	x8, x8, #0x8000000000000000\n"
-                "  48:	f9001668 	str	x8, [x19, #40]\n"
-                "  4c:	d61f00e0 	br	x7\n"
-                "  50:	b9001278 	str	w24, [x19, #16]\n"
-                "  54:	f9418a90 	ldr	x16, [x20, #784]\n"
-                "  58:	d2800b00 	mov	x0, #0x58\n"
-                "  5c:	d2800001 	mov	x1, #0x0\n"
-                "  60:	d2800062 	mov	x2, #0x3\n"
-                "  64:	d2800023 	mov	x3, #0x1\n"
-                "  68:	f9000eb6 	str	x22, [x21, #24]\n"
-                "  6c:	f9002ab7 	str	x23, [x21, #80]\n"
-                "  70:	d63f0200 	blr	x16\n"
-                "  74:	37000060 	tbnz	w0, #0, 0x80\n"
-                "  78:	f9401a7e 	ldr	x30, [x19, #48]\n"
-                "  7c:	d65f03c0 	ret\n"
-                "  80:	f9400eb6 	ldr	x22, [x21, #24]\n"
-                "  84:	f9402ab7 	ldr	x23, [x21, #80]\n"
-                "  88:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-                "  8c:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
-                "  90:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
-                "  94:	f94072be 	ldr	x30, [x21, #224]\n"
-                "  98:	d61f0000 	br	x0"
+                "  68:	d63f0200 	blr	x16\n"
+                "  6c:	37000060 	tbnz	w0, #0, 0x78\n"
+                "  70:	f9401a7e 	ldr	x30, [x19, #48]\n"
+                "  74:	d65f03c0 	ret\n"
+                "  78:	f9400eb6 	ldr	x22, [x21, #24]\n"
+                "  7c:	f9402ab7 	ldr	x23, [x21, #80]\n"
+                "  80:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+                "  84:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+                "  88:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
+                "  8c:	f94072be 	ldr	x30, [x21, #224]\n"
+                "  90:	d61f0000 	br	x0"
             >>,
             ?assertStream(aarch64, Dump, ?BACKEND:stream(State1))
         end},
@@ -3159,22 +3149,22 @@ call_ext_last_test_() ->
             <<_:FillerSize/binary, Code:64/binary, _/binary>> = ?BACKEND:stream(State2),
             % The start is 1400028 bytes, or 16#155cdc, before the adr
             Dump = <<
-                "   0:	f9400267 	ldr	x7, [x19]\n"
-                "   4:	f94040e7 	ldr	x7, [x7, #128]\n"
-                "   8:	f94038e7 	ldr	x7, [x7, #112]\n"
-                "   c:	88dffce8 	ldar	w8, [x7]\n"
-                "  10:	71001d1f 	cmp	w8, #0x7\n"
-                "  14:	540001e1 	b.ne	0x50\n"
-                "  18:	b7f800fe 	tbnz	x30, #63, 0x34\n"
-                "  1c:	10000009 	adr	x9, 0x1c\n"
-                "  20:	d1455529 	sub	x9, x9, #0x155, lsl #12\n"
-                "  24:	d1337129 	sub	x9, x9, #0xcdc\n"
-                "  28:	cb0903c9 	sub	x9, x30, x9\n"
-                "  2c:	f9401668 	ldr	x8, [x19, #40]\n"
-                "  30:	8b09091e 	add	x30, x8, x9, lsl #2\n"
-                "  34:	a9409ce9 	ldp	x9, x7, [x7, #8]\n"
-                "  38:	f9000269 	str	x9, [x19]\n"
-                "  3c:	b9400128 	ldr	w8, [x9]"
+                "   0:	f0fff4e7 	adrp	x7, 0xffffffffffe9f000\n"
+                "   4:	f941cce7 	ldr	x7, [x7, #920]\n"
+                "   8:	88dffce8 	ldar	w8, [x7]\n"
+                "   c:	71001d1f 	cmp	w8, #0x7\n"
+                "  10:	540001e1 	b.ne	0x4c\n"
+                "  14:	b7f800fe 	tbnz	x30, #63, 0x30\n"
+                "  18:	10000009 	adr	x9, 0x18\n"
+                "  1c:	d1455529 	sub	x9, x9, #0x155, lsl #12\n"
+                "  20:	d1336129 	sub	x9, x9, #0xcd8\n"
+                "  24:	cb0903c9 	sub	x9, x30, x9\n"
+                "  28:	f9401668 	ldr	x8, [x19, #40]\n"
+                "  2c:	8b09091e 	add	x30, x8, x9, lsl #2\n"
+                "  30:	a9409ce9 	ldp	x9, x7, [x7, #8]\n"
+                "  34:	f9000269 	str	x9, [x19]\n"
+                "  38:	b9400128 	ldr	w8, [x9]\n"
+                "  3c:	d3689d08 	lsl	x8, x8, #24"
             >>,
             ?assertStream(aarch64, Dump, Code)
         end}
@@ -4033,210 +4023,12 @@ load_literal_test_() ->
         {"two literals", fun() ->
             Stream = jit_tests_common:compile_opcodes(?BACKEND, ?LOAD_LITERALS_OPCODES),
             Dump = <<
-                "   0:	f9400267 	ldr	x7, [x19]\n"
-                "   4:	f94040e7 	ldr	x7, [x7, #128]\n"
-                "   8:	f940a8e7 	ldr	x7, [x7, #336]\n"
-                "   c:	b40004e7 	cbz	x7, 0xa8\n"
-                "  10:	f90002e7 	str	x7, [x23]\n"
-                "  14:	f9400267 	ldr	x7, [x19]\n"
-                "  18:	f94040e7 	ldr	x7, [x7, #128]\n"
-                "  1c:	f940ace7 	ldr	x7, [x7, #344]\n"
-                "  20:	b40004e7 	cbz	x7, 0xbc\n"
-                "  24:	f90006e7 	str	x7, [x23, #8]\n"
-                "  28:	f9402a87 	ldr	x7, [x20, #80]\n"
-                "  2c:	f9000eb6 	str	x22, [x21, #24]\n"
-                "  30:	f9002ab7 	str	x23, [x21, #80]\n"
-                "  34:	b9001278 	str	w24, [x19, #16]\n"
-                "  38:	f90072be 	str	x30, [x21, #224]\n"
-                "  3c:	f9401a7e 	ldr	x30, [x19, #48]\n"
-                "  40:	d61f00e0 	br	x7\n"
-                "  44:	a9bf7bef 	stp	x15, x30, [sp, #-16]!\n"
-                "  48:	f9403a90 	ldr	x16, [x20, #112]\n"
-                "  4c:	a9bf27e8 	stp	x8, x9, [sp, #-16]!\n"
-                "  50:	a9bf2fea 	stp	x10, x11, [sp, #-16]!\n"
-                "  54:	a9bf37ec 	stp	x12, x13, [sp, #-16]!\n"
-                "  58:	a9bf0fee 	stp	x14, x3, [sp, #-16]!\n"
-                "  5c:	a9bf17e4 	stp	x4, x5, [sp, #-16]!\n"
-                "  60:	a9bf0be6 	stp	x6, x2, [sp, #-16]!\n"
-                "  64:	a9bf03e1 	stp	x1, x0, [sp, #-16]!\n"
-                "  68:	aa0703e0 	mov	x0, x7\n"
-                "  6c:	f9000eb6 	str	x22, [x21, #24]\n"
-                "  70:	f9002ab7 	str	x23, [x21, #80]\n"
-                "  74:	d63f0200 	blr	x16\n"
-                "  78:	aa0003e7 	mov	x7, x0\n"
-                "  7c:	a8c103e1 	ldp	x1, x0, [sp], #16\n"
-                "  80:	a8c10be6 	ldp	x6, x2, [sp], #16\n"
-                "  84:	a8c117e4 	ldp	x4, x5, [sp], #16\n"
-                "  88:	a8c10fee 	ldp	x14, x3, [sp], #16\n"
-                "  8c:	a8c137ec 	ldp	x12, x13, [sp], #16\n"
-                "  90:	a8c12fea 	ldp	x10, x11, [sp], #16\n"
-                "  94:	a8c127e8 	ldp	x8, x9, [sp], #16\n"
-                "  98:	f9400eb6 	ldr	x22, [x21, #24]\n"
-                "  9c:	f9402ab7 	ldr	x23, [x21, #80]\n"
-                "  a0:	a8c17bef 	ldp	x15, x30, [sp], #16\n"
-                "  a4:	d65f03c0 	ret\n"
-                "  a8:	d2800027 	mov	x7, #0x1\n"
-                "  ac:	f90072be 	str	x30, [x21, #224]\n"
-                "  b0:	97ffffe5 	bl	0x44\n"
-                "  b4:	f94072be 	ldr	x30, [x21, #224]\n"
-                "  b8:	17ffffd6 	b	0x10\n"
-                "  bc:	d2800047 	mov	x7, #0x2\n"
-                "  c0:	f90072be 	str	x30, [x21, #224]\n"
-                "  c4:	97ffffe0 	bl	0x44\n"
-                "  c8:	f94072be 	ldr	x30, [x21, #224]\n"
-                "  cc:	17ffffd6 	b	0x24"
-            >>,
-            ?assertStream(aarch64, Dump, Stream)
-        end},
-        {"literals in use", fun() ->
-            Stream = jit_tests_common:compile_opcodes(?BACKEND, ?LOAD_LIVE_LITERALS_OPCODES),
-            Dump = <<
-                "   0:	f9400267 	ldr	x7, [x19]\n"
-                "   4:	f94040e7 	ldr	x7, [x7, #128]\n"
-                "   8:	f940a8e7 	ldr	x7, [x7, #336]\n"
-                "   c:	b4000727 	cbz	x7, 0xf0\n"
-                "  10:	f9400268 	ldr	x8, [x19]\n"
-                "  14:	f9404108 	ldr	x8, [x8, #128]\n"
-                "  18:	f940ad08 	ldr	x8, [x8, #344]\n"
-                "  1c:	b4000a68 	cbz	x8, 0x168\n"
-                "  20:	f9400269 	ldr	x9, [x19]\n"
-                "  24:	f9404129 	ldr	x9, [x9, #128]\n"
-                "  28:	f940b129 	ldr	x9, [x9, #352]\n"
-                "  2c:	b4000da9 	cbz	x9, 0x1e0\n"
-                "  30:	f941ba90 	ldr	x16, [x20, #880]\n"
-                "  34:	aa0703e0 	mov	x0, x7\n"
-                "  38:	aa0803e1 	mov	x1, x8\n"
-                "  3c:	aa0903e2 	mov	x2, x9\n"
-                "  40:	d2800003 	mov	x3, #0x0\n"
-                "  44:	f9000eb6 	str	x22, [x21, #24]\n"
-                "  48:	f9002ab7 	str	x23, [x21, #80]\n"
-                "  4c:	f90072be 	str	x30, [x21, #224]\n"
-                "  50:	d63f0200 	blr	x16\n"
-                "  54:	f94072be 	ldr	x30, [x21, #224]\n"
-                "  58:	f9400eb6 	ldr	x22, [x21, #24]\n"
-                "  5c:	f9402ab7 	ldr	x23, [x21, #80]\n"
-                "  60:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-                "  64:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
-                "  68:	b4000c60 	cbz	x0, 0x1f4\n"
-                "  6c:	f90002e0 	str	x0, [x23]\n"
-                "  70:	f9402a87 	ldr	x7, [x20, #80]\n"
-                "  74:	f9000eb6 	str	x22, [x21, #24]\n"
-                "  78:	f9002ab7 	str	x23, [x21, #80]\n"
-                "  7c:	b9001278 	str	w24, [x19, #16]\n"
-                "  80:	f90072be 	str	x30, [x21, #224]\n"
-                "  84:	f9401a7e 	ldr	x30, [x19, #48]\n"
-                "  88:	d61f00e0 	br	x7\n"
-                "  8c:	a9bf7bef 	stp	x15, x30, [sp, #-16]!\n"
-                "  90:	f9403a90 	ldr	x16, [x20, #112]\n"
-                "  94:	a9bf27e8 	stp	x8, x9, [sp, #-16]!\n"
-                "  98:	a9bf2fea 	stp	x10, x11, [sp, #-16]!\n"
-                "  9c:	a9bf37ec 	stp	x12, x13, [sp, #-16]!\n"
-                "  a0:	a9bf0fee 	stp	x14, x3, [sp, #-16]!\n"
-                "  a4:	a9bf17e4 	stp	x4, x5, [sp, #-16]!\n"
-                "  a8:	a9bf0be6 	stp	x6, x2, [sp, #-16]!\n"
-                "  ac:	a9bf03e1 	stp	x1, x0, [sp, #-16]!\n"
-                "  b0:	aa0703e0 	mov	x0, x7\n"
-                "  b4:	f9000eb6 	str	x22, [x21, #24]\n"
-                "  b8:	f9002ab7 	str	x23, [x21, #80]\n"
-                "  bc:	d63f0200 	blr	x16\n"
-                "  c0:	aa0003e7 	mov	x7, x0\n"
-                "  c4:	a8c103e1 	ldp	x1, x0, [sp], #16\n"
-                "  c8:	a8c10be6 	ldp	x6, x2, [sp], #16\n"
-                "  cc:	a8c117e4 	ldp	x4, x5, [sp], #16\n"
-                "  d0:	a8c10fee 	ldp	x14, x3, [sp], #16\n"
-                "  d4:	a8c137ec 	ldp	x12, x13, [sp], #16\n"
-                "  d8:	a8c12fea 	ldp	x10, x11, [sp], #16\n"
-                "  dc:	a8c127e8 	ldp	x8, x9, [sp], #16\n"
-                "  e0:	f9400eb6 	ldr	x22, [x21, #24]\n"
-                "  e4:	f9402ab7 	ldr	x23, [x21, #80]\n"
-                "  e8:	a8c17bef 	ldp	x15, x30, [sp], #16\n"
-                "  ec:	d65f03c0 	ret\n"
-                "  f0:	d2800027 	mov	x7, #0x1\n"
-                "  f4:	f90072be 	str	x30, [x21, #224]\n"
-                "  f8:	97ffffe5 	bl	0x8c\n"
-                "  fc:	f94072be 	ldr	x30, [x21, #224]\n"
-                " 100:	17ffffc4 	b	0x10\n"
-                " 104:	a9bf7bef 	stp	x15, x30, [sp, #-16]!\n"
-                " 108:	f9403a90 	ldr	x16, [x20, #112]\n"
-                " 10c:	a9bf27e7 	stp	x7, x9, [sp, #-16]!\n"
-                " 110:	a9bf2fea 	stp	x10, x11, [sp, #-16]!\n"
-                " 114:	a9bf37ec 	stp	x12, x13, [sp, #-16]!\n"
-                " 118:	a9bf0fee 	stp	x14, x3, [sp, #-16]!\n"
-                " 11c:	a9bf17e4 	stp	x4, x5, [sp, #-16]!\n"
-                " 120:	a9bf0be6 	stp	x6, x2, [sp, #-16]!\n"
-                " 124:	a9bf03e1 	stp	x1, x0, [sp, #-16]!\n"
-                " 128:	aa0803e0 	mov	x0, x8\n"
-                " 12c:	f9000eb6 	str	x22, [x21, #24]\n"
-                " 130:	f9002ab7 	str	x23, [x21, #80]\n"
-                " 134:	d63f0200 	blr	x16\n"
-                " 138:	aa0003e8 	mov	x8, x0\n"
-                " 13c:	a8c103e1 	ldp	x1, x0, [sp], #16\n"
-                " 140:	a8c10be6 	ldp	x6, x2, [sp], #16\n"
-                " 144:	a8c117e4 	ldp	x4, x5, [sp], #16\n"
-                " 148:	a8c10fee 	ldp	x14, x3, [sp], #16\n"
-                " 14c:	a8c137ec 	ldp	x12, x13, [sp], #16\n"
-                " 150:	a8c12fea 	ldp	x10, x11, [sp], #16\n"
-                " 154:	a8c127e7 	ldp	x7, x9, [sp], #16\n"
-                " 158:	f9400eb6 	ldr	x22, [x21, #24]\n"
-                " 15c:	f9402ab7 	ldr	x23, [x21, #80]\n"
-                " 160:	a8c17bef 	ldp	x15, x30, [sp], #16\n"
-                " 164:	d65f03c0 	ret\n"
-                " 168:	d2800048 	mov	x8, #0x2\n"
-                " 16c:	f90072be 	str	x30, [x21, #224]\n"
-                " 170:	97ffffe5 	bl	0x104\n"
-                " 174:	f94072be 	ldr	x30, [x21, #224]\n"
-                " 178:	17ffffaa 	b	0x20\n"
-                " 17c:	a9bf7bef 	stp	x15, x30, [sp, #-16]!\n"
-                " 180:	f9403a90 	ldr	x16, [x20, #112]\n"
-                " 184:	a9bf23e7 	stp	x7, x8, [sp, #-16]!\n"
-                " 188:	a9bf2fea 	stp	x10, x11, [sp, #-16]!\n"
-                " 18c:	a9bf37ec 	stp	x12, x13, [sp, #-16]!\n"
-                " 190:	a9bf0fee 	stp	x14, x3, [sp, #-16]!\n"
-                " 194:	a9bf17e4 	stp	x4, x5, [sp, #-16]!\n"
-                " 198:	a9bf0be6 	stp	x6, x2, [sp, #-16]!\n"
-                " 19c:	a9bf03e1 	stp	x1, x0, [sp, #-16]!\n"
-                " 1a0:	aa0903e0 	mov	x0, x9\n"
-                " 1a4:	f9000eb6 	str	x22, [x21, #24]\n"
-                " 1a8:	f9002ab7 	str	x23, [x21, #80]\n"
-                " 1ac:	d63f0200 	blr	x16\n"
-                " 1b0:	aa0003e9 	mov	x9, x0\n"
-                " 1b4:	a8c103e1 	ldp	x1, x0, [sp], #16\n"
-                " 1b8:	a8c10be6 	ldp	x6, x2, [sp], #16\n"
-                " 1bc:	a8c117e4 	ldp	x4, x5, [sp], #16\n"
-                " 1c0:	a8c10fee 	ldp	x14, x3, [sp], #16\n"
-                " 1c4:	a8c137ec 	ldp	x12, x13, [sp], #16\n"
-                " 1c8:	a8c12fea 	ldp	x10, x11, [sp], #16\n"
-                " 1cc:	a8c123e7 	ldp	x7, x8, [sp], #16\n"
-                " 1d0:	f9400eb6 	ldr	x22, [x21, #24]\n"
-                " 1d4:	f9402ab7 	ldr	x23, [x21, #80]\n"
-                " 1d8:	a8c17bef 	ldp	x15, x30, [sp], #16\n"
-                " 1dc:	d65f03c0 	ret\n"
-                " 1e0:	d2800069 	mov	x9, #0x3\n"
-                " 1e4:	f90072be 	str	x30, [x21, #224]\n"
-                " 1e8:	97ffffe5 	bl	0x17c\n"
-                " 1ec:	f94072be 	ldr	x30, [x21, #224]\n"
-                " 1f0:	17ffff90 	b	0x30\n"
-                " 1f4:	d2800ea7 	mov	x7, #0x75\n"
-                " 1f8:	f9401a88 	ldr	x8, [x20, #48]\n"
-                " 1fc:	aa0703e0 	mov	x0, x7\n"
-                " 200:	f9000eb6 	str	x22, [x21, #24]\n"
-                " 204:	f9002ab7 	str	x23, [x21, #80]\n"
-                " 208:	b9001278 	str	w24, [x19, #16]\n"
-                " 20c:	f90072be 	str	x30, [x21, #224]\n"
-                " 210:	f9401a7e 	ldr	x30, [x19, #48]\n"
-                " 214:	d61f0100 	br	x8"
-            >>,
-            ?assertStream(aarch64, Dump, Stream)
-        end},
-        {"index above the reach of a load", fun() ->
-            Stream = jit_tests_common:compile_opcodes(?BACKEND, ?LOAD_FAR_LITERAL_OPCODES),
-            Dump = <<
-                "   0:	f9400267 	ldr	x7, [x19]\n"
-                "   4:	f94040e7 	ldr	x7, [x7, #128]\n"
-                "   8:	914024e7 	add	x7, x7, #0x9, lsl #12\n"
-                "   c:	f946c4e7 	ldr	x7, [x7, #3464]\n"
-                "  10:	b4000447 	cbz	x7, 0x98\n"
-                "  14:	f90002e7 	str	x7, [x23]\n"
+                "   0:	58fa2367 	ldr	x7, 0xffffffffffff446c\n"
+                "   4:	b40004a7 	cbz	x7, 0x98\n"
+                "   8:	f90002e7 	str	x7, [x23]\n"
+                "   c:	58fa2347 	ldr	x7, 0xffffffffffff4474\n"
+                "  10:	b40004e7 	cbz	x7, 0xac\n"
+                "  14:	f90006e7 	str	x7, [x23, #8]\n"
                 "  18:	f9402a87 	ldr	x7, [x20, #80]\n"
                 "  1c:	f9000eb6 	str	x22, [x21, #24]\n"
                 "  20:	f9002ab7 	str	x23, [x21, #80]\n"
@@ -4269,12 +4061,274 @@ load_literal_test_() ->
                 "  8c:	f9402ab7 	ldr	x23, [x21, #80]\n"
                 "  90:	a8c17bef 	ldp	x15, x30, [sp], #16\n"
                 "  94:	d65f03c0 	ret\n"
-                "  98:	d2827107 	mov	x7, #0x1388\n"
+                "  98:	d2800027 	mov	x7, #0x1\n"
                 "  9c:	f90072be 	str	x30, [x21, #224]\n"
                 "  a0:	97ffffe5 	bl	0x34\n"
                 "  a4:	f94072be 	ldr	x30, [x21, #224]\n"
-                "  a8:	17ffffdb 	b	0x14"
+                "  a8:	17ffffd8 	b	0x8\n"
+                "  ac:	d2800047 	mov	x7, #0x2\n"
+                "  b0:	f90072be 	str	x30, [x21, #224]\n"
+                "  b4:	97ffffe0 	bl	0x34\n"
+                "  b8:	f94072be 	ldr	x30, [x21, #224]\n"
+                "  bc:	17ffffd6 	b	0x14"
+            >>,
+            ?assertStream(aarch64, Dump, Stream)
+        end},
+        {"literals in use", fun() ->
+            Stream = jit_tests_common:compile_opcodes(?BACKEND, ?LOAD_LIVE_LITERALS_OPCODES),
+            Dump = <<
+                "   0:	58fa2367 	ldr	x7, 0xffffffffffff446c\n"
+                "   4:	b40006a7 	cbz	x7, 0xd8\n"
+                "   8:	58fa2368 	ldr	x8, 0xffffffffffff4474\n"
+                "   c:	b4000a28 	cbz	x8, 0x150\n"
+                "  10:	58fa2369 	ldr	x9, 0xffffffffffff447c\n"
+                "  14:	b4000da9 	cbz	x9, 0x1c8\n"
+                "  18:	f941ba90 	ldr	x16, [x20, #880]\n"
+                "  1c:	aa0703e0 	mov	x0, x7\n"
+                "  20:	aa0803e1 	mov	x1, x8\n"
+                "  24:	aa0903e2 	mov	x2, x9\n"
+                "  28:	d2800003 	mov	x3, #0x0\n"
+                "  2c:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  30:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  34:	f90072be 	str	x30, [x21, #224]\n"
+                "  38:	d63f0200 	blr	x16\n"
+                "  3c:	f94072be 	ldr	x30, [x21, #224]\n"
+                "  40:	f9400eb6 	ldr	x22, [x21, #24]\n"
+                "  44:	f9402ab7 	ldr	x23, [x21, #80]\n"
+                "  48:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+                "  4c:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+                "  50:	b4000c60 	cbz	x0, 0x1dc\n"
+                "  54:	f90002e0 	str	x0, [x23]\n"
+                "  58:	f9402a87 	ldr	x7, [x20, #80]\n"
+                "  5c:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  60:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  64:	b9001278 	str	w24, [x19, #16]\n"
+                "  68:	f90072be 	str	x30, [x21, #224]\n"
+                "  6c:	f9401a7e 	ldr	x30, [x19, #48]\n"
+                "  70:	d61f00e0 	br	x7\n"
+                "  74:	a9bf7bef 	stp	x15, x30, [sp, #-16]!\n"
+                "  78:	f9403a90 	ldr	x16, [x20, #112]\n"
+                "  7c:	a9bf27e8 	stp	x8, x9, [sp, #-16]!\n"
+                "  80:	a9bf2fea 	stp	x10, x11, [sp, #-16]!\n"
+                "  84:	a9bf37ec 	stp	x12, x13, [sp, #-16]!\n"
+                "  88:	a9bf0fee 	stp	x14, x3, [sp, #-16]!\n"
+                "  8c:	a9bf17e4 	stp	x4, x5, [sp, #-16]!\n"
+                "  90:	a9bf0be6 	stp	x6, x2, [sp, #-16]!\n"
+                "  94:	a9bf03e1 	stp	x1, x0, [sp, #-16]!\n"
+                "  98:	aa0703e0 	mov	x0, x7\n"
+                "  9c:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  a0:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  a4:	d63f0200 	blr	x16\n"
+                "  a8:	aa0003e7 	mov	x7, x0\n"
+                "  ac:	a8c103e1 	ldp	x1, x0, [sp], #16\n"
+                "  b0:	a8c10be6 	ldp	x6, x2, [sp], #16\n"
+                "  b4:	a8c117e4 	ldp	x4, x5, [sp], #16\n"
+                "  b8:	a8c10fee 	ldp	x14, x3, [sp], #16\n"
+                "  bc:	a8c137ec 	ldp	x12, x13, [sp], #16\n"
+                "  c0:	a8c12fea 	ldp	x10, x11, [sp], #16\n"
+                "  c4:	a8c127e8 	ldp	x8, x9, [sp], #16\n"
+                "  c8:	f9400eb6 	ldr	x22, [x21, #24]\n"
+                "  cc:	f9402ab7 	ldr	x23, [x21, #80]\n"
+                "  d0:	a8c17bef 	ldp	x15, x30, [sp], #16\n"
+                "  d4:	d65f03c0 	ret\n"
+                "  d8:	d2800027 	mov	x7, #0x1\n"
+                "  dc:	f90072be 	str	x30, [x21, #224]\n"
+                "  e0:	97ffffe5 	bl	0x74\n"
+                "  e4:	f94072be 	ldr	x30, [x21, #224]\n"
+                "  e8:	17ffffc8 	b	0x8\n"
+                "  ec:	a9bf7bef 	stp	x15, x30, [sp, #-16]!\n"
+                "  f0:	f9403a90 	ldr	x16, [x20, #112]\n"
+                "  f4:	a9bf27e7 	stp	x7, x9, [sp, #-16]!\n"
+                "  f8:	a9bf2fea 	stp	x10, x11, [sp, #-16]!\n"
+                "  fc:	a9bf37ec 	stp	x12, x13, [sp, #-16]!\n"
+                " 100:	a9bf0fee 	stp	x14, x3, [sp, #-16]!\n"
+                " 104:	a9bf17e4 	stp	x4, x5, [sp, #-16]!\n"
+                " 108:	a9bf0be6 	stp	x6, x2, [sp, #-16]!\n"
+                " 10c:	a9bf03e1 	stp	x1, x0, [sp, #-16]!\n"
+                " 110:	aa0803e0 	mov	x0, x8\n"
+                " 114:	f9000eb6 	str	x22, [x21, #24]\n"
+                " 118:	f9002ab7 	str	x23, [x21, #80]\n"
+                " 11c:	d63f0200 	blr	x16\n"
+                " 120:	aa0003e8 	mov	x8, x0\n"
+                " 124:	a8c103e1 	ldp	x1, x0, [sp], #16\n"
+                " 128:	a8c10be6 	ldp	x6, x2, [sp], #16\n"
+                " 12c:	a8c117e4 	ldp	x4, x5, [sp], #16\n"
+                " 130:	a8c10fee 	ldp	x14, x3, [sp], #16\n"
+                " 134:	a8c137ec 	ldp	x12, x13, [sp], #16\n"
+                " 138:	a8c12fea 	ldp	x10, x11, [sp], #16\n"
+                " 13c:	a8c127e7 	ldp	x7, x9, [sp], #16\n"
+                " 140:	f9400eb6 	ldr	x22, [x21, #24]\n"
+                " 144:	f9402ab7 	ldr	x23, [x21, #80]\n"
+                " 148:	a8c17bef 	ldp	x15, x30, [sp], #16\n"
+                " 14c:	d65f03c0 	ret\n"
+                " 150:	d2800048 	mov	x8, #0x2\n"
+                " 154:	f90072be 	str	x30, [x21, #224]\n"
+                " 158:	97ffffe5 	bl	0xec\n"
+                " 15c:	f94072be 	ldr	x30, [x21, #224]\n"
+                " 160:	17ffffac 	b	0x10\n"
+                " 164:	a9bf7bef 	stp	x15, x30, [sp, #-16]!\n"
+                " 168:	f9403a90 	ldr	x16, [x20, #112]\n"
+                " 16c:	a9bf23e7 	stp	x7, x8, [sp, #-16]!\n"
+                " 170:	a9bf2fea 	stp	x10, x11, [sp, #-16]!\n"
+                " 174:	a9bf37ec 	stp	x12, x13, [sp, #-16]!\n"
+                " 178:	a9bf0fee 	stp	x14, x3, [sp, #-16]!\n"
+                " 17c:	a9bf17e4 	stp	x4, x5, [sp, #-16]!\n"
+                " 180:	a9bf0be6 	stp	x6, x2, [sp, #-16]!\n"
+                " 184:	a9bf03e1 	stp	x1, x0, [sp, #-16]!\n"
+                " 188:	aa0903e0 	mov	x0, x9\n"
+                " 18c:	f9000eb6 	str	x22, [x21, #24]\n"
+                " 190:	f9002ab7 	str	x23, [x21, #80]\n"
+                " 194:	d63f0200 	blr	x16\n"
+                " 198:	aa0003e9 	mov	x9, x0\n"
+                " 19c:	a8c103e1 	ldp	x1, x0, [sp], #16\n"
+                " 1a0:	a8c10be6 	ldp	x6, x2, [sp], #16\n"
+                " 1a4:	a8c117e4 	ldp	x4, x5, [sp], #16\n"
+                " 1a8:	a8c10fee 	ldp	x14, x3, [sp], #16\n"
+                " 1ac:	a8c137ec 	ldp	x12, x13, [sp], #16\n"
+                " 1b0:	a8c12fea 	ldp	x10, x11, [sp], #16\n"
+                " 1b4:	a8c123e7 	ldp	x7, x8, [sp], #16\n"
+                " 1b8:	f9400eb6 	ldr	x22, [x21, #24]\n"
+                " 1bc:	f9402ab7 	ldr	x23, [x21, #80]\n"
+                " 1c0:	a8c17bef 	ldp	x15, x30, [sp], #16\n"
+                " 1c4:	d65f03c0 	ret\n"
+                " 1c8:	d2800069 	mov	x9, #0x3\n"
+                " 1cc:	f90072be 	str	x30, [x21, #224]\n"
+                " 1d0:	97ffffe5 	bl	0x164\n"
+                " 1d4:	f94072be 	ldr	x30, [x21, #224]\n"
+                " 1d8:	17ffff90 	b	0x18\n"
+                " 1dc:	d2800ba7 	mov	x7, #0x5d\n"
+                " 1e0:	f9401a88 	ldr	x8, [x20, #48]\n"
+                " 1e4:	aa0703e0 	mov	x0, x7\n"
+                " 1e8:	f9000eb6 	str	x22, [x21, #24]\n"
+                " 1ec:	f9002ab7 	str	x23, [x21, #80]\n"
+                " 1f0:	b9001278 	str	w24, [x19, #16]\n"
+                " 1f4:	f90072be 	str	x30, [x21, #224]\n"
+                " 1f8:	f9401a7e 	ldr	x30, [x19, #48]\n"
+                " 1fc:	d61f0100 	br	x8"
+            >>,
+            ?assertStream(aarch64, Dump, Stream)
+        end},
+        {"far literal", fun() ->
+            Stream = jit_tests_common:compile_opcodes(?BACKEND, ?LOAD_FAR_LITERAL_OPCODES),
+            Dump = <<
+                "   0:	58ff0527 	ldr	x7, 0xffffffffffffe0a4\n"
+                "   4:	b4000447 	cbz	x7, 0x8c\n"
+                "   8:	f90002e7 	str	x7, [x23]\n"
+                "   c:	f9402a87 	ldr	x7, [x20, #80]\n"
+                "  10:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  14:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  18:	b9001278 	str	w24, [x19, #16]\n"
+                "  1c:	f90072be 	str	x30, [x21, #224]\n"
+                "  20:	f9401a7e 	ldr	x30, [x19, #48]\n"
+                "  24:	d61f00e0 	br	x7\n"
+                "  28:	a9bf7bef 	stp	x15, x30, [sp, #-16]!\n"
+                "  2c:	f9403a90 	ldr	x16, [x20, #112]\n"
+                "  30:	a9bf27e8 	stp	x8, x9, [sp, #-16]!\n"
+                "  34:	a9bf2fea 	stp	x10, x11, [sp, #-16]!\n"
+                "  38:	a9bf37ec 	stp	x12, x13, [sp, #-16]!\n"
+                "  3c:	a9bf0fee 	stp	x14, x3, [sp, #-16]!\n"
+                "  40:	a9bf17e4 	stp	x4, x5, [sp, #-16]!\n"
+                "  44:	a9bf0be6 	stp	x6, x2, [sp, #-16]!\n"
+                "  48:	a9bf03e1 	stp	x1, x0, [sp, #-16]!\n"
+                "  4c:	aa0703e0 	mov	x0, x7\n"
+                "  50:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  54:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  58:	d63f0200 	blr	x16\n"
+                "  5c:	aa0003e7 	mov	x7, x0\n"
+                "  60:	a8c103e1 	ldp	x1, x0, [sp], #16\n"
+                "  64:	a8c10be6 	ldp	x6, x2, [sp], #16\n"
+                "  68:	a8c117e4 	ldp	x4, x5, [sp], #16\n"
+                "  6c:	a8c10fee 	ldp	x14, x3, [sp], #16\n"
+                "  70:	a8c137ec 	ldp	x12, x13, [sp], #16\n"
+                "  74:	a8c12fea 	ldp	x10, x11, [sp], #16\n"
+                "  78:	a8c127e8 	ldp	x8, x9, [sp], #16\n"
+                "  7c:	f9400eb6 	ldr	x22, [x21, #24]\n"
+                "  80:	f9402ab7 	ldr	x23, [x21, #80]\n"
+                "  84:	a8c17bef 	ldp	x15, x30, [sp], #16\n"
+                "  88:	d65f03c0 	ret\n"
+                "  8c:	d2827107 	mov	x7, #0x1388\n"
+                "  90:	f90072be 	str	x30, [x21, #224]\n"
+                "  94:	97ffffe5 	bl	0x28\n"
+                "  98:	f94072be 	ldr	x30, [x21, #224]\n"
+                "  9c:	17ffffdb 	b	0x8"
             >>,
             ?assertStream(aarch64, Dump, Stream)
         end}
     ].
+
+%% The constants end 16 bytes before the code: with ?CONSTANTS_COUNTS, that are
+%% 88 bytes of atoms, 30 functions and 6000 literals, they start at -48344.
+module_constants_test_() ->
+    [
+        {"atom", fun() ->
+            Dump = <<
+                "   0:	18fa19a7 	ldr	w7, 0xffffffffffff4334"
+            >>,
+            ?assertStream(aarch64, Dump, constant_code(get_module_atom_term, 3, 0))
+        end},
+        {"atom, far from the start of the code", fun() ->
+            Dump = <<
+                "   0:	f0fff4e7 	adrp	x7, 0xffffffffffe9f000\n"
+                "   4:	b94334e7 	ldr	w7, [x7, #820]"
+            >>,
+            ?assertStream(aarch64, Dump, constant_code(get_module_atom_term, 3, 1400000))
+        end},
+        {"imported BIF, far from the start of the code", fun() ->
+            Dump = <<
+                "   0:	f0fff4e7 	adrp	x7, 0xffffffffffe9f000\n"
+                "   4:	f941cce7 	ldr	x7, [x7, #920]\n"
+                "   8:	f94004e7 	ldr	x7, [x7, #8]"
+            >>,
+            ?assertStream(
+                aarch64, Dump, constant_code(move_imported_bif_to_native_register, 3, 1400000)
+            )
+        end}
+        | [
+            {
+                lists:flatten(io_lib:format("address of ~s ~p at ~p", [Function, Index, PC])),
+                fun() ->
+                    ?assertEqual(
+                        {Load, Offset - 48344}, decode_load(constant_code(Function, Index, PC), PC)
+                    )
+                end
+            }
+         || {Function, Index, Load, Offset} <- [
+                {get_module_atom_term, 1, ldr_w, 4},
+                {get_module_atom_term, 20, ldr_w, 80},
+                {move_imported_bif_to_native_register, 0, ldr, 88},
+                {move_imported_bif_to_native_register, 29, ldr, 320}
+            ],
+            % An ldr reaches 1 MiB before: around the last address for any of these
+            PC <-
+                [0, 4, 4092, 4096] ++
+                    lists:seq(1048576 - 48344 - 4, 1048576 - 48344 + 324, 4) ++
+                    [1048572, 1048576, 1052668, 1052672, 100000000]
+        ]
+    ].
+
+constant_code(Function, Index, PC) ->
+    Stream0 = jit_stream_binary:new(0),
+    State0 = ?BACKEND:set_constants_counts(
+        ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, Stream0), ?CONSTANTS_COUNTS
+    ),
+    State1 = setelement(3, State0, jit_stream_binary:append(Stream0, <<0:(PC * 8)>>)),
+    {State2, _Reg} = ?BACKEND:Function(State1, Index),
+    <<_:PC/binary, Code/binary>> = ?BACKEND:stream(State2),
+    Code.
+
+%% Address that is read, from the start of the code, by a load of a constant that
+%% is at PC.
+decode_load(<<Instr:32/little, Rest/binary>>, PC) ->
+    case <<Instr:32>> of
+        <<16#58, Imm:19/signed, _:5>> ->
+            {ldr, PC + Imm * 4};
+        <<16#18, Imm:19/signed, _:5>> ->
+            {ldr_w, PC + Imm * 4};
+        <<1:1, ImmLo:2, 16#10:5, ImmHi:19/signed, Reg:5>> ->
+            Page = (PC div 4096 + ImmHi * 4 + ImmLo) * 4096,
+            <<Load:32/little, _/binary>> = Rest,
+            case <<Load:32>> of
+                <<16#3E5:10, Imm:12, Reg:5, Reg:5>> -> {ldr, Page + Imm * 8};
+                <<16#2E5:10, Imm:12, Reg:5, Reg:5>> -> {ldr_w, Page + Imm * 4}
+            end
+    end.

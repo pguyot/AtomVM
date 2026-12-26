@@ -35,6 +35,7 @@
 #include "refc_binary.h"
 #include "scheduler.h"
 #include "stacktrace.h"
+#include "sys.h"
 #include "term.h"
 #include "termmap_champ.h"
 #include "utils.h"
@@ -334,10 +335,15 @@ _Static_assert(offsetof(JITState, fr) == 0x18, "jit_state->fr is 0x18 in jit/src
 _Static_assert(offsetof(JITState, dispatcher_ret) == 0x30,
     "jit_state->dispatcher_ret is 0x30 in jit/src/jit_aarch64.erl");
 
-// Offset of the terms of the atoms, the imported functions and the literals
-_Static_assert(offsetof(Module, constants) == 0x80, "module->constants is 0x80 in jit/src/jit_{aarch64,x86_64,riscv64}.erl");
+// Offset of the terms of the atoms, the imported functions and the literals.
+// Code of aarch64 and x86_64 does not use it, see JIT_CONSTANTS_BEFORE_CODE.
+_Static_assert(offsetof(Module, constants) == 0x80, "module->constants is 0x80 in jit/src/jit_riscv64.erl");
 #ifdef JIT_STATE_HAS_CONSTANTS
 _Static_assert(offsetof(JITState, constants) == 0x30, "jit_state->constants is 0x30 in jit/src/jit_riscv64.erl");
+#endif
+#ifdef JIT_CONSTANTS_BEFORE_CODE
+// Between the constants of a module and its code
+_Static_assert(sizeof(struct NativeCodeMapHeader) == 16, "NATIVE_CODE_MAP_HEADER_SIZE is 16 in jit/src/jit_constants.erl");
 #endif
 // Offsets for the resolved call_ext fast path.
 _Static_assert(offsetof(struct ModuleFunction, target) == 0x8, "module_function->target is 0x8 in jit/src/jit_{aarch64,riscv64}.erl");

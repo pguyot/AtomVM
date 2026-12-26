@@ -53,6 +53,16 @@ offsets_test_() ->
         end}
     ].
 
+size_test_() ->
+    [
+        ?_assertEqual(28, jit_constants:size({3, 2, 1}, 4)),
+        ?_assertEqual(40, jit_constants:size({3, 2, 1}, 8)),
+        ?_assertEqual(48, jit_constants:size({4, 2, 1}, 8)),
+        ?_assertEqual(8, jit_constants:size({1, 0, 0}, 8)),
+        % The header that is before the code has two words
+        ?_assertEqual(-56, jit_constants:code_offset({3, 2, 1}))
+    ].
+
 %% The loader reads the numbers at the end of the header, whatever is before
 header_test() ->
     <<Size:32, Info:Size/binary>> = jit:beam_chunk_header(
@@ -68,13 +78,8 @@ compiled_at_run_time_test() ->
         "BEAM" ->
             ok;
         "ATOM" ->
-            {?MODULE, Binary, _Filename} = code:get_object_code(?MODULE),
             Name = jit_constants_twice,
-            Renamed = binary:replace(
-                Binary, atom_to_binary(?MODULE, utf8), atom_to_binary(Name, utf8), [global]
-            ),
-            Copy = binary:replace(Renamed, <<"avmN">>, <<"none">>, [global]),
-            {module, Name} = code:load_binary(Name, "jit_constants_twice.beam", Copy),
+            ok = load_copy_without_native_code(Name),
             Self = self(),
             Pids = [
                 spawn(fun() -> Self ! {self(), Name:use_constants(N, [N])} end)
@@ -90,6 +95,39 @@ compiled_at_run_time_test() ->
             ?assertEqual(Results, [Name:use_constants(N, [N]) || N <- [1, 2, 3, 4, 5, 6, 7, 8]]),
             ?assertEqual({Name, one_atom, [1 | "a literal"], [1], #{"key" => 2}}, hd(Results))
     end.
+
+%% Backends that read the constants just before the code need a stream with room for
+%% them
+compiled_without_room_test() ->
+    case erlang:system_info(machine) =:= "ATOM" andalso erlang:system_info(emu_flavor) of
+        jit ->
+            compiled_without_room(jit:backend_module());
+        _ ->
+            ok
+    end.
+
+compiled_without_room(Backend) when Backend =:= jit_aarch64; Backend =:= jit_x86_64 ->
+    Name = jit_constants_third,
+    ok = load_copy_without_native_code(Name),
+    Counts = code_server:constants_counts(Name),
+    [
+        ?assertError(badarg, code_server:set_native_code(Name, 1, Stream, Counts))
+     || Stream <- [jit_stream_mmap:new(4096), jit_stream_mmap:new(4096, 0)]
+    ],
+    % It is still compiled when it is called
+    ?assertMatch({Name, one_atom, _, _, _}, Name:use_constants(1, [1]));
+compiled_without_room(_Backend) ->
+    ok.
+
+load_copy_without_native_code(Name) ->
+    {?MODULE, Binary, _Filename} = code:get_object_code(?MODULE),
+    % The names have the same length
+    Renamed = binary:replace(
+        Binary, atom_to_binary(?MODULE, utf8), atom_to_binary(Name, utf8), [global]
+    ),
+    Copy = binary:replace(Renamed, <<"avmN">>, <<"none">>, [global]),
+    {module, Name} = code:load_binary(Name, atom_to_list(Name) ++ ".beam", Copy),
+    ok.
 
 use_constants(N, List) ->
     {?MODULE, one_atom, [N | "a literal"], lists:reverse(List), maps:put("key", N + 1, #{})}.

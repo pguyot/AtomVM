@@ -34,6 +34,9 @@
 %% loaded.</li>
 %% </ul>
 %%
+%% On aarch64 and x86_64 the loader puts the block just before the code, and
+%% generated code reads it relatively to its own address, see `code_offset/1'.
+%%
 %% The numbers are stored with the native code and the loader compares them with
 %% those of the module, so that code never runs with another layout than the one
 %% it was compiled for.
@@ -45,10 +48,15 @@
     atom_offset/1,
     import_offset/3,
     literal_offset/3,
+    size/2,
+    code_offset/1,
     encode_counts/1
 ]).
 
 -export_type([counts/0]).
+
+%% sizeof(struct NativeCodeMapHeader) in sys.h, on a 64-bit system
+-define(NATIVE_CODE_MAP_HEADER_SIZE, 16).
 
 %% Numbers of atoms, imported functions and literals
 -type counts() :: {non_neg_integer(), non_neg_integer(), non_neg_integer()}.
@@ -71,6 +79,18 @@ literal_offset({AtomsCount, ImportsCount, LiteralsCount}, WordSize, Index) when
     Index < LiteralsCount
 ->
     imports_offset(AtomsCount, WordSize) + (ImportsCount + Index) * WordSize.
+
+%% @doc Size of the block.
+-spec size(counts(), WordSize :: 4 | 8) -> pos_integer().
+size({AtomsCount, ImportsCount, LiteralsCount}, WordSize) ->
+    imports_offset(AtomsCount, WordSize) + (ImportsCount + LiteralsCount) * WordSize.
+
+%% @doc Offset of the block from the start of the code, for the 64-bit backends
+%% that have it there. They are separated by the header of the memory they are
+%% mapped to. The start of the code is aligned to 4 KiB at least.
+-spec code_offset(counts()) -> neg_integer().
+code_offset(Counts) ->
+    -(size(Counts, 8) + ?NATIVE_CODE_MAP_HEADER_SIZE).
 
 %% @doc The numbers as they are stored with native code.
 -spec encode_counts(counts()) -> binary().

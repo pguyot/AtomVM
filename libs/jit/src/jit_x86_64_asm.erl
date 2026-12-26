@@ -269,6 +269,10 @@ setne(Reg) when is_atom(Reg) ->
         end,
     <<RexPrefix/binary, 16#0F, 16#95, 3:2, 0:3, MODRM_RM:3>>.
 
+movq({rip, Offset}, DestReg) when is_atom(DestReg), ?IS_SINT32_T(Offset) ->
+    {REX_R, MODRM_REG} = x86_64_x_reg(DestReg),
+    % RIP-relative addressing, see leaq/2
+    <<?X86_64_REX(1, REX_R, 0, 0), 16#8B, 0:2, MODRM_REG:3, 5:3, Offset:32/little>>;
 movq({0, SrcReg}, DestReg) when is_atom(DestReg) ->
     {REX_R, MODRM_REG} = x86_64_x_reg(DestReg),
     {REX_B, MODRM_RM} = x86_64_x_reg(SrcReg),
@@ -496,6 +500,12 @@ movl(Imm, DestReg) when is_integer(Imm), is_atom(DestReg) ->
     case x86_64_x_reg(DestReg) of
         {0, Index} -> <<(16#B8 + Index), Imm:32/little>>;
         {1, Index} -> <<16#41, (16#B8 + Index), Imm:32/little>>
+    end;
+movl({rip, Offset}, DestReg) when is_atom(DestReg), ?IS_SINT32_T(Offset) ->
+    % RIP-relative addressing, see leaq/2
+    case x86_64_x_reg(DestReg) of
+        {0, Index} -> <<16#8B, 0:2, Index:3, 5:3, Offset:32/little>>;
+        {1, Index} -> <<16#44, 16#8B, 0:2, Index:3, 5:3, Offset:32/little>>
     end;
 movl({Offset, SrcReg}, DestReg) when
     is_atom(SrcReg), is_atom(DestReg), ?IS_SINT32_T(Offset)
