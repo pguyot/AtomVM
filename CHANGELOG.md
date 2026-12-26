@@ -539,6 +539,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed code compiled at run time taking the wrong branch, or using a wrong value, where a function
   that matches tuples has some in x registers from x16 on, as can happen in functions with 16 or more
   variables. Compiling such modules to flash on RISC-V failed with `jit_preset_labels_diverged`
+- Fixed native code of 32-bit targets that matches a binary with a literal of 4 bytes or more: it could
+  read from an invalid address when the binary starts with other bytes, and it never matched some
+  literals, such as `<<16#1F, 16#8B, 8, 0>>`. Compiling such modules to flash on RISC-V failed with
+  `jit_preset_labels_diverged`
 
 ## [0.7.0-beta.0] - 2026-09-28
 

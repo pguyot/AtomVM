@@ -2211,9 +2211,20 @@ compile_function(Body) ->
 %% Code that is compiled at run time is the same as the one that is compiled before:
 %% compile_chunk/7 compares both. The wasm32 backend has no debug information.
 -ifdef(JIT_DWARF).
--define(BACKENDS_TO_SKIP, [jit_wasm32]).
+-define(IN_PLACE_BACKENDS, [
+    jit_aarch64, jit_arm32, jit_armv6m, jit_riscv32, jit_riscv64, jit_x86_64, jit_xtensa
+]).
 -else.
--define(BACKENDS_TO_SKIP, []).
+-define(IN_PLACE_BACKENDS, [
+    jit_aarch64,
+    jit_arm32,
+    jit_armv6m,
+    jit_riscv32,
+    jit_riscv64,
+    jit_wasm32,
+    jit_x86_64,
+    jit_xtensa
+]).
 -endif.
 
 %% Decoding an extended register, like x17 here, emits code: the compiler must not
@@ -2247,36 +2258,65 @@ extended_register_not_fused_in_place_test_() ->
         ]
     ].
 
-in_place_tests(Body) ->
+-define(ATOMS_BS_MATCH, <<-3:32/signed, 16#40, "test", 16#10, "f", 16#30, "=:=">>).
+
+%% {bs_match,{f,1},{x,0},{commands,[{'=:=',nil,Size,Literal}, ...]}}
+bs_match_literals(Literals) ->
+    Commands = <<
+        case Size of
+            31 -> <<16#32, 16#02, 16#08, Size, 16#58, Literal:32>>;
+            _ -> <<16#32, 16#02, 16#08, Size, 16#D8, Literal:64>>
+        end
+     || {Size, Literal} <- Literals
+    >>,
+    <<182, 21, 16#03, 16#17, (length(Literals) bsl 6), Commands/binary, 19>>.
+
+%% The literal is an immediate integer or not on 32 bits, and so are the bits that
+%% are compared with it: these are only read from memory if they are boxed.
+bs_match_literal_in_place_test_() ->
+    [
+        in_place_tests(bs_match_literals([{31, Literal}]), ?ATOMS_BS_MATCH)
+     || Literal <- [16#7FFFFFF, 16#8000000, 16#7FFFFFFF]
+    ].
+
+%% The OTP compiler splits literals in groups of 31 bits: larger ones are matched
+%% as if it did.
+bs_match_large_literal_test_() ->
     [
         {
             atom_to_list(Backend),
-            ?_assert(
-                is_binary(
-                    jit_tests_common:compile_chunk(
-                        Backend,
-                        ?CODE_FUNCTION(Body),
-                        jit_precompile:atom_resolver(?ATOMS_FUNCTION),
-                        fun(_) -> test_literal end,
-                        jit_precompile:type_resolver(<<>>),
-                        fun(0) -> {test, test, 1} end,
-                        fun(_) -> false end
-                    )
+            ?_assertEqual(
+                compile_in_place(
+                    Backend, bs_match_literals([{31, High}, {31, Low}]), ?ATOMS_BS_MATCH
+                ),
+                compile_in_place(
+                    Backend, bs_match_literals([{62, High bsl 31 bor Low}]), ?ATOMS_BS_MATCH
                 )
             )
         }
-     || Backend <- [
-            jit_aarch64,
-            jit_arm32,
-            jit_armv6m,
-            jit_riscv32,
-            jit_riscv64,
-            jit_wasm32,
-            jit_x86_64,
-            jit_xtensa
-        ],
-        not lists:member(Backend, ?BACKENDS_TO_SKIP)
+     || Backend <- ?IN_PLACE_BACKENDS,
+        {High, Low} <- [{16#7FFFFFFF, 16#7FFFFFFF}, {16#1000000, 16#1000001}]
     ].
+
+in_place_tests(Body) ->
+    in_place_tests(Body, ?ATOMS_FUNCTION).
+
+in_place_tests(Body, Atoms) ->
+    [
+        {atom_to_list(Backend), ?_assert(is_binary(compile_in_place(Backend, Body, Atoms)))}
+     || Backend <- ?IN_PLACE_BACKENDS
+    ].
+
+compile_in_place(Backend, Body, Atoms) ->
+    jit_tests_common:compile_chunk(
+        Backend,
+        ?CODE_FUNCTION(Body),
+        jit_precompile:atom_resolver(Atoms),
+        fun(_) -> test_literal end,
+        jit_precompile:type_resolver(<<>>),
+        fun(0) -> {test, test, 1} end,
+        fun(_) -> false end
+    ).
 
 %% The same with code that runs. This module is compiled at run time when AtomVM
 %% runs these tests, unless it was compiled before. T5, that is in x5, is already
