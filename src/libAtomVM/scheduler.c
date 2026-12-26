@@ -113,6 +113,7 @@ static void scheduler_process_native_signal_messages(Context *ctx)
 {
     // This mirrors PROCESS_SIGNAL_MESSAGES macro of emulated processes, but
     // for native processes.
+    context_signals_begin(ctx);
     MailboxMessage *signal_message = mailbox_process_outer_list_native(&ctx->mailbox);
     bool reprocess_outer = false;
     while (signal_message) {
@@ -188,6 +189,7 @@ static void scheduler_process_native_signal_messages(Context *ctx)
             signal_message = mailbox_process_outer_list_native(&ctx->mailbox);
         }
     }
+    context_signals_end(ctx);
 }
 
 // Caller must hold processes_spinlock. Returns the first process of the ready

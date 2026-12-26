@@ -25,6 +25,9 @@
 %% garbage. The signal only gets to the receive if it is sent while the process
 %% runs, so this requires several schedulers. With a single one, the scheduler
 %% processes the signal, and the error has to be caught as well.
+%%
+%% Another process can also change the group leader of this one, but this never
+%% raises an error here, whatever the memory it has.
 -module(test_receive_signal_error).
 
 -export([start/0, id/1]).
@@ -39,21 +42,22 @@ start() ->
         _ ->
             Bin = binary:copy(<<"abcdefgh">>, 1 bsl 19),
             Copy = binary:copy(<<"abcdefghabcdefgh">>, 1 bsl 18),
-            ok = loop(10, gc, Bin, Copy),
-            ok = loop(10, group_leader, Bin, Copy),
+            ok = loop(10, gc, caught, Bin, Copy),
+            ok = loop(10, group_leader, received, Bin, Copy),
             0
     end.
 
-loop(0, _Signal, _Bin, _Copy) ->
+loop(0, _Signal, _Expected, _Bin, _Copy) ->
     ok;
-loop(N, Signal, Bin, Copy) ->
+loop(N, Signal, Expected, Bin, Copy) ->
     Parent = self(),
     Pid = spawn_opt(fun() -> receiver(Parent, Bin, Copy) end, [{max_heap_size, ?MAX_HEAP_SIZE}]),
     {Sender, Ref} = spawn_opt(fun() -> sender(Signal, Pid) end, [monitor]),
     Pid ! {large, Sender, lists:seq(1, 180)},
     ok =
         receive
-            caught -> ok;
+            Expected -> ok;
+            caught -> unexpected_error;
             received -> error_lost
         after 10000 -> timeout
         end,
@@ -61,7 +65,7 @@ loop(N, Signal, Bin, Copy) ->
         {'DOWN', Ref, process, Sender, normal} -> ok
     end,
     exit(Pid, kill),
-    loop(N - 1, Signal, Bin, Copy).
+    loop(N - 1, Signal, Expected, Bin, Copy).
 
 sender(Signal, Pid) ->
     receive
