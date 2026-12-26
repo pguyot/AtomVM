@@ -81,6 +81,10 @@
 // is only a handful of arithmetic operations, but they form a dependent chain
 // of multiplies, and reading the answer instead measured faster on every
 // application of the erlc corpus.
+// As it is only computed once, what is cached is a hash of the text: the order
+// of the entries of large maps does not depend on the number of atoms that
+// were interned before. The Erlang compiler, for example, does more or less
+// work depending on that order.
 #if UINTPTR_MAX > UINT32_MAX
 #define ATOM_TABLE_HASH_CACHE 1
 #else
@@ -102,7 +106,7 @@ struct HNode
     uint32_t index : 20;
     uint32_t bytes_len : 10;
 #if ATOM_TABLE_HASH_CACHE
-    // atom_table_index_hash(index), stored when the atom is interned.
+    // atom_table_mix_hash(sdbm_hash(text)), stored when the atom is interned.
     uint32_t hash;
 #endif
 };
@@ -215,7 +219,7 @@ uint32_t atom_table_get_atom_hash(struct AtomTable *table, atom_index_t index)
 #endif
 #else
     UNUSED(table);
-    return atom_table_index_hash((uint32_t) index);
+    return atom_table_mix_hash((uint32_t) index);
 #endif
 }
 
@@ -513,13 +517,15 @@ atom_ref_t atom_table_get_atom_ptr_and_len(struct AtomTable *table, atom_index_t
 #endif
 }
 
-static inline void init_node(struct HNode *node, const uint8_t *atom_data, size_t atom_len, long index)
+static inline void init_node(struct HNode *node, const uint8_t *atom_data, size_t atom_len, unsigned long hash, long index)
 {
     node->key = atom_data;
     node->bytes_len = atom_len;
     node->index = index;
 #if ATOM_TABLE_HASH_CACHE
-    node->hash = atom_table_index_hash((uint32_t) index);
+    node->hash = atom_table_mix_hash((uint32_t) hash);
+#else
+    UNUSED(hash);
 #endif
 #if ATOM_TABLE_SORT_KEY_CACHE
     node->sort_key = atom_sort_key(atom_data, atom_len);
@@ -535,14 +541,14 @@ static inline void insert_node_into_bucket(
 }
 
 static inline atom_index_t insert_node(struct AtomTable *table, struct HNodeGroup *node_group,
-    unsigned long bucket_index, const uint8_t *atom_data, size_t atom_len)
+    unsigned long hash, const uint8_t *atom_data, size_t atom_len)
 {
     atom_index_t new_index = table->count;
 
     struct HNode *node = &node_group->nodes[new_index - node_group->first_index];
     table->last_node_group_avail--;
-    init_node(node, atom_data, atom_len, new_index);
-    insert_node_into_bucket(table, bucket_index, node);
+    init_node(node, atom_data, atom_len, hash, new_index);
+    insert_node_into_bucket(table, hash % table->capacity, node);
     table->index_to_node[new_index] = node;
     // Publish the entry: count is release-stored only after the node and its
     // index slot are fully written, so lock-free readers checking
@@ -642,11 +648,9 @@ enum AtomTableEnsureAtomResult atom_table_ensure_atom(struct AtomTable *table, c
         atom_data = buf;
     }
 
-    if (maybe_rehash(table, 1)) {
-        bucket_index = hash % table->capacity;
-    }
+    maybe_rehash(table, 1);
 
-    *result = insert_node(table, node_group, bucket_index, atom_data, atom_len);
+    *result = insert_node(table, node_group, hash, atom_data, atom_len);
 
     SMP_UNLOCK(table);
     return AtomTableEnsureAtomOk;
@@ -734,9 +738,8 @@ enum AtomTableEnsureAtomResult atom_table_ensure_atoms(struct AtomTable *table, 
             }
 
             unsigned long hash = sdbm_hash(current_atom, atom_len);
-            unsigned long bucket_index = hash % table->capacity;
 
-            translate_table[i] = insert_node(table, node_group, bucket_index, current_atom, atom_len);
+            translate_table[i] = insert_node(table, node_group, hash, current_atom, atom_len);
             remaining_atoms--;
             if (remaining_atoms == 0) {
                 break;
