@@ -2158,13 +2158,22 @@ first_pass(<<?OP_BS_GET_TAIL, Rest0/binary>>, MMod, MSt0, State0) ->
     {MSt2, Dest, Rest2} = decode_dest(Rest1, MMod, MSt1),
     {Live, Rest3} = decode_literal(Rest2),
     ?TRACE("OP_BS_GET_TAIL ~p, ~p, ~p\n", [Src, Dest, Live]),
-    {MSt3, MatchStateRegPtr} = verify_is_match_state_and_get_ptr(MMod, MSt2, Src),
+    % The match state is a root of the collection and is read again after it. If it
+    % is in an extended register, loading it overwrites the pointer to the register:
+    % use the native register that has the term from there on.
+    {MSt2a, MatchState} =
+        case unwrap_typed(Src) of
+            {ptr, _} = SrcPtr -> MMod:move_to_native_register(MSt2, SrcPtr);
+            SrcReg -> {MSt2, SrcReg}
+        end,
+    {MSt2b, MatchStateReg0} = MMod:copy_to_native_register(MSt2a, MatchState),
+    {MSt3, MatchStateRegPtr} = verify_is_match_state_and_get_ptr(MMod, MSt2b, MatchStateReg0),
     {MSt4, BSBinaryReg} = MMod:get_array_element(MSt3, MatchStateRegPtr, 1),
     {MSt5, BSOffsetReg} = MMod:get_array_element(MSt4, MatchStateRegPtr, 2),
     MSt6 = MMod:free_native_registers(MSt5, [MatchStateRegPtr]),
     {MSt7, BSBinaryReg} = MMod:and_(MSt6, {free, BSBinaryReg}, ?TERM_PRIMARY_CLEAR_MASK),
     {MSt8, ResultTerm, NewMatchState} = do_get_tail(
-        Src, Live, BSOffsetReg, BSBinaryReg, MMod, MSt7
+        MatchState, Live, BSOffsetReg, BSBinaryReg, MMod, MSt7
     ),
     MSt9 = MMod:free_native_registers(MSt8, [BSBinaryReg]),
     {MSt10, MatchStateReg1} = MMod:move_to_native_register(MSt9, NewMatchState),
