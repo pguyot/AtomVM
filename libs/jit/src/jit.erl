@@ -102,6 +102,10 @@
 %% Larger records are always copied: the code of the copy is skipped, and has to be
 %% in the range of a branch
 -define(MAX_REUSED_RECORD_SIZE, 128).
+%% Largest number of operands that are loaded to native registers before a term is
+%% built with them. The backends that have build_term/4 also need registers for the
+%% words that they load between the stores.
+-define(BUILD_TERM_MAX_LOADED, 8).
 
 -record(state, {
     line_offsets :: [{integer(), integer()}],
@@ -1497,38 +1501,12 @@ emit_pass(<<?OP_PUT_LIST, Rest0/binary>>, MMod, MSt0, State0) ->
     {MSt3, Dest, Rest3} = decode_dest(Rest2, MMod, MSt2),
     ?TRACE("OP_PUT_LIST ~p, ~p, ~p\n", [Head, Tail, Dest]),
     MSt7 =
-        case erlang:function_exported(MMod, heap_bump_alloc, 2) of
+        case can_build_term(MMod, 2) of
             true ->
-                %% The cons space is reserved by the preceding test_heap /
-                %% allocate_heap (BEAM bytecode guarantees it), so put_list
-                %% is a pure bump allocation plus two stores: inline it
-                %% instead of paying a primitive call per cons.
-                {MSt4, Ptr} = MMod:heap_bump_alloc(MSt3, 2),
-                %% The tail sits at slot 0 and the head at slot 1, so the two
-                %% stores are adjacent and go out as one paired store where the
-                %% backend has one.
-                MSt5b =
-                    case erlang:function_exported(MMod, move_to_array_elements_pair, 5) of
-                        true ->
-                            MMod:move_to_array_elements_pair(
-                                MSt4, Tail, Head, Ptr, ?LIST_TAIL_INDEX
-                            );
-                        false ->
-                            MSt5a = MMod:move_to_array_element(
-                                MSt4, Tail, Ptr, ?LIST_TAIL_INDEX
-                            ),
-                            MMod:move_to_array_element(MSt5a, Head, Ptr, ?LIST_HEAD_INDEX)
-                    end,
-                MSt5c = MMod:free_native_registers(MSt5b, [Head, Tail]),
-                MSt6 = tag_to_vm_register(MMod, MSt5c, Ptr, ?TERM_PRIMARY_LIST, Dest),
-                MMod:free_native_registers(MSt6, [Dest]);
+                MSt4 = MMod:build_term(MSt3, [Tail, Head], ?TERM_PRIMARY_LIST, Dest),
+                MMod:free_native_registers(MSt4, [Head, Tail, Dest]);
             false ->
-                {MSt4, ResultReg} = MMod:call_primitive(MSt3, ?PRIM_PUT_LIST, [
-                    ctx, {free, Head}, {free, Tail}
-                ]),
-                MSt5 = MMod:move_to_vm_register(MSt4, ResultReg, Dest),
-                MSt6 = MMod:free_native_registers(MSt5, [ResultReg]),
-                MMod:free_native_registers(MSt6, [Dest])
+                put_list(MMod, MSt3, Head, Tail, Dest)
         end,
     ?ASSERT_ALL_NATIVE_FREE(MSt7),
     emit_pass(Rest3, MMod, MSt7, State0);
@@ -2960,12 +2938,26 @@ emit_pass(<<?OP_PUT_TUPLE2, Rest0/binary>>, MMod, MSt0, State0) ->
     {MSt1, Dest, Rest1} = decode_dest(Rest0, MMod, MSt0),
     {ListSize, Rest2} = decode_extended_list_header(Rest1),
     ?TRACE("OP_PUT_TUPLE2 ~p, [", [Dest]),
-    {MSt3, ResultReg, FirstSlot, Pending} = alloc_tuple_cells(MMod, MSt1, ListSize),
-    {MSt4, Rest3} = emit_array_words(
-        MMod, MSt3, Rest2, State0, ResultReg, FirstSlot, Pending, ListSize
-    ),
+    {MSt6, Rest3} =
+        case
+            can_build_term(MMod, ListSize + 1) andalso
+                loaded_operands(Rest2, ListSize, State0) =< ?BUILD_TERM_MAX_LOADED
+        of
+            true ->
+                {MSt2, Elements, ARest} = decode_compact_terms(
+                    Rest2, ListSize, MMod, MSt1, State0
+                ),
+                Header = (ListSize bsl 6) bor ?TERM_BOXED_TUPLE,
+                MSt3 = MMod:build_term(MSt2, [Header | Elements], ?TERM_PRIMARY_BOXED, Dest),
+                {MMod:free_native_registers(MSt3, Elements), ARest};
+            false ->
+                {MSt2, ResultReg, FirstSlot, Pending} = alloc_tuple_cells(MMod, MSt1, ListSize),
+                {MSt3, ARest} = emit_array_words(
+                    MMod, MSt2, Rest2, State0, ResultReg, FirstSlot, Pending, ListSize
+                ),
+                {tag_to_vm_register(MMod, MSt3, ResultReg, ?TERM_PRIMARY_BOXED, Dest), ARest}
+        end,
     ?TRACE("]\n", []),
-    MSt6 = tag_to_vm_register(MMod, MSt4, ResultReg, ?TERM_PRIMARY_BOXED, Dest),
     MSt7 = MMod:free_native_registers(MSt6, [Dest]),
     ?ASSERT_ALL_NATIVE_FREE(MSt7),
     emit_pass(Rest3, MMod, MSt7, State0);
@@ -4217,28 +4209,41 @@ emit_pass_update_record(Rest2, Hint, Size, MMod, MSt0, State0) ->
             true ->
                 update_record_reuse(Rest5, Src, SrcReg, Dest, Size, MMod, MSt3, State0);
             false ->
-                {CSt0, DestReg} = copy_record(MMod, MSt3, SrcReg, Size),
-                {CSt1, CRest} = lists:foldl(
-                    fun(_Index, {AccMSt0, AccRest0}) ->
-                        {UpdateIx, AccRest1} = decode_literal(AccRest0),
-                        {AccMSt1, UpdateValue, AccRest2} = decode_compact_term(
-                            AccRest1, MMod, AccMSt0, State0
-                        ),
-                        ?TRACE("(~p,~p),", [UpdateIx, UpdateValue]),
-                        AccMSt2 = MMod:move_to_array_element(
-                            AccMSt1, UpdateValue, DestReg, UpdateIx
-                        ),
-                        {MMod:free_native_registers(AccMSt2, [UpdateValue]), AccRest2}
-                    end,
-                    {CSt0, Rest5},
-                    lists:seq(1, ListLen div 2)
-                ),
-                {store_record(MMod, CSt1, DestReg, Dest), CRest}
+                update_record_copy(Rest5, SrcReg, Dest, Size, ListLen div 2, MMod, MSt3, State0)
         end,
     ?TRACE("]\n", []),
     MSt5 = MMod:free_native_registers(MSt4, [SrcReg, Dest]),
     ?ASSERT_ALL_NATIVE_FREE(MSt5),
     emit_pass(Rest6, MMod, MSt5, State0).
+
+update_record_copy(Rest0, SrcReg, Dest, Size, UpdatesCount, MMod, MSt0, State0) ->
+    case
+        can_build_term(MMod, Size + 1) andalso
+            loaded_updates(Rest0, UpdatesCount, State0) =< ?BUILD_TERM_MAX_LOADED
+    of
+        true ->
+            {MSt1, Updates, Rest1} = decode_updates(Rest0, UpdatesCount, MMod, MSt0, State0),
+            MSt2 = build_record(MMod, MSt1, SrcReg, Size, Updates, Dest),
+            {MMod:free_native_registers(MSt2, [Value || {_, Value} <- Updates]), Rest1};
+        false ->
+            {MSt1, DestReg} = copy_record(MMod, MSt0, SrcReg, Size),
+            {MSt2, Rest1} = lists:foldl(
+                fun(_Index, {AccMSt0, AccRest0}) ->
+                    {UpdateIx, AccRest1} = decode_literal(AccRest0),
+                    {AccMSt1, UpdateValue, AccRest2} = decode_compact_term(
+                        AccRest1, MMod, AccMSt0, State0
+                    ),
+                    ?TRACE("(~p,~p),", [UpdateIx, UpdateValue]),
+                    AccMSt2 = MMod:move_to_array_element(
+                        AccMSt1, UpdateValue, DestReg, UpdateIx
+                    ),
+                    {MMod:free_native_registers(AccMSt2, [UpdateValue]), AccRest2}
+                end,
+                {MSt1, Rest0},
+                lists:seq(1, UpdatesCount)
+            ),
+            {store_record(MMod, MSt2, DestReg, Dest), Rest1}
+    end.
 
 update_record_reuse(Rest0, Src, SrcReg, Dest, Size, MMod, MSt0, State0) ->
     {UpdateIx, Rest1} = decode_literal(Rest0),
@@ -4261,12 +4266,30 @@ update_record_reuse(Rest0, Src, SrcReg, Dest, Size, MMod, MSt0, State0) ->
             end
         end,
         fun(BSt0) ->
-            {BSt1, DestReg} = copy_record(MMod, BSt0, SrcReg, Size),
-            BSt2 = MMod:move_to_array_element(BSt1, Value, DestReg, UpdateIx),
-            store_record(MMod, BSt2, DestReg, Dest)
+            case can_build_term(MMod, Size + 1) of
+                true ->
+                    build_record(MMod, BSt0, SrcReg, Size, [{UpdateIx, Value}], Dest);
+                false ->
+                    {BSt1, DestReg} = copy_record(MMod, BSt0, SrcReg, Size),
+                    BSt2 = MMod:move_to_array_element(BSt1, Value, DestReg, UpdateIx),
+                    store_record(MMod, BSt2, DestReg, Dest)
+            end
         end
     ),
     {release_test_operand(MMod, MSt4, Value, Ownership), Rest2}.
+
+%% Build the record that has the values of Updates, a list of {Index, Value}, and
+%% for the other words the ones of the record that SrcReg points to.
+build_record(MMod, MSt, SrcReg, Size, Updates, Dest) ->
+    Words = [
+        case lists:keyfind(Index, 1, Updates) of
+            {Index, Value} -> Value;
+            false -> {element, SrcReg, Index}
+        end
+     || Index <- lists:seq(1, Size)
+    ],
+    Header = (Size bsl 6) bor ?TERM_BOXED_TUPLE,
+    MMod:build_term(MSt, [Header | Words], ?TERM_PRIMARY_BOXED, Dest).
 
 copy_record(MMod, MSt0, SrcReg, Size) ->
     {MSt1, DestReg} = alloc_tuple(MMod, MSt0, Size),
@@ -6192,6 +6215,108 @@ op_test_heap_call(MMod, MSt0, HeapNeed, Live, SiteOffset) ->
         ctx, jit_state, HeapNeed, Live
     ]),
     handle_error_if({'(bool)', {free, ResultReg}, '==', false}, MMod, MSt1, SiteOffset).
+
+%% Whether the backend can build a term of Words words with build_term/4. This
+%% function does not call C, so it takes operands that are all decoded: what needs
+%% a call, like a literal that is not built yet, is in a native register before the
+%% first word is stored.
+can_build_term(MMod, Words) ->
+    erlang:function_exported(MMod, build_term, 4) andalso
+        Words =< MMod:build_term_max_words().
+
+%% Number of operands, among the first Count ones, that decode_compact_term/4 may
+%% load to a native register.
+loaded_operands(_Rest, 0, _State) ->
+    0;
+loaded_operands(Rest, Count, State) ->
+    loaded_operand(Rest, State) + loaded_operands(skip_compact_term(Rest), Count - 1, State).
+
+%% Same for the values of Count updates of a record.
+loaded_updates(_Rest, 0, _State) ->
+    0;
+loaded_updates(Rest0, Count, State) ->
+    {_Index, Rest1} = decode_literal(Rest0),
+    loaded_operand(Rest1, State) + loaded_updates(skip_compact_term(Rest1), Count - 1, State).
+
+loaded_operand(<<?COMPACT_EXTENDED_TYPED_REGISTER, Rest/binary>>, State) ->
+    loaded_operand(Rest, State);
+loaded_operand(<<_:4, ?COMPACT_XREG:4, _/binary>>, _State) ->
+    0;
+loaded_operand(<<_:4, ?COMPACT_YREG:4, _/binary>>, _State) ->
+    0;
+loaded_operand(<<_:3, 0:1, ?COMPACT_LARGE_YREG:4, _/binary>>, _State) ->
+    0;
+loaded_operand(<<_:4, ?COMPACT_INTEGER:4, _/binary>>, _State) ->
+    0;
+loaded_operand(<<_:3, ?COMPACT_LARGE_INTEGER_11BITS:5, _/binary>>, _State) ->
+    0;
+loaded_operand(<<0:4, ?COMPACT_ATOM:4, _/binary>>, _State) ->
+    0;
+loaded_operand(<<_:4, Tag:4, _/binary>> = Bin, #state{atom_resolver = Resolver}) when
+    Tag =:= ?COMPACT_ATOM; Tag =:= ?COMPACT_LARGE_ATOM
+->
+    {AtomIndex, _} = decode_value64(Bin),
+    case maps:is_key(Resolver(AtomIndex), ?DEFAULT_ATOMS) of
+        true -> 0;
+        false -> 1
+    end;
+loaded_operand(_, _State) ->
+    1.
+
+%% Decode Count operands, and return them as a list.
+decode_compact_terms(Rest, 0, _MMod, MSt, _State) ->
+    {MSt, [], Rest};
+decode_compact_terms(Rest0, Count, MMod, MSt0, State) ->
+    {MSt1, Term, Rest1} = decode_compact_term(Rest0, MMod, MSt0, State),
+    ?TRACE("~p,", [Term]),
+    {MSt2, Terms, Rest2} = decode_compact_terms(Rest1, Count - 1, MMod, MSt1, State),
+    {MSt2, [Term | Terms], Rest2}.
+
+%% Decode Count updates of a record, and return them as a list of {Index, Value}.
+decode_updates(Rest, 0, _MMod, MSt, _State) ->
+    {MSt, [], Rest};
+decode_updates(Rest0, Count, MMod, MSt0, State) ->
+    {Index, Rest1} = decode_literal(Rest0),
+    {MSt1, Value, Rest2} = decode_compact_term(Rest1, MMod, MSt0, State),
+    ?TRACE("(~p,~p),", [Index, Value]),
+    {MSt2, Updates, Rest3} = decode_updates(Rest2, Count - 1, MMod, MSt1, State),
+    {MSt2, [{Index, Value} | Updates], Rest3}.
+
+%% Build a list cell on a backend that does not have build_term/4.
+put_list(MMod, MSt0, Head, Tail, Dest) ->
+    case erlang:function_exported(MMod, heap_bump_alloc, 2) of
+        true ->
+            %% The cons space is reserved by the preceding test_heap /
+            %% allocate_heap (BEAM bytecode guarantees it), so put_list
+            %% is a pure bump allocation plus two stores: inline it
+            %% instead of paying a primitive call per cons.
+            {MSt1, Ptr} = MMod:heap_bump_alloc(MSt0, 2),
+            %% The tail sits at slot 0 and the head at slot 1, so the two
+            %% stores are adjacent and go out as one paired store where the
+            %% backend has one.
+            MSt2 =
+                case erlang:function_exported(MMod, move_to_array_elements_pair, 5) of
+                    true ->
+                        MMod:move_to_array_elements_pair(
+                            MSt1, Tail, Head, Ptr, ?LIST_TAIL_INDEX
+                        );
+                    false ->
+                        MSt2a = MMod:move_to_array_element(
+                            MSt1, Tail, Ptr, ?LIST_TAIL_INDEX
+                        ),
+                        MMod:move_to_array_element(MSt2a, Head, Ptr, ?LIST_HEAD_INDEX)
+                end,
+            MSt3 = MMod:free_native_registers(MSt2, [Head, Tail]),
+            MSt4 = tag_to_vm_register(MMod, MSt3, Ptr, ?TERM_PRIMARY_LIST, Dest),
+            MMod:free_native_registers(MSt4, [Dest]);
+        false ->
+            {MSt1, ResultReg} = MMod:call_primitive(MSt0, ?PRIM_PUT_LIST, [
+                ctx, {free, Head}, {free, Tail}
+            ]),
+            MSt2 = MMod:move_to_vm_register(MSt1, ResultReg, Dest),
+            MSt3 = MMod:free_native_registers(MSt2, [ResultReg]),
+            MMod:free_native_registers(MSt3, [Dest])
+    end.
 
 %% Allocate a Size-element tuple, returning the UNTAGGED boxed pointer in a
 %% native register; the caller stores elements 1..Size and re-tags. The tuple

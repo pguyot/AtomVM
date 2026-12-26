@@ -124,6 +124,8 @@
     set_live_masks/2,
     supports_loop_residency/0,
     heap_bump_alloc/2,
+    build_term/4,
+    build_term_max_words/0,
     term_from_float_inline/2,
     jump_table_range_check/4,
     jump_table_dispatch/1,
@@ -346,6 +348,15 @@
     | {maybe_free_aarch64_register(), '&', non_neg_integer(), '!=', integer()}
     | {{free, aarch64_register()}, '==', {free, aarch64_register()}}.
 
+%% A word of a term built by build_term/4: a value that a move or a load gives,
+%% or a word of another term, whose untagged pointer is in a native register.
+-type term_word() ::
+    integer()
+    | aarch64_register()
+    | {ptr, aarch64_register()}
+    | {x_reg | y_reg, non_neg_integer()}
+    | {element, aarch64_register(), non_neg_integer()}.
+
 % ctx->e is 0x50
 % ctx->x is 0x58
 -define(WORD_SIZE, 8).
@@ -509,6 +520,10 @@
 %% Largest array index an ldp can reach: its offset is a scaled 7-bit signed
 %% immediate, so 504 bytes, so 63 words.
 -define(LDP_MAX_INDEX, 63).
+%% Largest number of words of a term built by build_term/4: the first stp
+%% advances the heap pointer by the size of the term, and the post-index of an
+%% stp has the same range.
+-define(BUILD_TERM_MAX_WORDS, 63).
 
 -define(AVAILABLE_REGS_MASK,
     (?REG_BIT_R7 bor ?REG_BIT_R8 bor ?REG_BIT_R9 bor ?REG_BIT_R10 bor ?REG_BIT_R11 bor
@@ -4473,8 +4488,7 @@ get_array_elements_pair_slow(State0, Reg, Index) ->
 move_to_array_elements_pair(State0, Value1, Value2, Reg, Index) when
     is_integer(Index), Index >= 0, Index =< ?LDP_MAX_INDEX
 ->
-    {State1, Reg1, Own1} = store_operand(State0, Value1),
-    {State2, Reg2, Own2} = store_operand(State1, Value2),
+    {State2, Reg1, Own1, Reg2, Own2} = store_operands(State0, Value1, Value2),
     #state{stream_module = SM, stream = Stream0} = State2,
     I = jit_aarch64_asm:stp(Reg1, Reg2, {Reg, Index * ?WORD_SIZE}),
     State3 = State2#state{stream = SM:append(Stream0, I)},
@@ -4485,6 +4499,20 @@ move_to_array_elements_pair(State0, Value1, Value2, Reg, Index) ->
     State1 = move_to_array_element(State0, Value1, Reg, Index),
     move_to_array_element(State1, Value2, Reg, Index + 1).
 
+%% @private The registers to store two values from, for an stp.
+store_operands(State0, {element, Reg, Index}, {element, Reg, Index1}) when
+    Index1 =:= Index + 1
+->
+    {State1, Reg1, Reg2} = get_array_elements_pair(State0, Reg, Index),
+    {State1, Reg1, owned, Reg2, owned};
+store_operands(State0, Value1, Value2) ->
+    {State1, Reg1, Own1} = store_operand(State0, Value1),
+    {State2, Reg2, Own2} = store_operand(State1, Value2),
+    {State2, Reg1, Own1, Reg2, Own2}.
+
+store_operand(State0, {element, Base, Index}) ->
+    {State1, Reg} = get_array_element(State0, Base, Index),
+    {State1, Reg, owned};
 store_operand(#state{regs = Regs} = State0, Value) ->
     case value_in_register(State0, Value) of
         {ok, Reg} ->
@@ -5292,6 +5320,91 @@ heap_bump_alloc(
         State#state{stream = Stream1, regs = jit_regs:alloc_reg(Regs1, reg_bit(Reg))},
         Reg
     }.
+
+%%-----------------------------------------------------------------------------
+%% @doc Largest number of words of a term that build_term/4 can build.
+%% @end
+%%-----------------------------------------------------------------------------
+-spec build_term_max_words() -> pos_integer().
+build_term_max_words() -> ?BUILD_TERM_MAX_WORDS.
+
+%%-----------------------------------------------------------------------------
+%% @doc Build a term in the space that a test_heap or an allocate reserved, and
+%% store it to a vm register.
+%%
+%% The first store advances the heap pointer by the size of the term, so there
+%% is no pointer to the term to compute first, nor to keep in a register: the
+%% other words are stored below the heap pointer, and the term is the heap
+%% pointer minus a constant that includes the tag.
+%%
+%% From the first store to the last one, the words that are not written yet are
+%% below the heap pointer, and the address of the others depends on it. Nothing
+%% can call C there: a primitive could allocate, and would see a term that is
+%% not complete. This is why this function gets all the words at once, and only
+%% accepts the ones that it can load without a call (see term_word()). The caller
+%% loads the others, such as literals, to native registers before.
+%%
+%% The native registers of Words are not freed.
+%% @end
+%% @param State current backend state
+%% @param Words words of the term, from the first one: header and elements, or
+%% tail and head
+%% @param Tag primary tag of the term
+%% @param Dest vm register to store the term to
+%% @return Updated backend state
+%%-----------------------------------------------------------------------------
+-spec build_term(state(), [term_word()], pos_integer(), vm_register()) -> state().
+build_term(State0, Words, Tag, Dest) ->
+    Count = length(Words),
+    true = Count > 0 andalso Count =< ?BUILD_TERM_MAX_WORDS,
+    true = lists:all(fun is_term_word/1, Words),
+    Size = Count * ?WORD_SIZE,
+    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} =
+        State1 = build_term_words(State0, Words, 0, Size),
+    Reg =
+        case Dest of
+            {x_reg, X} when is_integer(X), X < ?X_HOME_COUNT -> x_home(X);
+            _ -> first_avail(jit_regs:available_regs(Regs0))
+        end,
+    I = jit_aarch64_asm:sub(Reg, ?HP_REG, Size - Tag),
+    State2 = State1#state{
+        stream = StreamModule:append(Stream0, I),
+        regs = jit_regs:invalidate_reg(Regs0, Reg)
+    },
+    move_to_vm_register(State2, Reg, Dest).
+
+%% @private
+is_term_word(Value) when is_integer(Value) -> true;
+is_term_word(Reg) when ?IS_GPR(Reg) -> true;
+is_term_word({ptr, Reg}) when ?IS_GPR(Reg) -> true;
+is_term_word({x_reg, X}) when is_integer(X), X < ?MAX_REG -> true;
+is_term_word({y_reg, Y}) when is_integer(Y) -> true;
+is_term_word({element, Reg, Index}) when ?IS_GPR(Reg), is_integer(Index) -> true;
+is_term_word(_) -> false.
+
+%% @private Offset is the one of the next word to store in a term of Size bytes.
+build_term_words(State, [], _Offset, _Size) ->
+    State;
+build_term_words(State0, [Word], Offset, Size) ->
+    {State1, Reg, Own} = store_operand(State0, Word),
+    I =
+        case Offset of
+            0 -> jit_aarch64_asm:str(Reg, {?HP_REG}, Size);
+            _ -> jit_aarch64_asm:stur(Reg, {?HP_REG, Offset - Size})
+        end,
+    #state{stream_module = StreamModule, stream = Stream0} = State1,
+    release_operand(State1#state{stream = StreamModule:append(Stream0, I)}, Reg, Own);
+build_term_words(State0, [Word1, Word2 | Tail], Offset, Size) ->
+    {State1, Reg1, Own1, Reg2, Own2} = store_operands(State0, Word1, Word2),
+    I =
+        case Offset of
+            0 -> jit_aarch64_asm:stp(Reg1, Reg2, {?HP_REG}, Size);
+            _ -> jit_aarch64_asm:stp(Reg1, Reg2, {?HP_REG, Offset - Size})
+        end,
+    #state{stream_module = StreamModule, stream = Stream0} = State1,
+    State2 = State1#state{stream = StreamModule:append(Stream0, I)},
+    State3 = release_operand(release_operand(State2, Reg1, Own1), Reg2, Own2),
+    build_term_words(State3, Tail, Offset + 2 * ?WORD_SIZE, Size).
 
 %%-----------------------------------------------------------------------------
 %% @doc Box fp register F into a term, inline. The compiler only emits
