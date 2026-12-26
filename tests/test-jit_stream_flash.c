@@ -1046,10 +1046,11 @@ static void test_header_spans_pages(void)
     fprintf(stderr, "PASS: Entry header spanning two pages test\n");
 }
 
-// Entries that a firmware with another format of native code wrote are discarded
-static void test_cache_of_another_version(void)
+// Entries that a firmware with another format of native code, older or newer, wrote
+// are discarded
+static void test_cache_of_another_version(uint16_t other_version)
 {
-    fprintf(stderr, "\n=== Test: Cache Of Another Version ===\n");
+    fprintf(stderr, "\n=== Test: Cache Of Another Version (%d) ===\n", (int) other_version);
 
     memset(mock_flash, 0xFF, MOCK_FLASH_SIZE);
     create_minimal_avmpack();
@@ -1062,10 +1063,10 @@ static void test_cache_of_another_version(void)
     Module fake_mod1 = FAKE_MODULE(0x12345678);
     Module fake_mod2 = FAKE_MODULE(0x87654321);
 
-    ModuleNativeEntryPoint old_entry1 = cache_module(ctx, &fake_mod1, JIT_FORMAT_VERSION - 1, 5000, 0xAA, 30);
-    cache_module(ctx, &fake_mod2, JIT_FORMAT_VERSION - 1, 300, 0xAB, 20);
+    ModuleNativeEntryPoint old_entry1 = cache_module(ctx, &fake_mod1, other_version, 5000, 0xAA, 30);
+    cache_module(ctx, &fake_mod2, other_version, 300, 0xAB, 20);
 
-    // Modules are compiled again and not found with the older version
+    // Modules are compiled again and not found with the other version
     ModuleNativeEntryPoint entry2 = cache_module(ctx, &fake_mod2, JIT_FORMAT_VERSION, 400, 0xCB, 21);
     assert(entry2 == old_entry1);
     assert_cached(glb, &fake_mod2, entry2, 21);
@@ -1406,7 +1407,8 @@ int main(int argc, char **argv)
     test_no_terminator_bug();
     test_cache_valid_ignores_foreign_packs();
     test_header_spans_pages();
-    test_cache_of_another_version();
+    test_cache_of_another_version(JIT_FORMAT_VERSION - 1);
+    test_cache_of_another_version(JIT_FORMAT_VERSION + 1);
     test_cache_of_other_constants();
     test_held_buffer_no_autoflush();
     test_held_buffer_flush_upto();

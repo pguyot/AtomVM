@@ -1630,6 +1630,21 @@ primitive_numbers_check() ->
     ?assertEqual(Expected, [list_to_integer(N) || [N] <- Numbers]),
     ?assertEqual(Expected, [I || {I, _} <- native_interface_members(Header)]).
 
+%% The version that the compiler writes in native code is the only one that the
+%% virtual machine of the same sources accepts.
+format_version_matches_header_test() ->
+    case erlang:system_info(machine) of
+        "BEAM" -> format_version_check();
+        _ -> ok
+    end.
+
+format_version_check() ->
+    {ok, Header} = file:read_file(jit_header_path()),
+    {match, [Version]} = re:run(
+        Header, "\n#define JIT_FORMAT_VERSION (\\d+)\n", [{capture, all_but_first, list}]
+    ),
+    ?assertEqual(?JIT_FORMAT_VERSION, list_to_integer(Version)).
+
 %% jit_wasm32:primitive_returns_void/1 has to agree with the C
 %% ModuleNativeInterface, member for member: wasm call_indirect carries the
 %% signature, so calling a void primitive through the i32-returning type traps

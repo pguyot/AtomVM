@@ -34,6 +34,7 @@ start() ->
     ok = test_concurrent_first_use(Binary),
     ok = test_reload(Binary),
     ok = test_other_counts(Binary),
+    ok = test_other_versions(Binary),
     0.
 
 %% Native code calls a function of another module by itself after the first time.
@@ -94,35 +95,17 @@ test_reload(Binary) ->
 %% they are not those of the module, the native code is not used: here it would
 %% crash, as it is overwritten.
 test_other_counts(Binary) ->
-    case binary:match(Binary, <<"avmN">>) of
-        nomatch ->
-            % There is no native code
+    case native_code_header(Binary) of
+        none ->
             ok;
-        {Pos, 4} ->
-            <<Before:Pos/binary, "avmN", Size:32, InfoSize:32, Info:InfoSize/binary, _/binary>> =
-                Binary,
-            OtherInfoSize = InfoSize - ?COUNTS_SIZE,
+        Info ->
+            OtherInfoSize = byte_size(Info) - ?COUNTS_SIZE,
             <<OtherInfo:OtherInfoSize/binary, Atoms:32, Imports:32, Literals:32>> = Info,
             true = Atoms > 0 andalso Imports > 0 andalso Literals > 0,
-            CodeSize = Size - 4 - InfoSize,
-            CodePos = Pos + 12 + InfoSize,
-            <<_:CodePos/binary, _Code:CodeSize/binary, After/binary>> = Binary,
-            NoCode = binary:copy(<<0>>, CodeSize),
             [
-                begin
-                    Counts = <<A:32, I:32, L:32>>,
-                    % It is interpreted, or cannot be called by a virtual machine
-                    % that has no interpreter. One that has it does not load the
-                    % module if there is no code to interpret.
-                    true = lists:member(
-                        load_and_call(
-                            <<Before/binary, "avmN", Size:32, InfoSize:32, OtherInfo/binary,
-                                Counts/binary, NoCode/binary, After/binary>>,
-                            Copy
-                        ),
-                        [ok, undef, not_loaded]
-                    )
-                end
+                ok = test_other_header(
+                    Binary, <<OtherInfo/binary, A:32, I:32, L:32>>, Copy
+                )
              || {Copy, A, I, L} <- [
                     {module_constants_d, Atoms + 1, Imports, Literals},
                     {module_constants_e, Atoms, Imports - 1, Literals},
@@ -132,6 +115,56 @@ test_other_counts(Binary) ->
             ],
             ok
     end.
+
+%% Native code of another version of the format is not used, whether it is older or
+%% newer than the virtual machine.
+test_other_versions(Binary) ->
+    case native_code_header(Binary) of
+        none ->
+            ok;
+        <<Labels:32, Version:16, OtherInfo/binary>> ->
+            [
+                ok = test_other_header(
+                    Binary, <<Labels:32, OtherVersion:16, OtherInfo/binary>>, Copy
+                )
+             || {Copy, OtherVersion} <- [
+                    {module_constants_h, Version - 1},
+                    {module_constants_i, Version + 1}
+                ]
+            ],
+            ok
+    end.
+
+native_code_header(Binary) ->
+    case binary:match(Binary, <<"avmN">>) of
+        nomatch ->
+            none;
+        {Pos, 4} ->
+            <<_:Pos/binary, "avmN", _Size:32, InfoSize:32, Info:InfoSize/binary, _/binary>> =
+                Binary,
+            Info
+    end.
+
+%% Load a copy that has another header, and native code that crashes if it is used
+test_other_header(Binary, Info, Copy) ->
+    {Pos, 4} = binary:match(Binary, <<"avmN">>),
+    InfoSize = byte_size(Info),
+    <<Before:Pos/binary, "avmN", Size:32, InfoSize:32, _:InfoSize/binary, Rest/binary>> = Binary,
+    CodeSize = Size - 4 - InfoSize,
+    <<_Code:CodeSize/binary, After/binary>> = Rest,
+    NoCode = binary:copy(<<0>>, CodeSize),
+    % It is interpreted, or cannot be called by a virtual machine that has no
+    % interpreter. One that has it does not load the module if there is no code to
+    % interpret.
+    true = lists:member(
+        load_and_call(
+            <<Before/binary, "avmN", Size:32, InfoSize:32, Info/binary, NoCode/binary,
+                After/binary>>,
+            Copy
+        ),
+        [ok, undef, not_loaded]
+    ),
+    ok.
 
 load_and_call(Binary, Name) ->
     try load_copy(Binary, Name) of
