@@ -8022,7 +8022,7 @@ static term nif_code_server_set_native_code(Context *ctx, int argc, term argv[])
             RAISE_ERROR(BADARG_ATOM);
         }
 #endif
-        module_set_native_code(mod, labels_count, entry_point);
+        module_set_native_code(mod, labels_count, entry_point, ctx->global);
         published = true;
     }
     SMP_MODULE_UNLOCK(mod);

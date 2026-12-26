@@ -124,6 +124,12 @@ struct ProcessesIndexShard
     int deleted; // tombstones
 };
 
+#if !defined(AVM_NO_JIT) && (defined(__arm64__) || defined(__aarch64__))
+// Links a module has at most to the next ones, by address of their native code.
+// One module out of 4 has a second link, one out of 16 a third one, etc.
+#define NATIVE_MODULES_LEVELS 5
+#endif
+
 typedef enum run_result_t
 {
     RUN_SUCCESS = 0,
@@ -213,6 +219,14 @@ struct GlobalContext
     struct ListHead modules_by_index_retired;
     int ATOMIC loaded_modules_count;
     unsigned int catch_labels_count;
+
+#ifdef NATIVE_MODULES_LEVELS
+    // First links of the skip list of the modules that have native code, by
+    // address. Modules are only added, under modules_lock: it is read without a
+    // lock, see globalcontext_get_module_by_native_cp
+    Module *ATOMIC native_modules[NATIVE_MODULES_LEVELS];
+    unsigned int native_modules_count;
+#endif
 
     struct SyncList avmpack_data;
 
@@ -682,6 +696,28 @@ Module *globalcontext_get_module_by_index(GlobalContext *global, int index);
  * @returns the module the catch id belongs to
  */
 Module *globalcontext_get_module_by_catch_id(GlobalContext *global, unsigned int catch_id, int *label);
+
+#ifdef NATIVE_MODULES_LEVELS
+/**
+ * @brief Make a module known by the address of its native code
+ *
+ * @details `globalcontext_insert_module` does it for a module that already has
+ * native code. To be called before other threads can run this code otherwise.
+ * @param global the global context.
+ * @param module the module, with the bounds of its native code.
+ */
+void globalcontext_insert_native_module(GlobalContext *global, Module *module);
+
+/**
+ * @brief Get the module that has a given native code address
+ *
+ * @details This does not take any lock.
+ * @param global the global context.
+ * @param cp the address, typically a native continuation pointer.
+ * @returns the module, or NULL if there is no native code at this address
+ */
+Module *globalcontext_get_module_by_native_cp(GlobalContext *global, cp_t cp);
+#endif
 
 /**
  * @brief Returns the module with the given name

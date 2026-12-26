@@ -873,9 +873,8 @@ int context_get_catch_label(Context *ctx, Module **mod);
  * @brief Dump context to stderr
  *
  * @param ctx context to dump
- * @param mod module of the function being executed
  */
-void context_dump(Context *ctx, Module *mod);
+void context_dump(Context *ctx);
 
 enum
 {

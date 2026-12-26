@@ -1867,7 +1867,7 @@ Module *module_new_from_iff_binary(GlobalContext *global, const void *iff_binary
 #else
                     module_entry_point = sys_map_native_code(arch_code, arch_code_size);
 #endif
-                    module_set_native_code(mod, ENDIAN_SWAP_32(native_code->labels), module_entry_point);
+                    module_set_native_code(mod, ENDIAN_SWAP_32(native_code->labels), module_entry_point, global);
 
 #ifndef AVM_NO_JIT_DWARF
                     // Register debug info with debugger (will check for embedded ELF)
@@ -1887,7 +1887,7 @@ Module *module_new_from_iff_binary(GlobalContext *global, const void *iff_binary
         uint32_t labels;
         uint16_t version;
         if (sys_get_cache_native_code(global, mod, &version, &module_entry_point, &labels) && version == JIT_FORMAT_VERSION) {
-            module_set_native_code(mod, labels, module_entry_point);
+            module_set_native_code(mod, labels, module_entry_point, global);
         }
     }
 #endif
@@ -2871,34 +2871,16 @@ bool module_find_line(Module *mod, size_t offset, uint32_t *line, size_t *filena
 #endif
 }
 
-#ifdef JIT_NATIVE_CP
-// Module of a native continuation pointer, NULL if there is none. current is
-// where it is expected to be.
-static Module *module_from_native_cp(cp_t cp, Module *current, GlobalContext *global)
-{
-    if (LIKELY(current != NULL && module_contains_native_cp(current, cp))) {
-        return current;
-    }
-    // The state of the interrupted function was not known (a signal made it
-    // fail), or cp is not used any longer.
-    int count = global->loaded_modules_count;
-    for (int i = 0; i < count; i++) {
-        Module *mod = globalcontext_get_module_by_index(global, i);
-        if (mod->native_code != NULL && module_contains_native_cp(mod, cp)) {
-            return mod;
-        }
-    }
-    return NULL;
-}
-#endif
-
 COLD_FUNC void module_cp_to_label_offset(cp_t cp, Module *current, Module **cp_mod, int *label, size_t *l_off, size_t *out_mod_offset, GlobalContext *global)
 {
     Module *mod;
     size_t mod_offset;
 #ifdef JIT_NATIVE_CP
     if (cp_is_native(cp)) {
-        mod = module_from_native_cp(cp, current, global);
+        mod = current;
+        if (mod == NULL || !module_contains_native_cp(mod, cp)) {
+            mod = globalcontext_get_module_by_native_cp(global, cp);
+        }
         if (UNLIKELY(mod == NULL)) {
             if (cp_mod) {
                 *cp_mod = NULL;
@@ -3063,7 +3045,7 @@ uint32_t module_label_code_offset(Module *mod, int label)
 }
 
 #ifndef AVM_NO_JIT
-void module_set_native_code(Module *mod, uint32_t labels_count, ModuleNativeEntryPoint entry_point)
+void module_set_native_code(Module *mod, uint32_t labels_count, ModuleNativeEntryPoint entry_point, GlobalContext *global)
 {
     // AVM_DEBUG_NATIVE_MAP=1 prints one line per native module with its entry
     // point, so profiler samples in anonymous executable mappings can be
@@ -3094,8 +3076,16 @@ void module_set_native_code(Module *mod, uint32_t labels_count, ModuleNativeEntr
             (const void *) entry_point, (unsigned) labels_count);
     }
 #ifdef JIT_NATIVE_CP
+    mod->native_code_start = (uintptr_t) entry_point;
     // The tables of labels and lines are after the code
     mod->native_code_end = (uintptr_t) entry_point(NULL, NULL, NULL);
+    // globalcontext_insert_module does it for a module being loaded, that may
+    // still be destroyed
+    if (mod->module_index >= 0) {
+        globalcontext_insert_native_module(global, mod);
+    }
+#else
+    UNUSED(global);
 #endif
     mod->labels_count = labels_count;
     // Extra function is OP_INT_CALL_END
