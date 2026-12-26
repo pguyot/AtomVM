@@ -2200,6 +2200,46 @@ bs_put_binary_test_() ->
 compile_function(Body) ->
     compile_stream_for_backend(jit_x86_64, ?CODE_FUNCTION(Body), ?ATOMS_FUNCTION, <<>>).
 
+%% Code that is compiled at run time is the same as the one that is compiled before:
+%% compile_chunk/7 compares both. allocate 0 1, call_ext 1 0, call_fun 1,
+%% call 1 1, call_ext_last 1 0 0. The wasm32 backend has no debug information.
+-ifdef(JIT_DWARF).
+-define(BACKENDS_TO_SKIP, [jit_wasm32]).
+-else.
+-define(BACKENDS_TO_SKIP, []).
+-endif.
+calls_in_place_test_() ->
+    Body = <<12, 0, 16, 7, 16, 0, 75, 16, 4, 16, 21, 8, 16, 0, 0>>,
+    [
+        {
+            atom_to_list(Backend),
+            ?_assert(
+                is_binary(
+                    jit_tests_common:compile_chunk(
+                        Backend,
+                        ?CODE_FUNCTION(Body),
+                        jit_precompile:atom_resolver(?ATOMS_FUNCTION),
+                        fun(_) -> test_literal end,
+                        jit_precompile:type_resolver(<<>>),
+                        fun(0) -> {test, test, 1} end,
+                        fun(_) -> false end
+                    )
+                )
+            )
+        }
+     || Backend <- [
+            jit_aarch64,
+            jit_arm32,
+            jit_armv6m,
+            jit_riscv32,
+            jit_riscv64,
+            jit_wasm32,
+            jit_x86_64,
+            jit_xtensa
+        ],
+        not lists:member(Backend, ?BACKENDS_TO_SKIP)
+    ].
+
 stack_frame_state_test() ->
     Allocate = <<12, 0, 0>>,
     Call = <<4, 0, 37>>,

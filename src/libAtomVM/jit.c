@@ -45,6 +45,9 @@
 #ifndef AVM_NO_JIT_DWARF
 #include <stdlib.h>
 #include <string.h>
+#ifdef AVM_IMPORT_SLOT_UPDATE_DELAY
+#include <time.h>
+#endif
 
 #if TERM_BYTES == 4
 // ELF32 structures
@@ -2452,6 +2455,17 @@ static JIT_INLINE_IN_SHIM uintptr_t jit_call_ext_direct(Context *ctx, JITState *
 }
 
 #ifdef JIT_CONSTANTS_BEFORE_CODE
+#ifdef AVM_IMPORT_SLOT_UPDATE_DELAY
+// Debugging aid, see CMakeLists.txt. Number of calls that got the address of the
+// shared code while the slot had the module of the function already.
+static _Atomic unsigned int jit_half_updated_slots;
+
+__attribute__((destructor)) static void jit_print_half_updated_slots(void)
+{
+    fprintf(stderr, "Calls with a slot that was half updated: %u\n", jit_half_updated_slots);
+}
+#endif
+
 // Once an imported function is known to have native code, make the next calls
 // branch to it. Several threads may do it at the same time: they write the same.
 static inline void jit_update_import_slot(Module *mod, struct ImportSlot *slot, int index)
@@ -2464,6 +2478,10 @@ static inline void jit_update_import_slot(Module *mod, struct ImportSlot *slot, 
 #if defined(HAVE_ATOMIC)
         // See struct ImportSlot for the order
         atomic_store_explicit((Module * _Atomic *) &slot->module, jump->target, memory_order_relaxed);
+#ifdef AVM_IMPORT_SLOT_UPDATE_DELAY
+        atomic_thread_fence(memory_order_seq_cst);
+        nanosleep(&(struct timespec){ .tv_nsec = AVM_IMPORT_SLOT_UPDATE_DELAY * 1000L }, NULL);
+#endif
         atomic_store_explicit((_Atomic uintptr_t *) &slot->call, entry_point, memory_order_release);
         atomic_store_explicit((_Atomic uintptr_t *) &slot->tail_call, entry_point, memory_order_release);
 #else
@@ -2500,6 +2518,11 @@ static JIT_INLINE_IN_SHIM uintptr_t jit_call_import(Context *ctx, JITState *jit_
     int index = ((uintptr_t) slot_field - (uintptr_t) mod->import_slots) / sizeof(struct ImportSlot);
     struct ImportSlot *slot = &mod->import_slots[index];
     int arity = slot->arity;
+#ifdef AVM_IMPORT_SLOT_UPDATE_DELAY
+    if (slot->module != mod) {
+        jit_half_updated_slots++;
+    }
+#endif
     uintptr_t result;
     if (tail_site == NULL) {
 #ifdef JIT_NATIVE_CP

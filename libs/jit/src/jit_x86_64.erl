@@ -5041,10 +5041,15 @@ call_import_last(State0, Index, NWords) ->
 
 %% @private
 %% Make the module that is in the slot the current one, and branch to the address
-%% that is in Field. Any load is an acquire on x86-64, and the first one pairs
-%% with the store-release of jit_update_import_slot: who sees the address of a
-%% function sees its module. Who sees the one of import_stubs/1 may see any of
-%% the two modules.
+%% that is in Field.
+%%
+%% Another thread may update the slot in the meantime. The order matters:
+%% jit_update_import_slot stores the module first and the addresses last, and this
+%% code loads the address first and the module last. So who gets the address of a
+%% function gets its module. Who gets the one of import_stubs/1 may get any of the
+%% two modules, and the code there makes its own module the current one again.
+%% These are plain instructions, as x86-64 does not reorder loads with other loads,
+%% nor stores with other stores. The aarch64 backend needs ldar for the first load.
 branch_to_import(
     #state{stream_module = StreamModule, stream = Stream0, constants_counts = Counts} = State,
     Index,

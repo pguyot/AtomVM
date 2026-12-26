@@ -335,6 +335,10 @@ if (NOT "${AVM_REDUCTIONS_AMOUNT}" STREQUAL "")
     target_compile_definitions(libAtomVM PUBLIC AVM_REDUCTIONS_AMOUNT=${AVM_REDUCTIONS_AMOUNT})
 endif()
 
+if (NOT "${AVM_IMPORT_SLOT_UPDATE_DELAY}" STREQUAL "")
+    target_compile_definitions(libAtomVM PUBLIC AVM_IMPORT_SLOT_UPDATE_DELAY=${AVM_IMPORT_SLOT_UPDATE_DELAY})
+endif()
+
 if(AVM_CREATE_STACKTRACES)
     target_compile_definitions(libAtomVM PUBLIC AVM_CREATE_STACKTRACES)
 endif()

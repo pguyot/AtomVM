@@ -844,21 +844,49 @@ compile_chunk(Backend, CodeChunk, TypeResolver) ->
         fun(_) -> false end
     ).
 
-%% Compile with all resolvers specified.
+%% Compile with all resolvers specified. The code must be the same with a stream
+%% that changes in place, as the one of code that is compiled at run time.
 -spec compile_chunk(
     module(), binary(), fun(), fun(), fun(), fun(), fun()
 ) -> binary().
 compile_chunk(
     Backend, CodeChunk, AtomResolver, LiteralResolver, TypeResolver, ImportResolver, DebugResolver
 ) ->
+    [Code, Stream] = [
+        compile_chunk(
+            StreamModule,
+            Backend,
+            CodeChunk,
+            AtomResolver,
+            LiteralResolver,
+            TypeResolver,
+            ImportResolver,
+            DebugResolver
+        )
+     || StreamModule <- [jit_stream_binary, jit_stream_inplace_mock]
+    ],
+    ?assertEqual(Code, jit_stream_inplace_mock:to_binary(Stream)),
+    Code.
+
+%% @private
+compile_chunk(
+    StreamModule,
+    Backend,
+    CodeChunk,
+    AtomResolver,
+    LiteralResolver,
+    TypeResolver,
+    ImportResolver,
+    DebugResolver
+) ->
     Arch = backend_to_arch(Backend),
     <<16:32, 0:32, _OpcodeMax:32, LabelsCount:32, _FunctionsCount:32, _Opcodes/binary>> = CodeChunk,
-    Stream0 = jit_stream_binary:new(0),
-    Stream1 = jit_stream_binary:append(
+    Stream0 = StreamModule:new(0),
+    Stream1 = StreamModule:append(
         Stream0, jit:beam_chunk_header(LabelsCount, Arch, ?JIT_VARIANT_PIC, ?CONSTANTS_COUNTS)
     ),
     Stream2 = Backend:set_constants_counts(
-        Backend:new(?JIT_VARIANT_PIC, jit_stream_binary, Stream1), ?CONSTANTS_COUNTS
+        Backend:new(?JIT_VARIANT_PIC, StreamModule, Stream1), ?CONSTANTS_COUNTS
     ),
     {LabelsCount, Stream3} = jit:compile(
         CodeChunk,

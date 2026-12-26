@@ -105,6 +105,7 @@ test_garbage_collection() ->
     2000 = len(M, 0),
     1000 = len(?OTHER:build(1000), 0),
     ok = tail_allocating_nif(200, build(100)),
+    ok = tail_collecting_nif(20, build(100)),
     ok.
 
 % The NIFs collect garbage while the stack has the terms of the callers, and
@@ -130,6 +131,28 @@ allocating_nif(Binary, X, Y) ->
     X = framed(X),
     ok = check(Y, 3),
     binary_to_list(Binary).
+
+% erlang:garbage_collect/0,1 are NIFs that always collect, and leave no room in the
+% heap. The frame of the function that calls the second one last has a list, that
+% is compared after the other call for the compiler not to trim the frame.
+tail_collecting_nif(0, _L) ->
+    ok;
+tail_collecting_nif(N, L) ->
+    X = {N, build(50)},
+    true = collecting_nif(self(), build(60)),
+    ok = check(element(2, X), 50),
+    true = collecting_nif(),
+    {N, Built} = X,
+    ok = check(Built, 50),
+    ok = check(L, 100),
+    tail_collecting_nif(N - 1, L).
+
+collecting_nif(Pid, L) ->
+    L = framed(L),
+    erlang:garbage_collect(Pid).
+
+collecting_nif() ->
+    erlang:garbage_collect().
 
 build(0) -> [];
 build(N) -> [{N, integer_to_list(N)} | build(N - 1)].
