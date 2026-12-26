@@ -1598,6 +1598,27 @@ gc_bif_div_unbounded_range_runtime_fastpath_test_() ->
 gc_bif_div_unbounded_range_runtime_fastpath(Backend) ->
     gc_bif_unbounded_range_runtime_fastpath(Backend, {erlang, 'div', 2}, {t_integer, any}).
 
+%% Generated code calls a primitive with its number as an index in the table of the
+%% target it runs on. jit.c asserts the size of this table, on each target.
+primitive_numbers_match_native_interface_test() ->
+    case erlang:system_info(machine) of
+        "BEAM" -> primitive_numbers_check();
+        _ -> ok
+    end.
+
+primitive_numbers_check() ->
+    {ok, Header} = file:read_file(jit_header_path()),
+    {ok, Primitives} = file:read_file(source_path("libs/jit/src/primitives.hrl")),
+    {match, [Count]} = re:run(
+        Header, "\n#define JIT_PRIMITIVES_COUNT (\\d+)\n", [{capture, all_but_first, list}]
+    ),
+    {match, Numbers} = re:run(
+        Primitives, "\n-define\\(PRIM_\\w+, *(\\d+)\\)", [global, {capture, all_but_first, list}]
+    ),
+    Expected = lists:seq(0, list_to_integer(Count) - 1),
+    ?assertEqual(Expected, [list_to_integer(N) || [N] <- Numbers]),
+    ?assertEqual(Expected, [I || {I, _} <- native_interface_members(Header)]).
+
 %% jit_wasm32:primitive_returns_void/1 has to agree with the C
 %% ModuleNativeInterface, member for member: wasm call_indirect carries the
 %% signature, so calling a void primitive through the i32-returning type traps
@@ -1692,10 +1713,12 @@ split_after(Bin, Needle) ->
 %% paths are for a file that was compiled without its path. Not finding any is a
 %% failure: nothing would be checked.
 jit_header_path() ->
-    Header = "src/libAtomVM/jit.h",
+    source_path("src/libAtomVM/jit.h").
+
+source_path(File) ->
     SourceTree = filename:join([filename:dirname(?FILE), "..", "..", ".."]),
     Candidates = [
-        filename:join(Dir, Header)
+        filename:join(Dir, File)
      || Dir <- [SourceTree, ".", "..", "../..", "../../.."]
     ],
     case [P || P <- Candidates, filelib:is_regular(P)] of

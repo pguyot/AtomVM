@@ -18,7 +18,8 @@
 % SPDX-License-Identifier: Apache-2.0 OR LGPL-2.1-or-later
 %
 
-% Remember to keep list in sync with ModuleNativeInterface in src/libAtomVM/jit.h
+% Remember to keep list in sync with ModuleNativeInterface in src/libAtomVM/jit.h, that
+% has a member for each number on all targets, and with JIT_PRIMITIVES_COUNT there.
 
 -define(PRIM_RAISE_ERROR, 0).
 -define(PRIM_RETURN, 1).
@@ -134,7 +135,7 @@
 -define(PRIM_FORWARD_MESSAGE, 109).
 -define(PRIM_PUT_MAP_ASSOC_ONE_GC, 110).
 -define(PRIM_PUT_MAP_EXACT_ONE_GC, 111).
-% Only in the table for aarch64 and x86_64
+% Only for aarch64 and x86_64: it aborts on the other targets
 -define(PRIM_CALL_IMPORT, 112).
 
 % Parameter to ?PRIM_CALL_IMPORT on aarch64, in place of what a NIF returned

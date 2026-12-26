@@ -386,6 +386,9 @@ static term jit_create_stacktrace(Context *ctx, JITState *jit_state, jit_site_t 
     return stacktrace_create_raw_native(ctx, mod, offset, frame, in_callee, module_atom, function_atom, arity);
 }
 
+_Static_assert(sizeof(ModuleNativeInterface) == JIT_PRIMITIVES_COUNT * sizeof(void (*)(void)),
+    "ModuleNativeInterface has a member for each primitive of libs/jit/src/primitives.hrl");
+
 _Static_assert(offsetof(Module, module_index) == 0, "module->module_index is 0x0 in jit backends");
 _Static_assert(offsetof(Module, catch_labels_base) == 4, "module->catch_labels_base is 0x4 in jit backends");
 
@@ -2562,6 +2565,15 @@ static JIT_INLINE_IN_SHIM uintptr_t jit_call_ext_direct(Context *ctx, JITState *
     return jit_direct_continuation(ctx, jit_state, result);
 }
 
+// Entry of the primitives that generated code does not call, on this target or on
+// any: some numbers no longer have a primitive, and are not used again as the others
+// keep theirs. A call by mistake is easier to understand than a jump to NULL.
+static void jit_unused_primitive(void)
+{
+    fprintf(stderr, "Native code called a primitive that is not used on this target.\n");
+    AVM_ABORT();
+}
+
 #ifdef JIT_CONSTANTS_BEFORE_CODE
 #ifdef AVM_IMPORT_SLOT_UPDATE_DELAY
 // Debugging aid, see CMakeLists.txt. Number of calls that got the address of the
@@ -2703,6 +2715,16 @@ static JIT_INLINE_IN_SHIM uintptr_t jit_call_import(Context *ctx, JITState *jit_
     }
     jit_update_import_slot(mod, slot, index);
     return result;
+}
+#else
+static uintptr_t jit_call_import(Context *ctx, JITState *jit_state, const void *slot_field, const uint8_t *tail_site)
+{
+    UNUSED(ctx);
+    UNUSED(jit_state);
+    UNUSED(slot_field);
+    UNUSED(tail_site);
+    jit_unused_primitive();
+    return 0;
 }
 #endif
 
@@ -4254,7 +4276,6 @@ static JIT_ENTRY_SHIM uintptr_t jit_call_ext_direct_pin(MODP_ jit_site_t a1, int
     return jit_call_ext_direct(ctx, jit_state JIT_MODULE_ARG, a1, a2, a3, a4);
 }
 
-#ifdef JIT_CONSTANTS_BEFORE_CODE
 static JIT_ENTRY_SHIM uintptr_t jit_call_import_pin(MODP_ const void *a1, const uint8_t *a2 JIT_NIF_RESULT_PARAM)
 {
     CTX_READ();
@@ -4266,7 +4287,6 @@ static JIT_ENTRY_SHIM uintptr_t jit_call_import_pin(MODP_ const void *a1, const 
 #endif
     return jit_call_import(ctx, jit_state JIT_MODULE_ARG, a1, a2);
 }
-#endif
 
 static JIT_ENTRY_SHIM uintptr_t jit_return_direct_pin(void)
 {
@@ -4593,13 +4613,6 @@ static JIT_ENTRY_SHIM void jit_fnegate_pin(int a1, int a2)
 #define JS_ENTRY(name) name
 #endif
 
-// Entry of the numbers that no longer have a primitive, and are not used again as
-// the others keep theirs
-static void jit_unused_primitive(void)
-{
-    AVM_ABORT();
-}
-
 const ModuleNativeInterface module_native_interface = {
     JS_ENTRY(jit_raise_error),
     JS_ENTRY(jit_return),
@@ -4610,7 +4623,7 @@ const ModuleNativeInterface module_native_interface = {
     JS_ENTRY(jit_handle_error),
     JS_ENTRY(jit_trim_live_regs),
     JS_ENTRY(jit_get_imported_bif),
-    NULL,
+    jit_unused_primitive,
     JS_ENTRY(jit_terminate_context),
     JS_ENTRY(jit_term_compare),
     JS_ENTRY(jit_test_heap),
@@ -4713,9 +4726,7 @@ const ModuleNativeInterface module_native_interface = {
     JS_ENTRY(jit_forward_message),
     JS_ENTRY(jit_put_map_assoc_one_gc),
     JS_ENTRY(jit_put_map_exact_one_gc),
-#ifdef JIT_CONSTANTS_BEFORE_CODE
     JS_ENTRY(jit_call_import)
-#endif
 };
 
 #endif

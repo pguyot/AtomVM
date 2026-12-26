@@ -386,6 +386,12 @@ struct JITState
 #define JIT_NIF_RESULT_PARAM
 #endif
 
+// Number of primitives. The number of a primitive in libs/jit/src/primitives.hrl is
+// the index of its member in the structure below, on all targets. Because of this no
+// member can depend on the target, only the parameters of the functions can: the ones
+// that generated code of a target does not call abort (see jit_unused_primitive).
+#define JIT_PRIMITIVES_COUNT 113
+
 struct ModuleNativeInterface
 {
     // Helpers
@@ -506,9 +512,8 @@ struct ModuleNativeInterface
 
     term (*put_map_assoc_one_gc)(CTXP_ JSP_ term src, term key, term value, uint32_t live);
     term (*put_map_exact_one_gc)(CTXP_ JSP_ term src, term key, term value, uint32_t live);
-#ifdef JIT_CONSTANTS_BEFORE_CODE
+    // Only called by code of the targets with JIT_CONSTANTS_BEFORE_CODE
     uintptr_t (*call_import)(CTXP_ JSP_ MODP_ const void *slot_field, const uint8_t *tail_site JIT_NIF_RESULT_PARAM);
-#endif
 };
 
 extern const ModuleNativeInterface module_native_interface;
