@@ -2048,6 +2048,224 @@ term term_alloc_sub_binary_bits(term binary_or_state, size_t offset, size_t len,
     return ((term) boxed) | TERM_PRIMARY_BOXED;
 }
 
+// --- Search of a key in a flat map ---------------------------------------
+// The keys of a flat map are sorted in term_compare(TermCompareExact) order.
+// The functions below read them as the words that follow the header of the keys
+// tuple.
+
+// Two different small integers. Both words have the same tag, in their low bits,
+// so that they have the order of their values when compared as signed integers.
+// This is false for any other type of immediate, see term_type_to_index.
+static inline TermCompareResult small_integers_order(term a, term b)
+{
+    return (avm_int_t) a < (avm_int_t) b ? TermLessThan : TermGreaterThan;
+}
+
+// Same as term_compare(k, key, TermCompareExact, global), without a call for
+// - small integers,
+// - tuples, if their sizes are different, if they have the same elements, or if
+//   the first two elements that are different words are small integers, or a
+//   small integer and an atom.
+static inline TermCompareResult flat_map_compare_keys(term k, term key, GlobalContext *global)
+{
+    if (k == key) {
+        return TermEquals;
+    }
+    if (term_is_integer(k) && term_is_integer(key)) {
+        return small_integers_order(k, key);
+    }
+    if (term_is_tuple(k) && term_is_tuple(key)) {
+        const term *k_ptr = term_to_const_term_ptr(k);
+        const term *key_ptr = term_to_const_term_ptr(key);
+        if (k_ptr[0] != key_ptr[0]) {
+            // A smaller tuple comes first, and the size is in the high bits.
+            return k_ptr[0] < key_ptr[0] ? TermLessThan : TermGreaterThan;
+        }
+        size_t arity = term_get_size_from_boxed_header(key_ptr[0]);
+        size_t i = 1;
+        while (i <= arity && k_ptr[i] == key_ptr[i]) {
+            i++;
+        }
+        if (i > arity) {
+            return TermEquals;
+        }
+        term k_elem = k_ptr[i];
+        term key_elem = key_ptr[i];
+        if (term_is_integer(k_elem)) {
+            if (term_is_integer(key_elem)) {
+                return small_integers_order(k_elem, key_elem);
+            }
+            if (term_is_atom(key_elem)) {
+                return TermLessThan;
+            }
+        } else if (term_is_atom(k_elem) && term_is_integer(key_elem)) {
+            return TermGreaterThan;
+        }
+    }
+    return term_compare(k, key, TermCompareExact, global);
+}
+
+static NOINLINE int flat_map_binary_search(const term *keys, size_t size, term key, GlobalContext *global)
+{
+    size_t low = 1;
+    size_t high = size + 1;
+    while (low < high) {
+        size_t mid = low + (high - low) / 2;
+        switch (flat_map_compare_keys(keys[mid], key, global)) {
+            case TermLessThan:
+                low = mid + 1;
+                break;
+            case TermGreaterThan:
+                high = mid;
+                break;
+            case TermEquals:
+                return (int) mid - 1;
+            default:
+                return TERM_MAP_MEMORY_ALLOC_FAIL;
+        }
+    }
+    return TERM_MAP_NOT_FOUND;
+}
+
+// Any key, in a small map
+static NOINLINE int flat_map_scan(const term *keys, size_t size, term key, GlobalContext *global)
+{
+    bool key_is_tuple = term_is_tuple(key);
+    size_t key_arity = key_is_tuple ? (size_t) term_get_tuple_arity(key) : 0;
+
+    for (size_t i = 1; i <= size; i++) {
+        term k = keys[i];
+        if (k == key) {
+            return (int) i - 1;
+        }
+        // Exact equality of distinct terms requires the same primary tag.
+        if (((k ^ key) & TERM_PRIMARY_MASK) != 0) {
+            continue;
+        }
+        if (key_is_tuple) {
+            // Tuple keys (e.g. compiler records) resolve element-wise without
+            // the generic comparator: a differing header (tag or arity)
+            // rejects, identical elements accept, and a differing element
+            // pair with an immediate on either side rejects (immediates are
+            // exactly equal only to themselves). Only a differing pair of
+            // boxed/list elements needs the full comparison.
+            const term *key_ptr = term_to_const_term_ptr(key);
+            const term *k_ptr = term_to_const_term_ptr(k);
+            if (key_ptr[0] != k_ptr[0]) {
+                continue;
+            }
+            size_t j = 1;
+            while (j <= key_arity && key_ptr[j] == k_ptr[j]) {
+                j++;
+            }
+            if (j > key_arity) {
+                return (int) i - 1;
+            }
+            if ((key_ptr[j] & TERM_PRIMARY_MASK) == TERM_PRIMARY_IMMED
+                || (k_ptr[j] & TERM_PRIMARY_MASK) == TERM_PRIMARY_IMMED) {
+                continue;
+            }
+        }
+        TermCompareResult result = term_compare(
+            key, k, (TermCompareOpts) (TermCompareExact | TermCompareEqualOnly), global);
+        if (result == TermEquals) {
+            return (int) i - 1;
+        } else if (UNLIKELY(result == TermCompareMemoryAllocFail)) {
+            return TERM_MAP_MEMORY_ALLOC_FAIL;
+        }
+    }
+
+    return TERM_MAP_NOT_FOUND;
+}
+
+// The words of a boxed term. Unlike term_to_const_term_ptr, this is part of the
+// offset of the loads that follow.
+static inline const term *boxed_words(term t)
+{
+    return (const term *) (t - TERM_PRIMARY_BOXED);
+}
+
+static inline bool is_tuple_of_two(term t)
+{
+    return term_is_boxed(t) && boxed_words(t)[0] == ((2 << 6) | TERM_BOXED_TUPLE);
+}
+
+int term_find_map_pos(term map, term key, GlobalContext *global)
+{
+    if (UNLIKELY(term_is_map_hash(map))) {
+        return term_map_hash_find_pos(map, key, global);
+    }
+
+    // The first key is keys[1], and the last one is keys[size].
+    const term *keys = term_to_const_term_ptr(term_get_map_keys(map));
+    size_t size = term_get_size_from_boxed_header(keys[0]);
+    if (size == 0) {
+        return TERM_MAP_NOT_FOUND;
+    }
+
+    if ((key & TERM_PRIMARY_MASK) == TERM_PRIMARY_IMMED) {
+        if (term_is_integer(key)) {
+            if (size > TERM_MAP_LINEAR_SCAN_MAX) {
+                return flat_map_binary_search(keys, size, key, global);
+            }
+            // Stop at the first word that is not less than the key, or at the
+            // last one if there is none. If this is another small integer, the
+            // key is not in the map, as small integers are sorted. Words of other
+            // types tell nothing, and all the keys have to be looked at.
+            const term *k = keys + size;
+            if ((avm_int_t) *k >= (avm_int_t) key) {
+                k = keys + 1;
+                while ((avm_int_t) *k < (avm_int_t) key) {
+                    k++;
+                }
+            }
+            if (*k == key) {
+                return (int) (k - keys) - 1;
+            }
+            if (term_is_integer(*k)) {
+                return TERM_MAP_NOT_FOUND;
+            }
+        }
+        // An immediate is exactly equal only to the same word.
+        for (const term *k = keys + size; k != keys; k--) {
+            if (*k == key) {
+                return (int) (k - keys) - 1;
+            }
+        }
+        return TERM_MAP_NOT_FOUND;
+    }
+
+    if (size > TERM_MAP_LINEAR_SCAN_MAX) {
+        return flat_map_binary_search(keys, size, key, global);
+    }
+
+    // Keys such as {Tag, N}, which are frequent in the maps of a compiler.
+    //
+    // If the first and the last keys are tuples of two elements, all of them are.
+    // Terms are ordered by type first, and tuples by size before their elements,
+    // so that a term between two tuples of two elements can only be another one.
+    // The loop relies on this to read the elements of every key without looking
+    // at its type.
+    if (is_tuple_of_two(key) && is_tuple_of_two(keys[1]) && is_tuple_of_two(keys[size])) {
+        term first = boxed_words(key)[1];
+        term second = boxed_words(key)[2];
+        // Both are immediates if both have all the bits of the primary tag.
+        if ((first & second & TERM_PRIMARY_MASK) == TERM_PRIMARY_IMMED) {
+            for (const term *k = keys + size; k != keys; k--) {
+                TERM_DEBUG_ASSERT(is_tuple_of_two(*k));
+                const term *k_ptr = boxed_words(*k);
+                // The second elements are more often different.
+                if (k_ptr[2] == second && k_ptr[1] == first) {
+                    return (int) (k - keys) - 1;
+                }
+            }
+            return TERM_MAP_NOT_FOUND;
+        }
+    }
+
+    return flat_map_scan(keys, size, key, global);
+}
+
 term term_get_map_assoc(term map, term key, GlobalContext *glb)
 {
     // Tree-backed maps: a single walk to the key, versus find_pos (rank) +
