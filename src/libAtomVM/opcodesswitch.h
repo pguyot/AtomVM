@@ -974,7 +974,7 @@ static void destroy_extended_registers(Context *ctx, unsigned int live)
             HANDLE_ERROR();                                     \
         } else {                                                \
             DO_RETURN();                                        \
-            SCHEDULE_WAIT(mod, pc);                             \
+            SCHEDULE_WAIT_AFTER_RETURN();                       \
         }                                                       \
     }
 
@@ -995,6 +995,8 @@ static void destroy_extended_registers(Context *ctx, unsigned int live)
         }                                                               \
         pc = code + ((((uintptr_t) ctx->cp) & 0xFFFFFF) >> 2);          \
     }
+
+#define SCHEDULE_WAIT_AFTER_RETURN() SCHEDULE_WAIT(mod, pc)
 
 #else
 
@@ -1031,6 +1033,28 @@ static inline ModuleNativeEntryPoint do_return_native(Module *mod, Context *ctx)
             native_pc = NULL;                                           \
             pc = code + ((((uintptr_t) ctx->cp) & 0xFFFFFF) >> 2);      \
         }                                                               \
+    }
+
+#ifdef JIT_JUMPTABLE_IS_DATA
+// WASM: saved_function_ptr stores (label + 1) encoding
+#define SAVE_NATIVE_RETURN() \
+    ctx->saved_function_ptr = (NativeContinuation) (((ctx->cp & 0xFFFFFF) >> 2) / JIT_JUMPTABLE_ENTRY_SIZE + 1)
+#else
+#define SAVE_NATIVE_RETURN() \
+    ctx->saved_function_ptr = native_pc
+#endif
+
+// Wait after DO_RETURN() and resume where it returned to. The caller of an
+// emulated function can be native.
+#define SCHEDULE_WAIT_AFTER_RETURN()    \
+    {                                   \
+        if (mod->native_code == NULL) { \
+            SCHEDULE_WAIT(mod, pc);     \
+        }                               \
+        SAVE_NATIVE_RETURN();           \
+        ctx->saved_module = mod;        \
+        ctx = scheduler_wait(ctx);      \
+        goto schedule_in;               \
     }
 
 #endif
