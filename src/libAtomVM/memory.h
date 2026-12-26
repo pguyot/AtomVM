@@ -259,6 +259,20 @@ static inline void memory_heap_trim(Heap *heap, size_t size)
 term memory_copy_term_tree(Heap *new_heap, term t);
 
 /**
+ * @brief Tell whether the free space of a heap can be used for optional copies.
+ *
+ * @details It cannot if there is not enough of it, or if the heap is due for a
+ * collection: there is a fragment to merge, or the growth strategy wants to
+ * shrink the heap. Otherwise, a process that only receives messages and does
+ * not allocate anything would keep a heap that is much larger than it needs,
+ * as nothing else would look at its size.
+ * @param ctx the process
+ * @param size the size of the copy, in terms
+ * @returns true if size terms can be allocated without collecting garbage
+ */
+bool memory_can_use_free_space(const Context *ctx, size_t size) MUST_CHECK;
+
+/**
  * @brief makes sure that the given context has given free memory.
  *
  * @details this function makes sure at least size terms are available. Optionally,

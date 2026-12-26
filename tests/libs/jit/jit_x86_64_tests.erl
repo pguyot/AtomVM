@@ -1875,7 +1875,7 @@ import_stubs_test() ->
         "   d:	50                   	push   %rax\n"
         "   e:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
         "  12:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-        "  16:	48 8b 83 80 03 00 00 	mov    0x380(%rbx),%rax\n"
+        "  16:	48 8b 83 90 03 00 00 	mov    0x390(%rbx),%rax\n"
         "  1d:	ff d0                	call   *%rax\n"
         "  1f:	41 5b                	pop    %r11\n"
         "  21:	a8 01                	test   $0x1,%al\n"
@@ -3328,3 +3328,53 @@ constant_code(Function, Index, PC) ->
 %% is at PC.
 decode_load(<<16#8B, 0:2, _:3, 5:3, Rel:32/little-signed, _/binary>>, PC) -> PC + 6 + Rel;
 decode_load(<<_Rex, 16#8B, 0:2, _:3, 5:3, Rel:32/little-signed, _/binary>>, PC) -> PC + 7 + Rel.
+
+%% A receive copies the message to the heap when it looks at it: the pointer to
+%% the heap in memory is up to date for the call, and it is read again after.
+mailbox_peek_copy_test() ->
+    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    {State1, Reg1} = ?BACKEND:heap_bump_alloc(State0, 2),
+    State2 = ?BACKEND:free_native_registers(State1, [Reg1]),
+    {State3, Reg2} = ?BACKEND:call_primitive(State2, ?PRIM_MAILBOX_PEEK_COPY, [ctx]),
+    State4 = ?BACKEND:free_native_registers(State3, [Reg2]),
+    {State5, _Reg3} = ?BACKEND:heap_bump_alloc(State4, 2),
+    Dump =
+        <<
+            "   0:	4c 89 e0             	mov    %r12,%rax\n"
+            "   3:	49 83 c4 10          	add    $0x10,%r12\n"
+            "   7:	50                   	push   %rax\n"
+            "   8:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+            "   c:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+            "  10:	48 8b 83 80 03 00 00 	mov    0x380(%rbx),%rax\n"
+            "  17:	ff d0                	call   *%rax\n"
+            "  19:	41 5b                	pop    %r11\n"
+            "  1b:	4d 8b 66 18          	mov    0x18(%r14),%r12\n"
+            "  1f:	4d 8b 7e 50          	mov    0x50(%r14),%r15\n"
+            "  23:	4c 89 e0             	mov    %r12,%rax\n"
+            "  26:	49 83 c4 10          	add    $0x10,%r12"
+        >>,
+    ?assertStream(x86_64, Dump, ?BACKEND:stream(State5)).
+
+% A signal can terminate the process when a receive removes a message: ctx is
+% only read once the result of the call has been tested.
+process_signal_messages_live_test() ->
+    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    {State1, rax} = ?BACKEND:call_primitive(State0, ?PRIM_PROCESS_SIGNAL_MESSAGES_LIVE, [
+        ctx, jit_state
+    ]),
+    State2 = ?BACKEND:return_if_not_equal_to_ctx(State1, {free, rax}),
+    Dump =
+        <<
+            "   0:	50                   	push   %rax\n"
+            "   1:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+            "   5:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+            "   9:	48 8b 83 88 03 00 00 	mov    0x388(%rbx),%rax\n"
+            "  10:	ff d0                	call   *%rax\n"
+            "  12:	41 5b                	pop    %r11\n"
+            "  14:	4c 39 f0             	cmp    %r14,%rax\n"
+            "  17:	74 01                	je     0x1a\n"
+            "  19:	c3                   	ret\n"
+            "  1a:	4d 8b 66 18          	mov    0x18(%r14),%r12\n"
+            "  1e:	4d 8b 7e 50          	mov    0x50(%r14),%r15"
+        >>,
+    ?assertStream(x86_64, Dump, ?BACKEND:stream(State2)).

@@ -2844,9 +2844,11 @@ schedule_in:
                     scheduler_cancel_timeout(ctx);
                 }
                 PROCESS_SIGNAL_MESSAGES(true);
-                mailbox_remove_message(&ctx->mailbox, &ctx->heap);
-                context_fragment_attached(ctx);
-                ctx->mailbox.receive_has_match_clauses = false;
+                Message *message = mailbox_receive_take(ctx);
+                if (message != NULL) {
+                    mailbox_message_dispose(&message->base, &ctx->heap);
+                    context_fragment_attached(ctx);
+                }
                 // Cannot GC now as remove_message is GC neutral
                 break;
             }
@@ -2867,10 +2869,9 @@ schedule_in:
 
                 TRACE("loop_rec/2, dreg=%c%i\n", T_DEST_REG(dreg));
 
-                ctx->mailbox.receive_has_match_clauses = true;
-                term ret;
                 PROCESS_SIGNAL_MESSAGES(false);
-                if (mailbox_peek(ctx, &ret)) {
+                term ret = mailbox_receive_peek(ctx, true);
+                if (!term_is_invalid_term(ret)) {
                     TRACE_RECEIVE(ctx, ret);
 
                     WRITE_REGISTER(dreg, ret);
@@ -2887,7 +2888,7 @@ schedule_in:
                 TRACE("loop_rec_end/1 label=%i\n", label);
 
                 PROCESS_SIGNAL_MESSAGES(false);
-                mailbox_next(&ctx->mailbox);
+                mailbox_receive_next(&ctx->mailbox);
                 pc = mod->labels[label];
                 break;
             }

@@ -921,7 +921,7 @@ emit_pass(
         ctx
     ]),
     MSt2 = MMod:free_native_registers(MSt1, [Reg1]),
-    {MSt3, ResultReg} = MMod:call_primitive(MSt2, ?PRIM_PROCESS_SIGNAL_MESSAGES, [
+    {MSt3, ResultReg} = MMod:call_primitive(MSt2, ?PRIM_PROCESS_SIGNAL_MESSAGES_LIVE, [
         ctx, jit_state
     ]),
     MSt4 = MMod:return_if_not_equal_to_ctx(MSt3, {free, ResultReg}),
@@ -949,11 +949,14 @@ emit_pass(<<?OP_TIMEOUT, Rest0/binary>>, MMod, MSt0, State0) ->
 % 23
 emit_pass(<<?OP_LOOP_REC, Rest0/binary>>, MMod, MSt0, #state{code_size = CodeSize} = State00) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
-    State0 = State00#state{
-        forward_remove = forward_analysis(
-            <<?OP_LOOP_REC, Rest0/binary>>, CodeSize
-        )
-    },
+    ForwardRemove = forward_analysis(<<?OP_LOOP_REC, Rest0/binary>>, CodeSize),
+    State0 = State00#state{forward_remove = ForwardRemove},
+    %% A message that a clause may forward has to stay in its block.
+    PeekPrim =
+        case ForwardRemove of
+            none -> ?PRIM_MAILBOX_PEEK_COPY;
+            _ -> ?PRIM_MAILBOX_PEEK
+        end,
     {Label, Rest1} = decode_label(Rest0),
     {MSt1, ResultReg} = MMod:call_primitive(MSt0, ?PRIM_PROCESS_SIGNAL_MESSAGES, [
         ctx, jit_state
@@ -961,7 +964,7 @@ emit_pass(<<?OP_LOOP_REC, Rest0/binary>>, MMod, MSt0, #state{code_size = CodeSiz
     MSt2 = MMod:return_if_not_equal_to_ctx(MSt1, {free, ResultReg}),
     {MSt3, Dest, Rest2} = decode_compact_term(Rest1, MMod, MSt2, State0),
     ?TRACE("OP_LOOP_REC ~p, ~p\n", [Label, Dest]),
-    {MSt4, PeekResult} = MMod:call_primitive(MSt3, ?PRIM_MAILBOX_PEEK, [ctx]),
+    {MSt4, PeekResult} = MMod:call_primitive(MSt3, PeekPrim, [ctx]),
     MSt5 = cond_jump_to_label({PeekResult, '==', 0}, Label, MMod, MSt4),
     MSt6 = MMod:move_to_vm_register(MSt5, PeekResult, Dest),
     MSt7 = MMod:free_native_registers(MSt6, [PeekResult, Dest]),

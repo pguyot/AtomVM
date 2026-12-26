@@ -4435,3 +4435,35 @@ constant_code(Function, Index) ->
     ),
     {State1, _Reg} = ?BACKEND:Function(State0, Index),
     ?BACKEND:stream(?BACKEND:flush(State1)).
+
+%% A receive copies the message to the heap when it looks at it: the pointer to
+%% the heap in memory is up to date for the call, and it is read again after.
+mailbox_peek_copy_test() ->
+    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    {State1, Reg1} = ?BACKEND:heap_bump_alloc(State0, 2),
+    State2 = ?BACKEND:free_native_registers(State1, [Reg1]),
+    {State3, Reg2} = ?BACKEND:call_primitive(State2, ?PRIM_MAILBOX_PEEK_COPY, [ctx]),
+    State4 = ?BACKEND:free_native_registers(State3, [Reg2]),
+    {State5, _Reg3} = ?BACKEND:heap_bump_alloc(State4, 2),
+    Dump =
+        <<
+            "   0:	0184bf83          	ld	t6,24(s1)\n"
+            "   4:	010f8f13          	addi	t5,t6,16\n"
+            "   8:	01e4bc23          	sd	t5,24(s1)\n"
+            "   c:	07000f93          	li	t6,112\n"
+            "  10:	0f8e                	slli	t6,t6,0x3\n"
+            "  12:	9fce                	add	t6,t6,s3\n"
+            "  14:	000fbf83          	ld	t6,0(t6)\n"
+            "  18:	1141                	addi	sp,sp,-16\n"
+            "  1a:	e006                	sd	ra,0(sp)\n"
+            "  1c:	0544b823          	sd	s4,80(s1)\n"
+            "  20:	9f82                	jalr	t6\n"
+            "  22:	8faa                	mv	t6,a0\n"
+            "  24:	6082                	ld	ra,0(sp)\n"
+            "  26:	0141                	addi	sp,sp,16\n"
+            "  28:	0504ba03          	ld	s4,80(s1)\n"
+            "  2c:	0184bf83          	ld	t6,24(s1)\n"
+            "  30:	010f8f13          	addi	t5,t6,16\n"
+            "  34:	01e4bc23          	sd	t5,24(s1)"
+        >>,
+    ?assertStream(riscv64, Dump, ?BACKEND:stream(State5)).

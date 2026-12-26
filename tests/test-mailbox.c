@@ -30,6 +30,7 @@
 #include "mailbox.h"
 #include "scheduler.h"
 #include "smp.h"
+#include "utils.h"
 
 void test_mailbox_send(void)
 {
@@ -179,6 +180,269 @@ void test_mailbox_next(void)
     assert(mailbox_len(&ctx->mailbox) == 0);
     assert(mailbox_normal_message_len(&ctx->mailbox) == 0);
 
+    context_destroy(ctx);
+    globalcontext_destroy(glb);
+}
+
+#define TUPLE_ARITY 3
+
+static void send_tuple(Context *ctx, int n)
+{
+    BEGIN_WITH_STACK_HEAP(TUPLE_SIZE(TUPLE_ARITY), heap);
+    term t = term_alloc_tuple(TUPLE_ARITY, &heap);
+    for (int i = 0; i < TUPLE_ARITY; i++) {
+        term_put_tuple_element(t, i, term_from_int(n + i));
+    }
+    mailbox_send(ctx, t);
+    END_WITH_STACK_HEAP(heap, ctx->global);
+    assert(mailbox_process_outer_list_native(&ctx->mailbox) == NULL);
+}
+
+// Return whether the term that a receive looks at was copied to the heap
+static bool receive_copies_tuple(Context *ctx, bool can_copy, int n)
+{
+    size_t free_before = context_avail_free_memory(ctx);
+    term t = mailbox_receive_peek(ctx, can_copy);
+    assert(term_is_tuple(t) && term_get_tuple_arity(t) == TUPLE_ARITY);
+    for (int i = 0; i < TUPLE_ARITY; i++) {
+        assert(term_to_int(term_get_tuple_element(t, i)) == n + i);
+    }
+    const term *ptr = term_to_const_term_ptr(t);
+    bool in_heap = ptr >= ctx->heap.heap_start && ptr < ctx->heap.heap_end;
+    size_t used = free_before - context_avail_free_memory(ctx);
+    assert(used == (in_heap ? TUPLE_SIZE(TUPLE_ARITY) : 0));
+    return in_heap;
+}
+
+// As a test_heap does. Collections leave heaps to be looked at by the next one.
+static void make_room(Context *ctx, size_t size)
+{
+    assert(memory_ensure_free(ctx, size) == MEMORY_GC_OK);
+    ctx->heap_slack_limit = HEAP_SLACK_LIMIT_CHECKED;
+}
+
+static void take_copied_message(Context *ctx)
+{
+    size_t len = mailbox_len(&ctx->mailbox);
+    assert(mailbox_receive_take(ctx) == NULL);
+    assert(mailbox_len(&ctx->mailbox) == len - 1);
+    assert(ctx->heap.root->next == NULL);
+}
+
+static void take_message(Context *ctx)
+{
+    size_t len = mailbox_len(&ctx->mailbox);
+    Message *message = mailbox_receive_take(ctx);
+    assert(message != NULL);
+    assert(mailbox_len(&ctx->mailbox) == len - 1);
+    mailbox_message_dispose(&message->base, &ctx->heap);
+    context_fragment_attached(ctx);
+    assert(ctx->heap.root->next != NULL);
+    make_room(ctx, 100);
+    assert(ctx->heap.root->next == NULL);
+}
+
+void test_mailbox_receive(void)
+{
+    GlobalContext *glb = globalcontext_new();
+    Context *ctx = context_new(glb);
+    ctx->heap_growth_strategy = FibonacciHeapGrowth;
+    term t;
+
+    assert(term_is_invalid_term(mailbox_receive_peek(ctx, true)));
+    mailbox_receive_end(&ctx->mailbox);
+
+    // 1. there is room in the heap
+    make_room(ctx, 100);
+    send_tuple(ctx, 10);
+    assert(receive_copies_tuple(ctx, true, 10));
+    take_copied_message(ctx);
+
+    // 2. the caller needs the message itself
+    send_tuple(ctx, 10);
+    assert(!receive_copies_tuple(ctx, false, 10));
+    take_message(ctx);
+
+    // 3. there is no room in the heap, and then just enough
+    send_tuple(ctx, 10);
+    term *heap_ptr = ctx->heap.heap_ptr;
+    ctx->heap.heap_ptr += context_avail_free_memory(ctx) - TUPLE_SIZE(TUPLE_ARITY) + 1;
+    assert(!receive_copies_tuple(ctx, true, 10));
+    ctx->heap.heap_ptr--;
+    assert(receive_copies_tuple(ctx, true, 10));
+    ctx->heap.heap_ptr = heap_ptr;
+    take_copied_message(ctx);
+
+    // 4. the heap is due for a collection, to merge a fragment or to shrink it
+    send_tuple(ctx, 10);
+    send_tuple(ctx, 20);
+    Message *message = CONTAINER_OF(mailbox_take_message(&ctx->mailbox), Message, base);
+    mailbox_message_dispose(&message->base, &ctx->heap);
+    context_fragment_attached(ctx);
+    assert(context_avail_free_memory(ctx) > TUPLE_SIZE(TUPLE_ARITY));
+    assert(!receive_copies_tuple(ctx, true, 20));
+    take_message(ctx);
+
+    assert(memory_ensure_free_opt(ctx, 0, MEMORY_FORCE_SHRINK) == MEMORY_GC_OK);
+    for (size_t room = 100; room <= 1000; room *= 10) {
+        assert(memory_ensure_free(ctx, room) == MEMORY_GC_OK);
+        ctx->heap_slack_limit = HEAP_SLACK_LIMIT_UNCHECKED;
+        send_tuple(ctx, 10);
+        // Test_heap would not look at the heap, or would not shrink it
+        size_t not_checked = HEAP_SLACK_LIMIT_UNCHECKED / sizeof(term) - 1;
+        size_t max_free = TUPLE_SIZE(TUPLE_ARITY) + MAXI(not_checked, 3 * memory_heap_memory_size(&ctx->heap) / 4);
+        assert(context_avail_free_memory(ctx) > max_free);
+        assert(!receive_copies_tuple(ctx, true, 10));
+        // Test_heap has looked at it since the last collection
+        ctx->heap_slack_limit = HEAP_SLACK_LIMIT_CHECKED;
+        assert(receive_copies_tuple(ctx, true, 10));
+        ctx->heap_slack_limit = HEAP_SLACK_LIMIT_UNCHECKED;
+        ctx->heap.heap_ptr += context_avail_free_memory(ctx) - max_free - 1;
+        assert(!receive_copies_tuple(ctx, true, 10));
+        ctx->heap.heap_ptr++;
+        assert(receive_copies_tuple(ctx, true, 10));
+        take_copied_message(ctx);
+        // Do not collect the part of the heap that was skipped
+        ctx->heap.heap_ptr = ctx->heap.heap_start;
+        assert(memory_ensure_free_opt(ctx, 0, MEMORY_FORCE_SHRINK) == MEMORY_GC_OK);
+    }
+    make_room(ctx, 100);
+
+    // 5. a receive only leaves one copy, and only one of each message
+    for (int i = 1; i <= 4; i++) {
+        send_tuple(ctx, i * 10);
+    }
+    assert(receive_copies_tuple(ctx, true, 10));
+    mailbox_receive_next(&ctx->mailbox);
+    for (int i = 2; i <= 4; i++) {
+        assert(!receive_copies_tuple(ctx, true, i * 10));
+        mailbox_receive_next(&ctx->mailbox);
+    }
+    assert(term_is_invalid_term(mailbox_receive_peek(ctx, true)));
+    mailbox_receive_end(&ctx->mailbox);
+
+    assert(!receive_copies_tuple(ctx, true, 10));
+    mailbox_receive_next(&ctx->mailbox);
+    assert(receive_copies_tuple(ctx, true, 20));
+    mailbox_receive_next(&ctx->mailbox);
+    assert(!receive_copies_tuple(ctx, true, 30));
+    take_message(ctx);
+
+    assert(!receive_copies_tuple(ctx, true, 10));
+    mailbox_receive_next(&ctx->mailbox);
+    assert(!receive_copies_tuple(ctx, true, 20));
+    mailbox_receive_next(&ctx->mailbox);
+    assert(receive_copies_tuple(ctx, true, 40));
+    take_copied_message(ctx);
+
+    assert(!receive_copies_tuple(ctx, true, 10));
+    take_message(ctx);
+    assert(!receive_copies_tuple(ctx, true, 20));
+    take_message(ctx);
+    assert(mailbox_len(&ctx->mailbox) == 0);
+
+    // 6. a receive that raises an error leaves one copy as well
+    send_tuple(ctx, 10);
+    assert(receive_copies_tuple(ctx, true, 10));
+    mailbox_receive_end(&ctx->mailbox);
+    assert(!receive_copies_tuple(ctx, true, 10));
+    take_message(ctx);
+
+    // 7. immediate terms are not in the message
+    mailbox_send(ctx, term_from_int(1));
+    mailbox_send(ctx, term_from_int(2));
+    send_tuple(ctx, 10);
+    size_t free_before = context_avail_free_memory(ctx);
+    t = mailbox_receive_peek(ctx, false);
+    assert(term_to_int(t) == 1);
+    mailbox_receive_next(&ctx->mailbox);
+    t = mailbox_receive_peek(ctx, true);
+    assert(term_to_int(t) == 2);
+    take_copied_message(ctx);
+    t = mailbox_receive_peek(ctx, true);
+    assert(term_to_int(t) == 1);
+    mailbox_receive_next(&ctx->mailbox);
+    assert(context_avail_free_memory(ctx) == free_before);
+    assert(receive_copies_tuple(ctx, true, 10));
+    take_copied_message(ctx);
+    t = mailbox_receive_peek(ctx, false);
+    take_copied_message(ctx);
+    assert(mailbox_len(&ctx->mailbox) == 0);
+
+    context_destroy(ctx);
+    globalcontext_destroy(glb);
+}
+
+// Strategies that favor memory: messages are always attached to the heap
+void test_mailbox_receive_no_copy(enum HeapGrowthStrategy strategy)
+{
+    GlobalContext *glb = globalcontext_new();
+    Context *ctx = context_new(glb);
+    ctx->heap_growth_strategy = strategy;
+
+    make_room(ctx, 100);
+    send_tuple(ctx, 10);
+    assert(!receive_copies_tuple(ctx, true, 10));
+    take_message(ctx);
+
+    // Skipped messages, and one that is after them
+    send_tuple(ctx, 10);
+    send_tuple(ctx, 20);
+    assert(!receive_copies_tuple(ctx, true, 10));
+    mailbox_receive_next(&ctx->mailbox);
+    assert(!receive_copies_tuple(ctx, true, 20));
+    take_message(ctx);
+    assert(!receive_copies_tuple(ctx, true, 10));
+    take_message(ctx);
+
+    // Immediate terms as well
+    mailbox_send(ctx, term_from_int(1));
+    assert(mailbox_process_outer_list_native(&ctx->mailbox) == NULL);
+    assert(mailbox_receive_peek(ctx, true) == term_from_int(1));
+    take_message(ctx);
+    assert(mailbox_len(&ctx->mailbox) == 0);
+
+    context_destroy(ctx);
+    globalcontext_destroy(glb);
+}
+
+void test_mailbox_receive_refc_binary(void)
+{
+    GlobalContext *glb = globalcontext_new();
+    Context *ctx = context_new(glb);
+    ctx->heap_growth_strategy = FibonacciHeapGrowth;
+    const size_t size = 1000;
+    term t;
+
+    Heap heap;
+    assert(memory_init_heap(&heap, TERM_BOXED_REFC_BINARY_SIZE) == MEMORY_GC_OK);
+    term bin = term_create_uninitialized_binary(size, &heap, glb);
+    assert(term_is_refc_binary(bin));
+    struct RefcBinary *refc = (struct RefcBinary *) term_refc_binary_ptr(bin);
+    mailbox_send(ctx, bin);
+    mailbox_send(ctx, bin);
+    memory_destroy_heap(&heap, glb);
+    assert(mailbox_process_outer_list_native(&ctx->mailbox) == NULL);
+    assert(refc->ref_count == 2);
+
+    make_room(ctx, 100);
+    t = mailbox_receive_peek(ctx, true);
+    assert(refc->ref_count == 3);
+    take_copied_message(ctx);
+    assert(refc->ref_count == 2);
+    assert(term_refc_binary_ptr(t) == (void *) refc);
+
+    // A copy that is not taken only lives until garbage is collected
+    t = mailbox_receive_peek(ctx, true);
+    assert(refc->ref_count == 3);
+    mailbox_receive_next(&ctx->mailbox);
+    mailbox_receive_end(&ctx->mailbox);
+    assert(memory_ensure_free_opt(ctx, 100, MEMORY_FORCE_SHRINK) == MEMORY_GC_OK);
+    assert(refc->ref_count == 1);
+    t = mailbox_receive_peek(ctx, true);
+    assert(refc->ref_count == 1);
+
+    // Terminate in the middle of the receive
     context_destroy(ctx);
     globalcontext_destroy(glb);
 }
@@ -426,6 +690,10 @@ int main(int argc, char **argv)
 
     test_mailbox_send();
     test_mailbox_next();
+    test_mailbox_receive();
+    test_mailbox_receive_no_copy(BoundedFreeHeapGrowth);
+    test_mailbox_receive_no_copy(MinimumHeapGrowth);
+    test_mailbox_receive_refc_binary();
     test_mailbox_crashdump_keeps_signals();
     test_mailbox_requeue_outer_signals_after_send();
 #ifdef AVM_TASK_DRIVER_ENABLED

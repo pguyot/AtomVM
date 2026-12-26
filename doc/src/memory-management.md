@@ -104,7 +104,9 @@ AtomVM makes use of heap fragments in some edge cases, such as loading external 
 
 Each Erlang process contains a process mailbox, which is a linked-list structure of messages.  Each message in this list contains a term structure, which is a copy of a term sent to it, e.g., via the [`erlang:send/2`](./apidocs/erlang/estdlib/erlang.md#send2) operation, or `!` operator.
 
-The representation of terms in a message is identical to that in the heap and heap fragments.  Messages are allocated like fragments and they actually become heap fragments of the receiving process when the message is read off the mailbox (e.g., via `receive ... end`).  Messages (and their term contents) are moved to the main heap as part of regular garbage collection of the process, and the fragment is freed.
+The representation of terms in a message is identical to that in the heap and heap fragments.  Messages are allocated like fragments.  They actually become heap fragments of the receiving process when the message is read off the mailbox (e.g., via `receive ... end`).  Messages (and their term contents) are moved to the main heap as part of regular garbage collection of the process, and the fragment is freed.
+
+With the `fibonacci` heap growth strategy (see below), when a `receive` looks at a message and there is enough free space in the heap, the term is copied to the heap instead, unless the heap has to shrink, and the message is freed when it is read off the mailbox.  This does not trigger a garbage collection, and a `receive` leaves at most one copy of a message that it does not match.  The process collects garbage less often, and its heap can be larger.
 
 ### Memory Graph
 

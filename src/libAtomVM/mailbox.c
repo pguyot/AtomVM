@@ -47,6 +47,8 @@ void mailbox_init(Mailbox *mbx)
     mbx->receive_pointer = NULL;
     mbx->receive_pointer_prev = NULL;
     mbx->receive_has_match_clauses = false;
+    mbx->receive_has_copy = false;
+    mbx->receive_refused_copy = false;
     mbx->marker_node = NULL;
     mbx->marker_active = false;
 }
@@ -56,7 +58,7 @@ void mailbox_init(Mailbox *mbx)
 // We assert this layout mapping is correct.
 _Static_assert(offsetof(struct Message, base) + offsetof(struct MailboxMessage, next) == offsetof(HeapFragment, next) ? 1 : 0,
     "Message.base.next doesn't match HeapFragment.next");
-_Static_assert(offsetof(struct Message, base) + offsetof(struct MailboxMessage, type) == offsetof(HeapFragment, heap_end) ? 1 : 0,
+_Static_assert(offsetof(struct Message, base) + offsetof(struct MailboxMessage, heap_fragment_end) == offsetof(HeapFragment, heap_end) ? 1 : 0,
     "Message.base.type doesn't match HeapFragment.heap_end");
 _Static_assert(offsetof(struct Message, message) == offsetof(HeapFragment, storage) ? 1 : 0,
     "Message.message doesn't match HeapFragment.storage[0]");
@@ -66,7 +68,7 @@ _Static_assert(sizeof(struct Message) == sizeof(HeapFragment) + 2 * sizeof(term)
     "sizeof(Message) doesn't match sizeof(HeapFragment) + 2 terms");
 _Static_assert(offsetof(struct TermSignal, base) + offsetof(struct MailboxMessage, next) == offsetof(HeapFragment, next) ? 1 : 0,
     "TermSignal.base.next doesn't match HeapFragment.next");
-_Static_assert(offsetof(struct TermSignal, base) + offsetof(struct MailboxMessage, type) == offsetof(HeapFragment, heap_end) ? 1 : 0,
+_Static_assert(offsetof(struct TermSignal, base) + offsetof(struct MailboxMessage, heap_fragment_end) == offsetof(HeapFragment, heap_end) ? 1 : 0,
     "TermSignal.base.type doesn't match HeapFragment.heap_end");
 _Static_assert(offsetof(struct TermSignal, signal_term) == offsetof(HeapFragment, storage) ? 1 : 0,
     "TermSignal.signal_term doesn't match HeapFragment.storage[0]");
@@ -283,6 +285,7 @@ MailboxMessage *mailbox_message_create_from_term(enum MessageType type, term t)
     if (type == NormalMessage) {
         Message *msg = msg_buf;
         msg->base.type = NormalMessage;
+        msg->base.was_copied = 0;
         msg->message = is_shallow
             ? memory_copy_shallow_term_to_storage(msg->storage, &msg->heap_end, t)
             : memory_copy_term_tree_to_storage(msg->storage, &msg->heap_end, t);
@@ -291,6 +294,8 @@ MailboxMessage *mailbox_message_create_from_term(enum MessageType type, term t)
     } else {
         struct TermSignal *ts = msg_buf;
         ts->base.type = type;
+        // It may become a message, if this is the message of an alias.
+        ts->base.was_copied = 0;
         ts->signal_term = is_shallow
             ? memory_copy_shallow_term_to_storage(ts->storage, &ts->heap_end, t)
             : memory_copy_term_tree_to_storage(ts->storage, &ts->heap_end, t);
@@ -413,9 +418,99 @@ void mailbox_reset(Mailbox *mbox)
     mbox->receive_pointer_prev = NULL;
 }
 
-void mailbox_receive_end(Mailbox *mbox)
+static inline void mailbox_receive_clear(Mailbox *mbox)
 {
     mbox->receive_has_match_clauses = false;
+    mbox->receive_has_copy = false;
+    mbox->receive_refused_copy = false;
+}
+
+// Number of words that a copy of the term of a message needs at most, as it was
+// copied to the message without sharing. 0 if the term is not in the message.
+static inline size_t mailbox_message_term_size(const Message *message)
+{
+    return message->heap_end - message->storage - 1; // mso_list
+}
+
+// Copies are garbage that the next collection sizes the heap for. Fibonacci is
+// the only strategy that trades memory for fewer collections: with the others,
+// messages are always attached to the heap.
+static inline bool mailbox_receive_can_copy(const Context *ctx)
+{
+    return ctx->heap_growth_strategy == FibonacciHeapGrowth;
+}
+
+// Not inlined, so that the messages that a receive skips take a short path
+static NOINLINE term mailbox_receive_copy(Context *ctx, const Message *message)
+{
+    size_t size = mailbox_message_term_size(message);
+    if (size == 0 || !memory_can_use_free_space(ctx, size)) {
+        return message->message;
+    }
+    term copy = memory_copy_term_tree(&ctx->heap, message->message);
+    assert(ctx->heap.heap_ptr <= ctx->e);
+    ctx->mailbox.receive_has_copy = true;
+    return copy;
+}
+
+term mailbox_receive_peek(Context *ctx, bool can_copy)
+{
+    Mailbox *mbox = &ctx->mailbox;
+    mbox->receive_has_match_clauses = true;
+    MailboxMessage *m = mbox->receive_pointer;
+    if (m == NULL) {
+        return term_invalid_term();
+    }
+
+    const Message *message = CONTAINER_OF(m, Message, base);
+    TRACE("Pid %i is peeking 0x%lx.\n", ctx->process_id, message->message);
+    if (!mailbox_receive_can_copy(ctx)) {
+        return message->message;
+    }
+    mbox->receive_has_copy = false;
+    if (!can_copy || mbox->receive_refused_copy || m->was_copied) {
+        return message->message;
+    }
+    return mailbox_receive_copy(ctx, message);
+}
+
+// The receive does not take the message it looks at
+static void mailbox_receive_refuse(Mailbox *mbox)
+{
+    if (mbox->receive_has_copy) {
+        mbox->receive_has_copy = false;
+        mbox->receive_refused_copy = true;
+        mbox->receive_pointer->was_copied = 1;
+    }
+}
+
+void mailbox_receive_next(Mailbox *mbox)
+{
+    mailbox_receive_refuse(mbox);
+    mailbox_next(mbox);
+}
+
+Message *mailbox_receive_take(Context *ctx)
+{
+    Mailbox *mbox = &ctx->mailbox;
+    bool has_copy = mbox->receive_has_copy;
+    mailbox_receive_clear(mbox);
+    MailboxMessage *taken = mailbox_take_message(mbox);
+    if (UNLIKELY(taken == NULL)) {
+        return NULL;
+    }
+    Message *message = CONTAINER_OF(taken, Message, base);
+    if (mailbox_receive_can_copy(ctx) && (has_copy || mailbox_message_term_size(message) == 0)) {
+        mailbox_message_dispose_unsent(message, ctx->global, false);
+        return NULL;
+    }
+    return message;
+}
+
+void mailbox_receive_end(Mailbox *mbox)
+{
+    mailbox_receive_refuse(mbox);
+    mailbox_receive_clear(mbox);
     mailbox_reset(mbox);
 }
 

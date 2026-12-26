@@ -1583,8 +1583,9 @@ return_if_not_equal_to_ctx(
     {free, Reg}
 ) ->
     I1 = jit_aarch64_asm:cmp(Reg, ?CTX_REG),
-    %% No reduction-count flush here: PRIM_PROCESS_SIGNAL_MESSAGES (the only
-    %% caller) never reads ?REDUCTIONS_REG and may itself have already
+    %% No reduction-count flush here: PRIM_PROCESS_SIGNAL_MESSAGES and
+    %% PRIM_PROCESS_SIGNAL_MESSAGES_LIVE (the only callers)
+    %% never read ?REDUCTIONS_REG and may themselves have already
     %% written jit_state->remaining_reductions=0 to force a reschedule
     %% (e.g. jit_schedule_wait_cp on a trapped exit signal); flushing our
     %% stale register value here would stomp that write. See
@@ -3165,6 +3166,7 @@ prim_needs_module(?PRIM_MODULE_LOAD_LITERAL) -> true;
 prim_needs_module(?PRIM_MODULE_GET_ATOM_TERM_BY_ID) -> true;
 prim_needs_module(?PRIM_TERM_ALLOC_FUN) -> true;
 prim_needs_module(?PRIM_PROCESS_SIGNAL_MESSAGES) -> true;
+prim_needs_module(?PRIM_PROCESS_SIGNAL_MESSAGES_LIVE) -> true;
 prim_needs_module(?PRIM_WAIT_TIMEOUT) -> true;
 prim_needs_module(?PRIM_WAIT_TIMEOUT_TRAP_HANDLER) -> true;
 prim_needs_module(?PRIM_RAISE) -> true;

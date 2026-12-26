@@ -134,10 +134,12 @@
 -define(PRIM_FORWARD_MESSAGE, 109).
 -define(PRIM_PUT_MAP_ASSOC_ONE_GC, 110).
 -define(PRIM_PUT_MAP_EXACT_ONE_GC, 111).
+-define(PRIM_MAILBOX_PEEK_COPY, 112).
+-define(PRIM_PROCESS_SIGNAL_MESSAGES_LIVE, 113).
 % Only in the table for aarch64 and x86_64
--define(PRIM_CALL_IMPORT, 112).
+-define(PRIM_CALL_IMPORT, 114).
 % Only in the table for aarch64
--define(PRIM_FINISH_IMPORT_NIF, 113).
+-define(PRIM_FINISH_IMPORT_NIF, 115).
 
 % Parameters to ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS
 % -define(MEMORY_NO_SHRINK, 0).

@@ -1707,13 +1707,9 @@ static void jit_remove_message_keep(Context *ctx)
     TRACE("jit_remove_message_keep\n");
     // The emitter has already run PRIM_CANCEL_TIMEOUT and
     // PRIM_PROCESS_SIGNAL_MESSAGES, exactly as for a plain OP_REMOVE_MESSAGE.
-    MailboxMessage *taken = mailbox_take_message(&ctx->mailbox);
-    ctx->mailbox.receive_has_match_clauses = false;
-    if (UNLIKELY(taken == NULL)) {
-        ctx->forward_pending = NULL;
-        return;
-    }
-    ctx->forward_pending = CONTAINER_OF(taken, Message, base);
+    // There is no block to forward if the term is not in it, i.e. if it is an
+    // immediate.
+    ctx->forward_pending = mailbox_receive_take(ctx);
 }
 
 // Whether `outgoing' is `received' with only immediate-valued differences, so
@@ -1818,6 +1814,8 @@ static bool jit_forward_message(Context *ctx, JITState *jit_state)
                     term_put_tuple_element(received, i, o);
                 }
             }
+            // This is another message for the other process
+            pending->base.was_copied = 0;
             Context *target = globalcontext_get_process_lock(ctx->global, target_id);
             if (LIKELY(target != NULL)) {
                 mailbox_post_message(target, &pending->base);
@@ -1854,15 +1852,8 @@ static term *jit_extended_register_ptr(Context *ctx, unsigned int index)
     return &new_ext_reg->value;
 }
 
-static Context *jit_process_signal_messages(Context *ctx, JITState *jit_state JIT_MODULE_PARAM)
+static Context *jit_process_signals(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, bool x_regs_live)
 {
-    TRACE("jit_process_signal_messages\n");
-    // This is called by the opcodes of a receive. x registers are live in
-    // remove_message, that has clauses and a message to remove. They are not in
-    // the first loop_rec, that comes before the clauses, nor at the end of the
-    // mailbox, where the process waits. Other loop_rec and loop_rec_end look
-    // like remove_message, so a request to collect garbage waits a bit longer.
-    bool x_regs_live = ctx->mailbox.receive_has_match_clauses && mailbox_has_next(&ctx->mailbox);
     context_signals_begin(ctx);
     MailboxMessage *signal_message = mailbox_process_outer_list(ctx);
     bool handle_error = false;
@@ -2037,13 +2028,25 @@ static Context *jit_process_signal_messages(Context *ctx, JITState *jit_state JI
     if (context_get_flags(ctx, Trap)) {
         return jit_schedule_wait_cp(ctx, jit_state);
     }
-    // Without match clauses, this is called by the first loop_rec of a receive,
-    // before the first message is looked at, or by a receive that only has a
-    // timeout: x registers are not live. They are in remove_message.
-    if (UNLIKELY(ctx->fragments_size > FRAGMENTS_MERGE_THRESHOLD) && !ctx->mailbox.receive_has_match_clauses) {
+    if (UNLIKELY(ctx->fragments_size > FRAGMENTS_MERGE_THRESHOLD) && !x_regs_live) {
         jit_merge_fragments(ctx, 0);
     }
     return ctx;
+}
+
+// For the opcodes of a receive but remove_message: the compiler does not keep
+// any x register when a receive starts, waits, or skips a message.
+static Context *jit_process_signal_messages(Context *ctx, JITState *jit_state JIT_MODULE_PARAM)
+{
+    TRACE("jit_process_signal_messages\n");
+    return jit_process_signals(ctx, jit_state JIT_MODULE_ARG, false);
+}
+
+// For remove_message: x registers have terms of the message.
+static Context *jit_process_signal_messages_live(Context *ctx, JITState *jit_state JIT_MODULE_PARAM)
+{
+    TRACE("jit_process_signal_messages_live\n");
+    return jit_process_signals(ctx, jit_state JIT_MODULE_ARG, true);
 }
 
 static void jit_recv_marker_reserve(Context *ctx)
@@ -2067,20 +2070,24 @@ static void jit_recv_marker_clear(Context *ctx)
 static term jit_mailbox_peek(Context *ctx)
 {
     TRACE("jit_mailbox_peek: ctx->process_id=%" PRId32 "\n", ctx->process_id);
-    ctx->mailbox.receive_has_match_clauses = true;
-    term out = term_invalid_term();
-    mailbox_peek(ctx, &out);
-    return out;
+    return mailbox_receive_peek(ctx, false);
+}
+
+// The message can be copied to the heap: unlike for jit_mailbox_peek, native
+// code has to write heap_ptr before this call and to read it after.
+static term jit_mailbox_peek_copy(Context *ctx)
+{
+    TRACE("jit_mailbox_peek_copy: ctx->process_id=%" PRId32 "\n", ctx->process_id);
+    return mailbox_receive_peek(ctx, true);
 }
 
 static void jit_mailbox_remove_message(Context *ctx)
 {
     TRACE("jit_mailbox_remove_message: ctx->process_id=%" PRId32 "\n", ctx->process_id);
-    MailboxMessage *removed = mailbox_take_message(&ctx->mailbox);
-    if (LIKELY(removed != NULL)) {
-        jit_dispose_message(ctx, CONTAINER_OF(removed, Message, base));
+    Message *message = mailbox_receive_take(ctx);
+    if (message != NULL) {
+        jit_dispose_message(ctx, message);
     }
-    ctx->mailbox.receive_has_match_clauses = false;
 }
 
 static void jit_timeout(Context *ctx)
@@ -2093,7 +2100,7 @@ static void jit_timeout(Context *ctx)
 static void jit_mailbox_next(Context *ctx)
 {
     TRACE("jit_mailbox_next: ctx->process_id=%" PRId32 "\n", ctx->process_id);
-    mailbox_next(&ctx->mailbox);
+    mailbox_receive_next(&ctx->mailbox);
 }
 
 static void jit_cancel_timeout(Context *ctx)
@@ -4119,6 +4126,13 @@ static JIT_ENTRY_SHIM Context *jit_process_signal_messages_pin(CTX_JS_MOD_PARAMS
     return jit_process_signal_messages(ctx, jit_state JIT_MODULE_ARG);
 }
 
+static JIT_ENTRY_SHIM Context *jit_process_signal_messages_live_pin(CTX_JS_MOD_PARAMS)
+{
+    CTX_READ();
+    JS_READ();
+    return jit_process_signal_messages_live(ctx, jit_state JIT_MODULE_ARG);
+}
+
 static JIT_ENTRY_SHIM Context *jit_raise_pin(MODP_ term a1, term a2)
 {
     CTX_READ();
@@ -4377,6 +4391,12 @@ static JIT_ENTRY_SHIM term jit_mailbox_peek_pin(void)
 {
     CTX_READ();
     return jit_mailbox_peek(ctx);
+}
+
+static JIT_ENTRY_SHIM term jit_mailbox_peek_copy_pin(void)
+{
+    CTX_READ();
+    return jit_mailbox_peek_copy(ctx);
 }
 
 static JIT_ENTRY_SHIM void jit_mailbox_remove_message_pin(void)
@@ -4749,6 +4769,8 @@ const ModuleNativeInterface module_native_interface = {
     JS_ENTRY(jit_forward_message),
     JS_ENTRY(jit_put_map_assoc_one_gc),
     JS_ENTRY(jit_put_map_exact_one_gc),
+    JS_ENTRY(jit_mailbox_peek_copy),
+    JS_ENTRY(jit_process_signal_messages_live),
 #ifdef JIT_CONSTANTS_BEFORE_CODE
     JS_ENTRY(jit_call_import),
 #endif

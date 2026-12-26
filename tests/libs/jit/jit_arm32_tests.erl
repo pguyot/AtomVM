@@ -2326,3 +2326,30 @@ constant_code(Function, Index) ->
     ),
     {State1, _Reg} = ?BACKEND:Function(State0, Index),
     ?BACKEND:stream(?BACKEND:flush(State1)).
+
+%% A receive copies the message to the heap when it looks at it: the pointer to
+%% the heap in memory is up to date for the call, and it is read again after.
+mailbox_peek_copy_test() ->
+    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    {State1, Reg1} = ?BACKEND:heap_bump_alloc(State0, 2),
+    State2 = ?BACKEND:free_native_registers(State1, [Reg1]),
+    {State3, Reg2} = ?BACKEND:call_primitive(State2, ?PRIM_MAILBOX_PEEK_COPY, [ctx]),
+    State4 = ?BACKEND:free_native_registers(State3, [Reg2]),
+    {State5, _Reg3} = ?BACKEND:heap_bump_alloc(State4, 2),
+    Dump =
+        <<
+            "   0:	e597600c 	ldr	r6, [r7, #12]\n"
+            "   4:	e286c008 	add	ip, r6, #8\n"
+            "   8:	e587c00c 	str	ip, [r7, #12]\n"
+            "   c:	e59961c0 	ldr	r6, [r9, #448]\n"
+            "  10:	e92d4040 	push	{r6, lr}\n"
+            "  14:	e5878028 	str	r8, [r7, #40]\n"
+            "  18:	e12fff36 	blx	r6\n"
+            "  1c:	e1a05000 	mov	r5, r0\n"
+            "  20:	e8bd4040 	pop	{r6, lr}\n"
+            "  24:	e5978028 	ldr	r8, [r7, #40]\n"
+            "  28:	e597600c 	ldr	r6, [r7, #12]\n"
+            "  2c:	e286c008 	add	ip, r6, #8\n"
+            "  30:	e587c00c 	str	ip, [r7, #12]"
+        >>,
+    ?assertStream(arm32, Dump, ?BACKEND:stream(State5)).
