@@ -6391,36 +6391,65 @@ inline_allocate(MMod, StackNeed, HeapNeed) ->
 
 op_allocate(MMod, MSt0, StackNeed, HeapNeed, Live, WithContinuation) ->
     case inline_allocate(MMod, StackNeed, HeapNeed) of
+        true when HeapNeed =:= 0 ->
+            case erlang:function_exported(MMod, try_push_frame, 3) of
+                true ->
+                    op_allocate_frame(MMod, MSt0, StackNeed, Live, WithContinuation);
+                false ->
+                    op_allocate_room(MMod, MSt0, StackNeed, HeapNeed, Live, WithContinuation)
+            end;
         true ->
-            WordSize = MMod:word_size(),
-            %% cp_t is 8 bytes on every target, so it spans two slots on 32-bit
-            %% (CP_SIZE_IN_TERMS); the frame the callee pops must match.
-            NeedBytes = (StackNeed + (8 div WordSize) + HeapNeed) * WordSize,
-            outlined_cold_arm(
-                MMod,
-                MSt0,
-                fun(CSt, Site) ->
-                    op_allocate_call(MMod, CSt, StackNeed, HeapNeed, Live, Site)
-                end,
-                fun(HSt0, Cold) ->
-                    {HSt1, Room} =
-                        case erlang:function_exported(MMod, read_avail_heap_memory, 2) of
-                            true ->
-                                {HSt0, avail_heap_memory};
-                            false ->
-                                {HSt01, AvailReg} = MMod:read_avail_heap_memory(HSt0),
-                                {HSt01, {free, AvailReg}}
-                        end,
-                    HSt2 = cond_jump_to_label({Room, '<', NeedBytes}, Cold, MMod, HSt1),
-                    case WithContinuation of
-                        true -> MMod:push_frame(HSt2, StackNeed);
-                        false -> MMod:allocate_frame_fast(HSt2, StackNeed)
-                    end
-                end
-            );
+            op_allocate_room(MMod, MSt0, StackNeed, HeapNeed, Live, WithContinuation);
         false ->
             op_allocate_call(MMod, MSt0, StackNeed, HeapNeed, Live, offset)
     end.
+
+%% A frame alone: it is pushed first, and there is room for it if it does not overlap
+%% the heap. Otherwise it is popped before the primitive is called.
+op_allocate_frame(MMod, MSt0, StackNeed, Live, WithContinuation) ->
+    outlined_cold_arm(
+        MMod,
+        MSt0,
+        fun(CSt0, Site) ->
+            CSt1 = MMod:undo_push_frame(CSt0, StackNeed),
+            op_allocate_call(MMod, CSt1, StackNeed, 0, Live, Site)
+        end,
+        fun(HSt0, Cold) ->
+            HSt1 = MMod:try_push_frame(HSt0, StackNeed, Cold),
+            case WithContinuation of
+                true -> HSt1;
+                false -> MMod:store_continuation(HSt1, StackNeed)
+            end
+        end
+    ).
+
+op_allocate_room(MMod, MSt0, StackNeed, HeapNeed, Live, WithContinuation) ->
+    WordSize = MMod:word_size(),
+    %% cp_t is 8 bytes on every target, so it spans two slots on 32-bit
+    %% (CP_SIZE_IN_TERMS); the frame the callee pops must match.
+    NeedBytes = (StackNeed + (8 div WordSize) + HeapNeed) * WordSize,
+    outlined_cold_arm(
+        MMod,
+        MSt0,
+        fun(CSt, Site) ->
+            op_allocate_call(MMod, CSt, StackNeed, HeapNeed, Live, Site)
+        end,
+        fun(HSt0, Cold) ->
+            {HSt1, Room} =
+                case erlang:function_exported(MMod, read_avail_heap_memory, 2) of
+                    true ->
+                        {HSt0, avail_heap_memory};
+                    false ->
+                        {HSt01, AvailReg} = MMod:read_avail_heap_memory(HSt0),
+                        {HSt01, {free, AvailReg}}
+                end,
+            HSt2 = cond_jump_to_label({Room, '<', NeedBytes}, Cold, MMod, HSt1),
+            case WithContinuation of
+                true -> MMod:push_frame(HSt2, StackNeed);
+                false -> MMod:allocate_frame_fast(HSt2, StackNeed)
+            end
+        end
+    ).
 
 op_allocate_call(MMod, MSt0, StackNeed, HeapNeed, Live, SiteOffset) ->
     {MSt1, ResultReg} = MMod:call_primitive(MSt0, ?PRIM_ALLOCATE, [

@@ -39,6 +39,7 @@ start() ->
     ok = in_process(fun() -> not_initialized() end),
     ok = in_process(fun() -> lists_to_stack() end),
     ok = in_process(fun() -> exceptions() end),
+    ok = pushes(),
     [ok = in_process(fun() -> recursion(Depth) end) || Depth <- ?DEPTHS],
     0.
 
@@ -636,6 +637,473 @@ raises(A, B, C, D, E, Raise) ->
         true -> throw([A, B, C, D, E]);
         false -> list_5(A, B, C, D, E)
     end.
+
+%% push_N has a frame of N slots, and allocates nothing else until the recursion ends:
+%% it is always the allocation of a frame that finds that there is no room and calls
+%% the garbage collector.
+pushes() ->
+    ok = in_process(fun() ->
+        [A1] = Values = values(1),
+        Values = push_1(1040, A1),
+        ok
+    end),
+    ok = in_process(fun() ->
+        [A1, A2] = Values = values(2),
+        Values = push_2(540, A1, A2),
+        ok
+    end),
+    ok = in_process(fun() ->
+        [A1, A2, A3] = Values = values(3),
+        Values = push_3(373, A1, A2, A3),
+        ok
+    end),
+    ok = in_process(fun() ->
+        [A1, A2, A3, A4] = Values = values(4),
+        Values = push_4(290, A1, A2, A3, A4),
+        ok
+    end),
+    ok = in_process(fun() ->
+        [A1, A2, A3, A4, A5] = Values = values(5),
+        Values = push_5(240, A1, A2, A3, A4, A5),
+        ok
+    end),
+    ok = in_process(fun() ->
+        [A1, A2, A3, A4, A5, A6] = Values = values(6),
+        Values = push_6(206, A1, A2, A3, A4, A5, A6),
+        ok
+    end),
+    ok = in_process(fun() ->
+        [A1, A2, A3, A4, A5, A6, A7] = Values = values(7),
+        Values = push_7(182, A1, A2, A3, A4, A5, A6, A7),
+        ok
+    end),
+    ok = in_process(fun() ->
+        [A1, A2, A3, A4, A5, A6, A7, A8] = Values = values(8),
+        Values = push_8(165, A1, A2, A3, A4, A5, A6, A7, A8),
+        ok
+    end),
+    ok = in_process(fun() ->
+        [A1, A2, A3, A4, A5, A6, A7, A8, A9] = Values = values(9),
+        Values = push_9(151, A1, A2, A3, A4, A5, A6, A7, A8, A9),
+        ok
+    end),
+    ok = in_process(fun() ->
+        [A1, A2, A3, A4, A5, A6, A7, A8, A9, A10] = Values = values(10),
+        Values = push_10(140, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10),
+        ok
+    end),
+    ok = in_process(fun() ->
+        [A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11] = Values = values(11),
+        Values = push_11(130, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11),
+        ok
+    end),
+    ok = in_process(fun() ->
+        [A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12] = Values = values(12),
+        Values = push_12(123, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12),
+        ok
+    end),
+    ok = in_process(fun() ->
+        [A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13] = Values = values(13),
+        Values = push_13(116, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13),
+        ok
+    end),
+    ok = in_process(fun() ->
+        [A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14] = Values = values(14),
+        Values = push_14(111, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14),
+        ok
+    end),
+    ok = in_process(fun() ->
+        [A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15] = Values = values(15),
+        Values = push_15(106, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15),
+        ok
+    end),
+    ok = in_process(fun() ->
+        [A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16] =
+            Values = values(16),
+        Values = push_16(
+            102, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16
+        ),
+        ok
+    end),
+    ok = in_process(fun() ->
+        [A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16, A17] =
+            Values = values(17),
+        Values = push_17(
+            98, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16, A17
+        ),
+        ok
+    end),
+    ok = in_process(fun() ->
+        [
+            A1,
+            A2,
+            A3,
+            A4,
+            A5,
+            A6,
+            A7,
+            A8,
+            A9,
+            A10,
+            A11,
+            A12,
+            A13,
+            A14,
+            A15,
+            A16,
+            A17,
+            A18,
+            A19,
+            A20,
+            A21,
+            A22,
+            A23,
+            A24,
+            A25,
+            A26,
+            A27,
+            A28,
+            A29,
+            A30,
+            A31,
+            A32
+        ] = Values = values(32),
+        Values = push_32(
+            71,
+            A1,
+            A2,
+            A3,
+            A4,
+            A5,
+            A6,
+            A7,
+            A8,
+            A9,
+            A10,
+            A11,
+            A12,
+            A13,
+            A14,
+            A15,
+            A16,
+            A17,
+            A18,
+            A19,
+            A20,
+            A21,
+            A22,
+            A23,
+            A24,
+            A25,
+            A26,
+            A27,
+            A28,
+            A29,
+            A30,
+            A31,
+            A32
+        ),
+        ok
+    end),
+    ok.
+
+push_1(0, A1) ->
+    [A1];
+push_1(Depth, A1) ->
+    Result = push_1(Depth - 1, A1),
+    [A1] = Result,
+    Result.
+
+push_2(0, A1, A2) ->
+    [A1, A2];
+push_2(Depth, A1, A2) ->
+    Result = push_2(Depth - 1, A1, A2),
+    [A1, A2] = Result,
+    Result.
+
+push_3(0, A1, A2, A3) ->
+    [A1, A2, A3];
+push_3(Depth, A1, A2, A3) ->
+    Result = push_3(Depth - 1, A1, A2, A3),
+    [A1, A2, A3] = Result,
+    Result.
+
+push_4(0, A1, A2, A3, A4) ->
+    [A1, A2, A3, A4];
+push_4(Depth, A1, A2, A3, A4) ->
+    Result = push_4(Depth - 1, A1, A2, A3, A4),
+    [A1, A2, A3, A4] = Result,
+    Result.
+
+push_5(0, A1, A2, A3, A4, A5) ->
+    [A1, A2, A3, A4, A5];
+push_5(Depth, A1, A2, A3, A4, A5) ->
+    Result = push_5(Depth - 1, A1, A2, A3, A4, A5),
+    [A1, A2, A3, A4, A5] = Result,
+    Result.
+
+push_6(0, A1, A2, A3, A4, A5, A6) ->
+    [A1, A2, A3, A4, A5, A6];
+push_6(Depth, A1, A2, A3, A4, A5, A6) ->
+    Result = push_6(Depth - 1, A1, A2, A3, A4, A5, A6),
+    [A1, A2, A3, A4, A5, A6] = Result,
+    Result.
+
+push_7(0, A1, A2, A3, A4, A5, A6, A7) ->
+    [A1, A2, A3, A4, A5, A6, A7];
+push_7(Depth, A1, A2, A3, A4, A5, A6, A7) ->
+    Result = push_7(Depth - 1, A1, A2, A3, A4, A5, A6, A7),
+    [A1, A2, A3, A4, A5, A6, A7] = Result,
+    Result.
+
+push_8(0, A1, A2, A3, A4, A5, A6, A7, A8) ->
+    [A1, A2, A3, A4, A5, A6, A7, A8];
+push_8(Depth, A1, A2, A3, A4, A5, A6, A7, A8) ->
+    Result = push_8(Depth - 1, A1, A2, A3, A4, A5, A6, A7, A8),
+    [A1, A2, A3, A4, A5, A6, A7, A8] = Result,
+    Result.
+
+push_9(0, A1, A2, A3, A4, A5, A6, A7, A8, A9) ->
+    [A1, A2, A3, A4, A5, A6, A7, A8, A9];
+push_9(Depth, A1, A2, A3, A4, A5, A6, A7, A8, A9) ->
+    Result = push_9(Depth - 1, A1, A2, A3, A4, A5, A6, A7, A8, A9),
+    [A1, A2, A3, A4, A5, A6, A7, A8, A9] = Result,
+    Result.
+
+push_10(0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) ->
+    [A1, A2, A3, A4, A5, A6, A7, A8, A9, A10];
+push_10(Depth, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10) ->
+    Result = push_10(Depth - 1, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10),
+    [A1, A2, A3, A4, A5, A6, A7, A8, A9, A10] = Result,
+    Result.
+
+push_11(0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) ->
+    [A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11];
+push_11(Depth, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11) ->
+    Result = push_11(Depth - 1, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11),
+    [A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11] = Result,
+    Result.
+
+push_12(0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) ->
+    [A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12];
+push_12(Depth, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12) ->
+    Result = push_12(Depth - 1, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12),
+    [A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12] = Result,
+    Result.
+
+push_13(0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) ->
+    [A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13];
+push_13(Depth, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13) ->
+    Result = push_13(Depth - 1, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13),
+    [A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13] = Result,
+    Result.
+
+push_14(0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) ->
+    [A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14];
+push_14(Depth, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14) ->
+    Result = push_14(Depth - 1, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14),
+    [A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14] = Result,
+    Result.
+
+push_15(0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) ->
+    [A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15];
+push_15(Depth, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15) ->
+    Result = push_15(Depth - 1, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15),
+    [A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15] = Result,
+    Result.
+
+push_16(0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16) ->
+    [A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16];
+push_16(Depth, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16) ->
+    Result = push_16(
+        Depth - 1, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16
+    ),
+    [A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16] = Result,
+    Result.
+
+push_17(0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16, A17) ->
+    [A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16, A17];
+push_17(Depth, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16, A17) ->
+    Result = push_17(
+        Depth - 1, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16, A17
+    ),
+    [A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16, A17] = Result,
+    Result.
+
+push_32(
+    0,
+    A1,
+    A2,
+    A3,
+    A4,
+    A5,
+    A6,
+    A7,
+    A8,
+    A9,
+    A10,
+    A11,
+    A12,
+    A13,
+    A14,
+    A15,
+    A16,
+    A17,
+    A18,
+    A19,
+    A20,
+    A21,
+    A22,
+    A23,
+    A24,
+    A25,
+    A26,
+    A27,
+    A28,
+    A29,
+    A30,
+    A31,
+    A32
+) ->
+    [
+        A1,
+        A2,
+        A3,
+        A4,
+        A5,
+        A6,
+        A7,
+        A8,
+        A9,
+        A10,
+        A11,
+        A12,
+        A13,
+        A14,
+        A15,
+        A16,
+        A17,
+        A18,
+        A19,
+        A20,
+        A21,
+        A22,
+        A23,
+        A24,
+        A25,
+        A26,
+        A27,
+        A28,
+        A29,
+        A30,
+        A31,
+        A32
+    ];
+push_32(
+    Depth,
+    A1,
+    A2,
+    A3,
+    A4,
+    A5,
+    A6,
+    A7,
+    A8,
+    A9,
+    A10,
+    A11,
+    A12,
+    A13,
+    A14,
+    A15,
+    A16,
+    A17,
+    A18,
+    A19,
+    A20,
+    A21,
+    A22,
+    A23,
+    A24,
+    A25,
+    A26,
+    A27,
+    A28,
+    A29,
+    A30,
+    A31,
+    A32
+) ->
+    Result = push_32(
+        Depth - 1,
+        A1,
+        A2,
+        A3,
+        A4,
+        A5,
+        A6,
+        A7,
+        A8,
+        A9,
+        A10,
+        A11,
+        A12,
+        A13,
+        A14,
+        A15,
+        A16,
+        A17,
+        A18,
+        A19,
+        A20,
+        A21,
+        A22,
+        A23,
+        A24,
+        A25,
+        A26,
+        A27,
+        A28,
+        A29,
+        A30,
+        A31,
+        A32
+    ),
+    [
+        A1,
+        A2,
+        A3,
+        A4,
+        A5,
+        A6,
+        A7,
+        A8,
+        A9,
+        A10,
+        A11,
+        A12,
+        A13,
+        A14,
+        A15,
+        A16,
+        A17,
+        A18,
+        A19,
+        A20,
+        A21,
+        A22,
+        A23,
+        A24,
+        A25,
+        A26,
+        A27,
+        A28,
+        A29,
+        A30,
+        A31,
+        A32
+    ] = Result,
+    Result.
 
 recursion(Depth) ->
     ok = recursion_0(Depth),
