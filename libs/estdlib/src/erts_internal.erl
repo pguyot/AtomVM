@@ -47,10 +47,13 @@
 -spec mc_iterator(MapOrIter) -> Iter when
     MapOrIter :: map() | maps:iterator(),
     Iter :: {term(), term(), maps:iterator()} | none | [].
-mc_iterator(Map) when map_size(Map) =:= 0 ->
-    none;
 mc_iterator(Map) when is_map(Map) ->
-    erts_internal:map_next(0, Map, iterator);
+    %% Many maps are empty. As the type of Map is known, native code reads its
+    %% size without calling a function.
+    case map_size(Map) of
+        0 -> none;
+        _ -> erts_internal:map_next(0, Map, iterator)
+    end;
 mc_iterator([Path | Map]) ->
     %% This is probably an iterator.
     try erts_internal:map_next(Path, Map, iterator) of

@@ -4944,42 +4944,28 @@ is_known_binary(_MMod, _MSt, _) ->
     false.
 
 %% Inline erlang:map_size/1 on a value the type proves is a map. Mirrors
-%% term_get_map_size: the two map representations are distinguished by the word
-%% at boxed_value[TERM_MAP_KEYS_OFFSET]. For a tree map that word is the nil
-%% marker (an immediate), and the size lives at boxed_value[TERM_MAP_HASH_SIZE_INDEX]
-%% already encoded as a tagged small integer, so it is the result verbatim. For
-%% a flat map that word is a boxed keys tuple, and the size is its arity
-%% (header >> 6) re-tagged as a small integer. Each representation-specific read
-%% is guarded by its branch: the tree-size slot does not exist on an empty flat
-%% map (3 words), and the keys word is not a pointer on a tree map.
+%% term_get_map_size. The size of a flat map is in its header, which counts the
+%% keys tuple and the values:
+%%   header = ((1 + Size) bsl 6) bor ?TERM_BOXED_MAP
+%% As the two low bits are not needed, a shift by 2 puts the size where a small
+%% integer has it, and a subtraction removes the count of the keys tuple and
+%% changes the tag, whatever the size of words:
+%%   header bsr 2 = (Size bsl 4) + 16 + (?TERM_BOXED_MAP bsr 2)
+%% The header of a map backed by a trie is also read, for nothing. Its size is
+%% already a small integer. The word at TERM_MAP_KEYS_OFFSET tells such a map: it
+%% is nil, whose lowest bit is set, instead of a boxed keys tuple.
 op_gc_bif1_map_size(MMod, MSt0, Arg, Dest) ->
     {MSt2, MapReg} = boxed_ptr_to_native_register(MMod, MSt0, Arg),
-    {MSt3, KeysReg} = MMod:get_array_element(MSt2, MapReg, ?TERM_MAP_KEYS_OFFSET),
-    %% Both branches leave the tagged size term in ResultReg (seeded here).
-    {MSt4, ResultReg} = MMod:move_to_native_register(MSt3, 0),
-    %% A tree map has the nil marker where a flat map has a boxed keys tuple.
-    MSt5 = MMod:if_else_block(
-        MSt4,
-        {KeysReg, '&', ?TERM_PRIMARY_MASK, '!=', ?TERM_PRIMARY_BOXED},
-        fun(BSt0) ->
-            %% Tree map: the size slot already holds the tagged integer.
-            MMod:move_array_element(BSt0, MapReg, ?TERM_MAP_HASH_SIZE_INDEX, ResultReg)
-        end,
-        fun(BSt0) ->
-            %% Flat map: ResultReg := keys tuple header, arity = header >> 6.
-            {BSt1, KeysTupleReg} = MMod:copy_to_native_register(BSt0, KeysReg),
-            {BSt2, KeysTupleReg} = MMod:and_(BSt1, {free, KeysTupleReg}, ?TERM_PRIMARY_CLEAR_MASK),
-            BSt3 = MMod:move_array_element(BSt2, KeysTupleReg, 0, ResultReg),
-            BSt4 = MMod:free_native_registers(BSt3, [KeysTupleReg]),
-            {BSt5, ResultReg2} = MMod:shift_right(BSt4, {free, ResultReg}, 6),
-            %% Re-tag the raw arity as a small integer.
-            BSt6 = MMod:shift_left(BSt5, ResultReg2, 4),
-            MMod:or_(BSt6, ResultReg2, ?TERM_INTEGER_TAG)
-        end
-    ),
-    MSt6 = MMod:free_native_registers(MSt5, [MapReg, KeysReg]),
-    MSt7 = MMod:move_to_vm_register(MSt6, ResultReg, Dest),
-    MMod:free_native_registers(MSt7, [ResultReg, Dest]).
+    {MSt3, ResultReg} = MMod:get_array_element(MSt2, MapReg, 0),
+    {MSt4, KeysReg} = MMod:get_array_element(MSt3, MapReg, ?TERM_MAP_KEYS_OFFSET),
+    {MSt5, ResultReg} = MMod:shift_right(MSt4, {free, ResultReg}, 2),
+    MSt6 = MMod:sub(MSt5, ResultReg, 16 + (?TERM_BOXED_MAP bsr 2) - ?TERM_INTEGER_TAG),
+    MSt7 = MMod:if_block(MSt6, {{free, KeysReg}, '&', 1, '!=', 0}, fun(BSt0) ->
+        MMod:move_array_element(BSt0, MapReg, ?TERM_MAP_HASH_SIZE_INDEX, ResultReg)
+    end),
+    MSt8 = MMod:free_native_registers(MSt7, [MapReg]),
+    MSt9 = MMod:move_to_vm_register(MSt8, ResultReg, Dest),
+    MMod:free_native_registers(MSt9, [ResultReg, Dest]).
 
 op_gc_bif2(
     MMod,

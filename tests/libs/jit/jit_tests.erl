@@ -456,7 +456,7 @@ is_eq_exact_atom_typed_optimization_test_() ->
 %% map_size/1 on a value the Type chunk proves is a map compiles to an inline
 %% size read (handling both the flat and tree map representations) instead of a
 %% BIF call. Verified by shrinkage: the typed compile is strictly smaller than
-%% the untyped one across the backends this module can target.
+%% the untyped one, but on wasm32 where they have the same size.
 map_size_typed_optimization_test_() ->
     ImportResolver = jit_precompile:import_resolver(
         ?IMPT_CHUNK_MAP_SIZE, jit_precompile:atom_resolver(?ATU8_CHUNK_MAP_SIZE)
@@ -471,7 +471,47 @@ map_size_typed_optimization_test_() ->
             ),
             ?assert(byte_size(Typed) < byte_size(Untyped))
         end}
-     || Backend <- [jit_x86_64, jit_aarch64, jit_armv6m]
+     || Backend <- [
+            jit_x86_64,
+            jit_aarch64,
+            jit_arm32,
+            jit_armv6m,
+            jit_riscv32,
+            jit_riscv64,
+            jit_xtensa
+        ]
+    ].
+
+%% The size of a flat map is computed from its header alone, which holds the size
+%% plus one above 6 bits of tag: shifted by 2 it is the tagged size plus 12,
+%% whatever the size of a word. The two instructions follow each other.
+map_size_from_header_test_() ->
+    ImportResolver = jit_precompile:import_resolver(
+        ?IMPT_CHUNK_MAP_SIZE, jit_precompile:atom_resolver(?ATU8_CHUNK_MAP_SIZE)
+    ),
+    [
+        {atom_to_list(Backend), fun() ->
+            Pattern = iolist_to_binary(Instructions),
+            Typed = compile_stream_for_backend(
+                Backend, ?CODE_CHUNK_MAP_SIZE, ?ATU8_CHUNK_MAP_SIZE, ?TYPE_CHUNK_MAP, ImportResolver
+            ),
+            ?assertMatch({_, _}, binary:match(Typed, Pattern)),
+            Untyped = compile_stream_for_backend(
+                Backend, ?CODE_CHUNK_MAP_SIZE, ?ATU8_CHUNK_MAP_SIZE, <<>>, ImportResolver
+            ),
+            ?assertEqual(nomatch, binary:match(Untyped, Pattern))
+        end}
+     || {Backend, Instructions} <- [
+            {jit_x86_64, [jit_x86_64_asm:shrq(2, r11), jit_x86_64_asm:subq(12, r11)]},
+            {jit_aarch64, [jit_aarch64_asm:lsr(r8, r8, 2), jit_aarch64_asm:sub(r8, r8, 12)]},
+            {jit_arm32, [jit_arm32_asm:lsr(al, r5, r5, 2), jit_arm32_asm:sub(al, r5, r5, 12)]},
+            {jit_armv6m, [jit_armv6m_asm:lsrs(r6, r6, 2), jit_armv6m_asm:subs(r6, 12)]},
+            {jit_riscv32, [jit_riscv32_asm:srli(t5, t5, 2), jit_riscv32_asm:addi(t5, t5, -12)]},
+            {jit_riscv64, [jit_riscv64_asm:srli(t5, t5, 2), jit_riscv64_asm:addi(t5, t5, -12)]},
+            %% local.get, i32.const 2, i32.shr_u, local.set, local.get, i32.const 12, i32.sub
+            {jit_wasm32, <<16#20, 4, 16#41, 2, 16#76, 16#21, 4, 16#20, 4, 16#41, 12, 16#6B>>},
+            {jit_xtensa, [jit_xtensa_asm:srli(a14, a14, 2), jit_xtensa_asm:addi(a14, a14, -12)]}
+        ]
     ].
 
 %% Value-context '=:='/'=/=' (bif2) with an operand the Type chunk proves is an

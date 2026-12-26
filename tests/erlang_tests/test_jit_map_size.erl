@@ -35,9 +35,63 @@ start() ->
     32 = check(mk(32)),
     100 = check(mk(100)),
     3 = check(id(#{x => 1, y => 2, z => 3})),
+    ok = every_size(0, 200, #{}),
+    ok = every_size_down(200, mk(200)),
+    1000 = check(mk(1000)),
+    ok = size_among_live_values(id(0)),
+    ok = size_as_condition(id(0)),
     0.
 
 check(M) when is_map(M) -> map_size(M).
+
+%% A map changes its representation on the way: every size of both is read, and the
+%% size of the map built at once must be the same.
+every_size(Max, Max, Map) ->
+    Max = check(Map),
+    ok;
+every_size(N, Max, Map) ->
+    N = check(Map),
+    N = check(mk(N)),
+    every_size(N + 1, Max, Map#{N => {N}}).
+
+every_size_down(0, Map) ->
+    0 = check(Map),
+    ok;
+every_size_down(N, Map) ->
+    N = check(Map),
+    every_size_down(N - 1, maps:remove(N, Map)).
+
+%% The size is a term as any other: it is kept over a garbage collection, and the
+%% values around it are not touched.
+size_among_live_values(N) when N > 100 ->
+    ok;
+size_among_live_values(N) ->
+    Map = mk(N),
+    {a, N, Map, N1, "b"} = around(a, Map, "b"),
+    N1 = N + 1,
+    size_among_live_values(N + 7).
+
+around(A, Map, B) when is_map(Map) ->
+    Size = map_size(Map),
+    erlang:garbage_collect(),
+    {A, Size, Map, Size + 1, B}.
+
+size_as_condition(N) when N > 100 ->
+    ok;
+size_as_condition(N) ->
+    Map = mk(N),
+    Expected =
+        if
+            N =:= 0 -> empty;
+            N < 33 -> small;
+            true -> large
+        end,
+    Expected = condition(Map),
+    size_as_condition(N + 1).
+
+condition(Map) when is_map(Map), map_size(Map) =:= 0 -> empty;
+condition(Map) when is_map(Map), map_size(Map) < 33 -> small;
+condition(Map) when is_map(Map) -> large.
 
 mk(N) -> maps:from_list([{K, K} || K <- lists:seq(1, N)]).
 

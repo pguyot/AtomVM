@@ -202,7 +202,8 @@ next({_Key, _Value, _NextIterator} = Iterator) ->
     %% erts_internal:map_next/3 returns several associations at once: the next
     %% ones are already there.
     Iterator;
-next([0 | Map]) when map_size(Map) =:= 0 ->
+next([0 | Map]) when is_map(Map) andalso map_size(Map) =:= 0 ->
+    %% is_map/1 lets native code read the size without calling a function.
     none;
 next([Path | Map]) ->
     erts_internal:map_next(Path, Map, iterator);
