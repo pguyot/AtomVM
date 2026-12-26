@@ -501,6 +501,7 @@ compile_erlang(test_operands_kept)
 compile_erlang(test_large_integer_operands)
 compile_erlang(test_tuple_elements)
 compile_erlang(test_exact_compare_constant)
+compile_erlang(test_exact_equals_nested)
 compile_erlang(test_tuple_header_match)
 
 compile_erlang(ceilint)
@@ -1171,6 +1172,7 @@ set(erlang_test_beams
     test_large_integer_operands.beam
     test_tuple_elements.beam
     test_exact_compare_constant.beam
+    test_exact_equals_nested.beam
     test_tuple_header_match.beam
 
     ceilint.beam

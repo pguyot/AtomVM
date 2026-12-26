@@ -719,6 +719,113 @@ static TermCompareResult map_exact_equals(term t, term other, int size, GlobalCo
 // external terms) are delegated per pair to the generic comparator.
 static NOINLINE TermCompareResult term_exact_equals_general(term t, term other, GlobalContext *global);
 
+// An answer that is certain, or ExactEqualsUndecided.
+typedef enum
+{
+    ExactEqualsDifferent,
+    ExactEqualsSame,
+    ExactEqualsUndecided
+} ExactEqualsAnswer;
+
+static inline ExactEqualsAnswer exact_equals_shallow_answer(term t, term other)
+{
+    bool equal;
+    if (!term_exact_equals_shallow(t, other, &equal)) {
+        return ExactEqualsUndecided;
+    }
+    return equal ? ExactEqualsSame : ExactEqualsDifferent;
+}
+
+// How many elements of a tuple or of a list are compared by the functions below:
+// as many as term_exact_equals_shallow does. This bounds what is lost if the
+// general walk is needed after all.
+#define EXACT_EQUALS_ONE_LEVEL_MAX 8
+
+// Two lists that are not the same word.
+static ExactEqualsAnswer exact_equals_lists_one_level(term t, term other)
+{
+    ExactEqualsAnswer answer = ExactEqualsSame;
+    for (int i = 0; i < EXACT_EQUALS_ONE_LEVEL_MAX; i++) {
+        const term *t_ptr = term_get_list_ptr(t);
+        const term *other_ptr = term_get_list_ptr(other);
+        ExactEqualsAnswer head
+            = exact_equals_shallow_answer(t_ptr[LIST_HEAD_INDEX], other_ptr[LIST_HEAD_INDEX]);
+        if (head == ExactEqualsDifferent) {
+            return ExactEqualsDifferent;
+        }
+        if (head == ExactEqualsUndecided) {
+            // The lists can still differ further
+            answer = ExactEqualsUndecided;
+        }
+        t = t_ptr[LIST_TAIL_INDEX];
+        other = other_ptr[LIST_TAIL_INDEX];
+        if (t == other) {
+            return answer;
+        }
+        if (((t ^ other) & TERM_PRIMARY_MASK) != 0
+            || (t & TERM_PRIMARY_MASK) == TERM_PRIMARY_IMMED) {
+            // One list is longer, or the tails are two distinct immediates
+            return ExactEqualsDifferent;
+        }
+        if (!term_is_nonempty_list(t)) {
+            return ExactEqualsUndecided;
+        }
+    }
+    return ExactEqualsUndecided;
+}
+
+// Most pairs that term_exact_equals_shallow leaves are decided one level below:
+// {b_local, {b_literal, Name}, Arity}, or {Op, [{b_var, N} | _]}. This looks at
+// the elements of the elements, without recursion. The terms are both boxed or
+// both lists, and are not the same word.
+static NOINLINE ExactEqualsAnswer exact_equals_one_level(term t, term other)
+{
+    if (term_is_nonempty_list(t)) {
+        return exact_equals_lists_one_level(t, other);
+    }
+    const term *t_ptr = term_to_const_term_ptr(t);
+    const term *other_ptr = term_to_const_term_ptr(other);
+    if (t_ptr[0] != other_ptr[0] || (t_ptr[0] & TERM_BOXED_TAG_MASK) != TERM_BOXED_TUPLE) {
+        return ExactEqualsUndecided;
+    }
+    size_t arity = term_get_size_from_boxed_header(t_ptr[0]);
+    ExactEqualsAnswer answer = ExactEqualsSame;
+    if (arity > EXACT_EQUALS_ONE_LEVEL_MAX) {
+        arity = EXACT_EQUALS_ONE_LEVEL_MAX;
+        answer = ExactEqualsUndecided;
+    }
+    for (size_t i = 1; i <= arity; i++) {
+        term a = t_ptr[i];
+        term b = other_ptr[i];
+        if (a == b) {
+            continue;
+        }
+        ExactEqualsAnswer element = term_is_nonempty_list(a) && term_is_nonempty_list(b)
+            ? exact_equals_lists_one_level(a, b)
+            : exact_equals_shallow_answer(a, b);
+        if (element == ExactEqualsDifferent) {
+            return ExactEqualsDifferent;
+        }
+        if (element == ExactEqualsUndecided) {
+            // The tuples can still differ further
+            answer = ExactEqualsUndecided;
+        }
+    }
+    return answer;
+}
+
+// The general walk pushes all the elements on its stack, and is only for the
+// pairs that are not decided one level below. It is called from here and not from
+// the function above, which would keep its frame on the C stack.
+static inline TermCompareResult term_exact_equals_compound(term t, term other, GlobalContext *global)
+{
+    ExactEqualsAnswer answer = exact_equals_one_level(t, other);
+    if (answer != ExactEqualsUndecided) {
+        return answer == ExactEqualsSame ? TermEquals : TermLessThan;
+    }
+    return term_exact_equals_general(t, other, global);
+}
+
 static inline TermCompareResult term_exact_equals(term t, term other, GlobalContext *global)
 {
     // Stackless prefix for the dominant shallow cases (the Erlang compiler
@@ -726,11 +833,11 @@ static inline TermCompareResult term_exact_equals(term t, term other, GlobalCont
     // immediates/tags, and flat tuples whose element pairs resolve to
     // identical-or-immediate. Shared with the callers that run it inline
     // before deciding to call here at all (see term_exact_equals_shallow).
-    bool shallow;
-    if (term_exact_equals_shallow(t, other, &shallow)) {
-        return shallow ? TermEquals : TermLessThan;
+    ExactEqualsAnswer answer = exact_equals_shallow_answer(t, other);
+    if (answer != ExactEqualsUndecided) {
+        return answer == ExactEqualsSame ? TermEquals : TermLessThan;
     }
-    return term_exact_equals_general(t, other, global);
+    return term_exact_equals_compound(t, other, global);
 }
 
 static NOINLINE TermCompareResult term_exact_equals_general(term t, term other, GlobalContext *global)
@@ -2201,7 +2308,7 @@ static NOINLINE int flat_map_scan(const term *keys, size_t size, term key, Globa
             // rejects, identical elements accept, and a differing element
             // pair with an immediate on either side rejects (immediates are
             // exactly equal only to themselves). Only a differing pair of
-            // boxed/list elements needs the full comparison.
+            // boxed/list elements needs to be looked into.
             const term *key_ptr = term_to_const_term_ptr(key);
             const term *k_ptr = term_to_const_term_ptr(k);
             if (key_ptr[0] != k_ptr[0]) {
@@ -2219,8 +2326,7 @@ static NOINLINE int flat_map_scan(const term *keys, size_t size, term key, Globa
                 continue;
             }
         }
-        TermCompareResult result = term_compare(
-            key, k, (TermCompareOpts) (TermCompareExact | TermCompareEqualOnly), global);
+        TermCompareResult result = term_exact_equals_compound(key, k, global);
         if (result == TermEquals) {
             return (int) i - 1;
         } else if (UNLIKELY(result == TermCompareMemoryAllocFail)) {
