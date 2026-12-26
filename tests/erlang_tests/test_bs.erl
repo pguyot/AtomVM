@@ -119,6 +119,7 @@ start() ->
     ok = test_negative_dynamic_size(),
     ok = test_oversized_dynamic_size(),
     ok = test_construction_size_overflow(),
+    ok = test_construction_size_not_small(),
     ok = test_wide_integer_construction(),
     ok = test_float(),
 
@@ -1147,25 +1148,55 @@ test_oversized_dynamic_size() ->
 % Construction (bs_create_bin) with a size whose scaling by the segment unit
 % wraps must fail rather than silently truncate: (1 bsl 58) * 64 wraps to 0 on a
 % 64-bit target, so without an overflow check the source-capacity test and the
-% allocation size would both be bypassed. BEAM raises system_limit; AtomVM may
-% raise system_limit or badarg for the binary-source case, so accept either.
+% allocation size would both be bypassed.
 test_construction_size_overflow() ->
-    ok = expect_construction_error(fun() -> make_bin_unit64(id(<<>>), id(1 bsl 58)) end),
-    ok = expect_construction_error(fun() -> make_bin_unit64(id(<<1>>), id(1 bsl 58)) end),
-    ok = expect_construction_error(fun() -> make_int_unit64(id(0), id(1 bsl 58)) end),
-    ok = expect_construction_error(fun() -> make_int_unit64(id(0), id(1 bsl 62)) end),
+    ok = expect_error(fun() -> make_bin_unit64(id(<<>>), id(1 bsl 58)) end, system_limit),
+    ok = expect_error(fun() -> make_bin_unit64(id(<<1>>), id(1 bsl 58)) end, system_limit),
+    ok = expect_error(fun() -> make_int_unit64(id(0), id(1 bsl 58)) end, system_limit),
+    ok = expect_error(fun() -> make_int_unit64(id(0), id(1 bsl 62)) end, system_limit),
+    ok = expect_error(fun() -> make_bin_unit64(id(<<1>>), id(-1)) end, badarg),
+    ok = expect_error(fun() -> make_int_unit64(id(0), id(-1)) end, badarg),
     ok.
 
 make_bin_unit64(B, N) -> <<B:N/binary-unit:64>>.
 make_int_unit64(V, N) -> <<V:N/integer-unit:64>>.
 
-expect_construction_error(Fun) ->
-    try Fun() of
-        R -> {unexpected, R}
-    catch
-        error:badarg -> ok;
-        error:system_limit -> ok
+% Construction with a size that is not a small integer is system_limit if the size
+% is positive and badarg if it is negative. In a guard, it fails. Small integers
+% have 60 bits on 64-bit targets and 28 bits on 32-bit ones.
+test_construction_size_not_small() ->
+    TooLarge = [1 bsl 59, (1 bsl 63) - 1, 1 bsl 63, 1 bsl 64, 1 bsl 80],
+    Negative = [-1, -(1 bsl 59) - 1, -(1 bsl 63), -(1 bsl 63) - 1, -(1 bsl 80)],
+    ok = expect_size_error(TooLarge, system_limit),
+    ok = expect_size_error(Negative, badarg),
+    case erlang:system_info(wordsize) of
+        4 ->
+            ok = expect_size_error([1 bsl 27, 1 bsl 31, 1 bsl 32], system_limit),
+            ok = expect_size_error([-(1 bsl 27) - 1, -(1 bsl 31) - 1], badarg);
+        8 ->
+            ok
     end.
+
+expect_size_error([], _Reason) ->
+    ok;
+expect_size_error([Size | Tail], Reason) ->
+    N = id(Size),
+    Bin = id(<<"foo">>),
+    ok = expect_error(fun() -> <<0:N>> end, Reason),
+    ok = expect_error(fun() -> <<0:N/integer-unit:8>> end, Reason),
+    ok = expect_error(fun() -> <<Bin/binary, 0:N>> end, Reason),
+    ok = expect_error(fun() -> <<Bin:N/binary>> end, Reason),
+    ok = expect_error(fun() -> <<Bin:N/bitstring>> end, Reason),
+    ok = expect_error(fun() -> <<Bin/binary, Bin:N/binary>> end, Reason),
+    no_match = match_int_of_size(N),
+    no_match = match_bin_of_size(Bin, N),
+    expect_size_error(Tail, Reason).
+
+match_int_of_size(N) when <<0:N>> =:= <<>> -> match;
+match_int_of_size(_N) -> no_match.
+
+match_bin_of_size(Bin, N) when <<Bin:N/binary>> =:= <<>> -> match;
+match_bin_of_size(_Bin, _N) -> no_match.
 
 % Integers narrower than the field but wider than 64 bits must sign-extend a
 % negative value (fill the high bits with 1s), not zero-extend it, and this must

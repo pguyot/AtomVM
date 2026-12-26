@@ -2737,8 +2737,7 @@ first_pass_bs_create_bin_compute_size(
     integer, Src, Size, SegmentUnit, Fail, AccLiteralSize0, AccSizeReg0, MMod, MSt0, State0
 ) ->
     MSt1 = verify_is_any_integer(Src, Fail, MMod, MSt0),
-    MSt2 = verify_is_integer(Size, Fail, MMod, MSt1),
-    {MSt3, SizeValue} = term_to_int(Size, 0, MMod, MSt2),
+    {MSt3, SizeValue} = segment_size_to_int(Size, Fail, MMod, MSt1),
     MSt5 =
         if
             is_integer(SizeValue) andalso SizeValue > 0 ->
@@ -2765,8 +2764,7 @@ first_pass_bs_create_bin_compute_size(
 first_pass_bs_create_bin_compute_size(
     string, _Src, Size, SegmentUnit, Fail, AccLiteralSize0, AccSizeReg0, MMod, MSt1, State0
 ) ->
-    MSt2 = verify_is_integer(Size, Fail, MMod, MSt1),
-    {MSt3, SizeValue} = term_to_int(Size, 0, MMod, MSt2),
+    {MSt3, SizeValue} = segment_size_to_int(Size, Fail, MMod, MSt1),
     MSt5 =
         if
             is_integer(SizeValue) andalso SizeValue > 0 ->
@@ -2809,9 +2807,12 @@ first_pass_bs_create_bin_compute_size(
     MSt1 = verify_is_bitstring(Src, Fail, MMod, MSt0),
     {MSt2, Reg0} = MMod:copy_to_native_register(MSt1, Size),
     {MSt3, Reg1} = MMod:copy_to_native_register(MSt2, Src),
-    {MSt4, Reg2} = term_bit_size({free, Reg1}, MMod, MSt3),
+    {MSt4a, Reg2} = term_bit_size({free, Reg1}, MMod, MSt3),
+    % This is not in the block below, as the size of a block is limited
+    MSt4 = verify_is_segment_size_or_all(Reg0, Fail, MMod, MSt4a),
     MSt5 = MMod:if_block(MSt4, {{free, Reg0}, '!=', ?ALL_ATOM}, fun(BSt0) ->
-        {BSt1, SizeReg} = term_to_int(Size, Fail, MMod, BSt0),
+        {BSt1a, SizeTermReg} = MMod:move_to_native_register(BSt0, Size),
+        {BSt1, SizeReg} = MMod:shift_right_arith(BSt1a, {free, SizeTermReg}, 4),
         BSt3 = scale_size_by_unit_raising(SizeReg, SegmentUnit, Fail, MMod, BSt1),
         BSt4 = cond_raise_badarg_or_jump_to_fail_label(
             {Reg2, '<', SizeReg}, Fail, MMod, BSt3
@@ -4555,7 +4556,57 @@ scale_size_by_unit(SizeReg, Unit, Fail, MMod, MSt0) ->
         end,
     MMod:mul(MSt2, SizeReg, Unit).
 
-% As scale_size_by_unit, but raising for negative or overflow.
+%% @doc Get the value of the size of a segment that is constructed. If it is not a
+%% small integer, jump to the fail label or raise an error.
+segment_size_to_int(Size, Fail, MMod, MSt0) when is_integer(Size) ->
+    MSt1 = verify_is_integer(Size, Fail, MMod, MSt0),
+    term_to_int(Size, Fail, MMod, MSt1);
+segment_size_to_int(Size, Fail, MMod, MSt0) when Fail > 0 ->
+    term_to_int(Size, Fail, MMod, MSt0);
+segment_size_to_int(Size, 0, MMod, MSt0) ->
+    {MSt1, Reg} = MMod:move_to_native_register(MSt0, Size),
+    MSt2 = MMod:if_block(
+        MSt1, {Reg, '&', ?TERM_IMMED_TAG_MASK, '!=', ?TERM_INTEGER_TAG}, fun(BSt0) ->
+            raise_segment_size_error(Reg, MMod, BSt0)
+        end
+    ),
+    MMod:shift_right_arith(MSt2, {free, Reg}, 4).
+
+%% @doc As above, for a size in a native register that can also be the atom all.
+verify_is_segment_size_or_all(Reg, Fail, MMod, MSt0) ->
+    MMod:if_block(
+        MSt0, {Reg, '&', ?TERM_IMMED_TAG_MASK, '!=', ?TERM_INTEGER_TAG}, fun(BSt0) ->
+            case Fail of
+                0 ->
+                    MMod:if_block(BSt0, {Reg, '!=', ?ALL_ATOM}, fun(BSt1) ->
+                        raise_segment_size_error(Reg, MMod, BSt1)
+                    end);
+                _ ->
+                    cond_jump_to_label({Reg, '!=', ?ALL_ATOM}, Fail, MMod, BSt0)
+            end
+        end
+    ).
+
+%% @doc Raise the error for a size of a segment that is not a small integer:
+%% system_limit if it is a larger one, as no binary can have this size, and badarg
+%% otherwise. Reg is modified.
+raise_segment_size_error(Reg, MMod, MSt0) ->
+    MSt1 = MMod:if_else_block(
+        MSt0,
+        {Reg, '&', ?TERM_PRIMARY_MASK, '!=', ?TERM_PRIMARY_BOXED},
+        fun(BSt0) -> BSt0 end,
+        fun(BSt0) ->
+            {BSt1, Reg} = MMod:and_(BSt0, {free, Reg}, ?TERM_PRIMARY_CLEAR_MASK),
+            BSt2 = MMod:move_array_element(BSt1, Reg, 0, Reg),
+            {BSt3, Reg} = MMod:and_(BSt2, {free, Reg}, ?TERM_BOXED_TAG_MASK),
+            MMod:if_block(BSt3, {Reg, '==', ?TERM_BOXED_POSITIVE_INTEGER}, fun(BSt4) ->
+                raise_system_limit(MMod, BSt4)
+            end)
+        end
+    ),
+    MMod:call_primitive_last(MSt1, ?PRIM_RAISE_ERROR, [ctx, jit_state, offset, ?BADARG_ATOM]).
+
+% As scale_size_by_unit, but raising badarg for negative and system_limit for overflow.
 scale_size_by_unit_raising(SizeReg, Unit, Fail, MMod, MSt0) ->
     MSt1 = cond_raise_badarg_or_jump_to_fail_label({SizeReg, '<', 0}, Fail, MMod, MSt0),
     {_MinSmall, MaxSmall} = small_integer_bounds(MMod),
@@ -4566,9 +4617,15 @@ scale_size_by_unit_raising(SizeReg, Unit, Fail, MMod, MSt0) ->
                 MSt1;
             true ->
                 {MSt1a, MaxReg} = MMod:move_to_native_register(MSt1, MaxSize),
-                cond_raise_badarg_or_jump_to_fail_label(
-                    {{free, MaxReg}, '<', SizeReg}, Fail, MMod, MSt1a
-                )
+                TooLarge = {{free, MaxReg}, '<', SizeReg},
+                case Fail of
+                    0 ->
+                        MMod:if_block(MSt1a, TooLarge, fun(BSt0) ->
+                            raise_system_limit(MMod, BSt0)
+                        end);
+                    _ ->
+                        cond_jump_to_label(TooLarge, Fail, MMod, MSt1a)
+                end
         end,
     MMod:mul(MSt2, SizeReg, Unit).
 

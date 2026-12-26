@@ -269,6 +269,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed the JIT compiler failing on functions that match a tuple and read many of its elements into x
   registers from x16 on, for lack of native registers: as few as 4 on armv6m, and 5 on x86_64, riscv32
   and riscv64
+- Fixed the construction of a binary with a segment whose size is positive but too large, which raised
+  `badarg` instead of `system_limit`: `<<0:N>>` where `N` is at least `1 bsl 59`, or `1 bsl 27` on
+  32-bit targets
 
 ## [0.7.0-beta.0] - 2026-09-28
 
