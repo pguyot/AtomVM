@@ -223,14 +223,21 @@ monitor_flood(Target) ->
     Mon = monitor(process, Target),
     demonitor(Mon),
     register(monitor_flood_started, self()),
-    monitor_flood_loop(Target).
+    % The number of signals is limited: taking a sample walks all those that Target did not process
+    % yet. Without a limit, more can come during a sample than during the previous one, and sampling
+    % may never end if Target gets less cpu time, as it can happen with valgrind.
+    monitor_flood_loop(Target, 5000).
 
-monitor_flood_loop(Target) ->
+monitor_flood_loop(_Target, 0) ->
+    receive
+        stop -> ok
+    end;
+monitor_flood_loop(Target, N) ->
     Mon = monitor(process, Target),
     demonitor(Mon),
     receive
         stop -> ok
-    after 0 -> monitor_flood_loop(Target)
+    after 0 -> monitor_flood_loop(Target, N - 1)
     end.
 
 sample_empty_message_queue(_Self, 0) ->
@@ -250,24 +257,15 @@ test_message_queue_len_alias() ->
 alias_queue_receiver() ->
     Self = self(),
     Alias = alias(),
-    % the arrival flag must not touch the receiver's queue: receiving would
-    % convert the pending alias messages before the count under test is taken
-    Sender = spawn_opt(
-        fun() ->
-            Alias ! m1,
-            Alias ! m2,
-            Self ! direct,
-            register(alias_queue_sender_done, self()),
-            receive
-                quit -> ok
-            end
-        end,
-        []
-    ),
-    ok = wait_registered(alias_queue_sender_done, 1000000),
+    % The messages must be counted before anything is received: receiving would convert the pending
+    % alias messages. The process sends them to itself because it cannot know, without receiving,
+    % that the messages of another process are in its queue: BEAM may not count those sent to an
+    % alias until the process is scheduled again.
+    Alias ! m1,
+    Alias ! m2,
+    Self ! direct,
     {message_queue_len, 3} = process_info(Self, message_queue_len),
     [{message_queue_len, 3}] = process_info(Self, [message_queue_len]),
-    Sender ! quit,
     m1 =
         receive
             First -> First
