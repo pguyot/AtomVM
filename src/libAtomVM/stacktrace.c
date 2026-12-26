@@ -102,6 +102,23 @@ static bool location_sets_append(GlobalContext *global, Module *mod, const uint8
     return true;
 }
 
+// Offset in the code of a call, to find its function and its line, from the offset of
+// a cp, which is the one of what follows the call. In native code, this can be the
+// first instruction of the next line. In bytecode, the offset of a line is the one
+// after its opcode, so this cannot be the one of the next line. With wasm, a cp has
+// the number of a label.
+static size_t stacktrace_call_offset(const Module *mod, size_t return_offset)
+{
+#if !defined(AVM_NO_JIT) && !defined(JIT_JUMPTABLE_IS_DATA)
+    if (mod->native_code != NULL) {
+        return return_offset - 1;
+    }
+#else
+    UNUSED(mod);
+#endif
+    return return_offset;
+}
+
 term stacktrace_create_raw(Context *ctx, Module *mod, size_t current_offset)
 {
     return stacktrace_create_raw_mfa(ctx, mod, current_offset, UNDEFINED_ATOM, UNDEFINED_ATOM, 0);
@@ -180,7 +197,7 @@ term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset,
                     uint32_t line;
                     const uint8_t *filename;
                     size_t filename_len;
-                    if (LIKELY(module_find_line(cp_mod, (unsigned int) mod_offset, &line, &filename_len, &filename))) {
+                    if (LIKELY(module_find_line(cp_mod, stacktrace_call_offset(cp_mod, mod_offset), &line, &filename_len, &filename))) {
                         if (!location_sets_append(ctx->global, cp_mod, filename, filename_len, &filename_lens, &locations, &num_locations)) {
                             return exception_class;
                         }
@@ -315,7 +332,7 @@ term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset,
 
                 term frame_info = term_alloc_tuple(2, &ctx->heap);
                 term_put_tuple_element(frame_info, 0, term_from_int(cp_mod->module_index));
-                term_put_tuple_element(frame_info, 1, term_from_int(mod_offset));
+                term_put_tuple_element(frame_info, 1, term_from_int(stacktrace_call_offset(cp_mod, mod_offset)));
 
                 raw_stacktrace = term_list_prepend(frame_info, raw_stacktrace, &ctx->heap);
             }
