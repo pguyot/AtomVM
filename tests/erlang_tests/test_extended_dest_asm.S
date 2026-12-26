@@ -28,6 +28,9 @@
 %% which are extended registers, A in x17, B in x1 and C in x16, and return
 %% {Result, A, B, C, X15}. Where the type of A has to be tested first, this is done
 %% in x0, which has a copy of it. Match contexts are in x1.
+%%
+%% Operands have no type here, as each version of the compiler only accepts its own
+%% representation of types: test_extended_dest has functions for typed operands.
 
 {module, test_extended_dest_asm}.
 
@@ -36,12 +39,6 @@
     {abs_18, 18},
     {add_3, 3},
     {add_18, 18},
-    {typed_add_3, 3},
-    {typed_add_18, 18},
-    {typed_div_3, 3},
-    {typed_div_18, 18},
-    {byte_size_3, 3},
-    {byte_size_18, 18},
     {binary_part_3, 3},
     {binary_part_18, 18},
     {assoc_3, 3},
@@ -116,97 +113,6 @@ return.
 {move, {x, 20}, {x, 18}}.
 {test_heap, 6, 19}.
 {put_tuple2, {x, 0}, {list, [{x, 18}, {x, 17}, {x, 1}, {x, 16}, {x, 15}]}}.
-return.
-
-{function, typed_add_3, 3, 10}.
-{label, 9}.
-{func_info, {atom, test_extended_dest_asm}, {atom, typed_add_3}, 3}.
-{label, 10}.
-{test, is_integer, {f, 11}, [{x, 0}]}.
-{test, is_integer, {f, 11}, [{x, 1}]}.
-{gc_bif, '+', {f, 0}, 3, [{tr, {x, 0}, {t_integer, {-1000, 1000}}}, {tr, {x, 1}, {t_integer, {-1000, 1000}}}], {x, 16}}.
-{move, {x, 16}, {x, 3}}.
-{test_heap, 5, 4}.
-{put_tuple2, {x, 0}, {list, [{x, 3}, {x, 0}, {x, 1}, {x, 2}]}}.
-return.
-{label, 11}.
-{move, {atom, no_match}, {x, 0}}.
-return.
-
-{function, typed_add_18, 18, 13}.
-{label, 12}.
-{func_info, {atom, test_extended_dest_asm}, {atom, typed_add_18}, 18}.
-{label, 13}.
-{test, is_integer, {f, 14}, [{x, 0}]}.
-{test, is_integer, {f, 14}, [{x, 1}]}.
-{move, {x, 0}, {x, 17}}.
-{gc_bif, '+', {f, 0}, 18, [{tr, {x, 17}, {t_integer, {-1000, 1000}}}, {tr, {x, 1}, {t_integer, {-1000, 1000}}}], {x, 20}}.
-{move, {x, 20}, {x, 18}}.
-{test_heap, 6, 19}.
-{put_tuple2, {x, 0}, {list, [{x, 18}, {x, 17}, {x, 1}, {x, 16}, {x, 15}]}}.
-return.
-{label, 14}.
-{move, {atom, no_match}, {x, 0}}.
-return.
-
-{function, typed_div_3, 3, 16}.
-{label, 15}.
-{func_info, {atom, test_extended_dest_asm}, {atom, typed_div_3}, 3}.
-{label, 16}.
-{test, is_integer, {f, 17}, [{x, 0}]}.
-{test, is_integer, {f, 17}, [{x, 1}]}.
-{gc_bif, 'div', {f, 0}, 3, [{tr, {x, 0}, {t_integer, {-1000, 1000}}}, {tr, {x, 1}, {t_integer, {-1000, 1000}}}], {x, 16}}.
-{move, {x, 16}, {x, 3}}.
-{test_heap, 5, 4}.
-{put_tuple2, {x, 0}, {list, [{x, 3}, {x, 0}, {x, 1}, {x, 2}]}}.
-return.
-{label, 17}.
-{move, {atom, no_match}, {x, 0}}.
-return.
-
-{function, typed_div_18, 18, 19}.
-{label, 18}.
-{func_info, {atom, test_extended_dest_asm}, {atom, typed_div_18}, 18}.
-{label, 19}.
-{test, is_integer, {f, 20}, [{x, 0}]}.
-{test, is_integer, {f, 20}, [{x, 1}]}.
-{move, {x, 0}, {x, 17}}.
-{gc_bif, 'div', {f, 0}, 18, [{tr, {x, 17}, {t_integer, {-1000, 1000}}}, {tr, {x, 1}, {t_integer, {-1000, 1000}}}], {x, 20}}.
-{move, {x, 20}, {x, 18}}.
-{test_heap, 6, 19}.
-{put_tuple2, {x, 0}, {list, [{x, 18}, {x, 17}, {x, 1}, {x, 16}, {x, 15}]}}.
-return.
-{label, 20}.
-{move, {atom, no_match}, {x, 0}}.
-return.
-
-{function, byte_size_3, 3, 22}.
-{label, 21}.
-{func_info, {atom, test_extended_dest_asm}, {atom, byte_size_3}, 3}.
-{label, 22}.
-{test, is_binary, {f, 23}, [{x, 0}]}.
-{gc_bif, byte_size, {f, 0}, 3, [{tr, {x, 0}, {t_bitstring, 8, false}}], {x, 16}}.
-{move, {x, 16}, {x, 3}}.
-{test_heap, 5, 4}.
-{put_tuple2, {x, 0}, {list, [{x, 3}, {x, 0}, {x, 1}, {x, 2}]}}.
-return.
-{label, 23}.
-{move, {atom, no_match}, {x, 0}}.
-return.
-
-{function, byte_size_18, 18, 25}.
-{label, 24}.
-{func_info, {atom, test_extended_dest_asm}, {atom, byte_size_18}, 18}.
-{label, 25}.
-{test, is_binary, {f, 26}, [{x, 0}]}.
-{move, {x, 0}, {x, 17}}.
-{gc_bif, byte_size, {f, 0}, 18, [{tr, {x, 17}, {t_bitstring, 8, false}}], {x, 20}}.
-{move, {x, 20}, {x, 18}}.
-{test_heap, 6, 19}.
-{put_tuple2, {x, 0}, {list, [{x, 18}, {x, 17}, {x, 1}, {x, 16}, {x, 15}]}}.
-return.
-{label, 26}.
-{move, {atom, no_match}, {x, 0}}.
 return.
 
 {function, binary_part_3, 3, 28}.

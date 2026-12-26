@@ -47,15 +47,6 @@ run() ->
         [
             {fun ?ASM:abs_3/3, fun ?ASM:abs_18/18, fun integers/1, fun(A, _, _) -> abs(A) end},
             {fun ?ASM:add_3/3, fun ?ASM:add_18/18, fun integers/1, fun(A, B, _) -> A + B end},
-            {fun ?ASM:typed_add_3/3, fun ?ASM:typed_add_18/18, fun small_integers/1, fun(A, B, _) ->
-                A + B
-            end},
-            {fun ?ASM:typed_div_3/3, fun ?ASM:typed_div_18/18, fun small_integers/1, fun(A, B, _) ->
-                A div B
-            end},
-            {fun ?ASM:byte_size_3/3, fun ?ASM:byte_size_18/18, fun binary/1, fun(A, _, _) ->
-                byte_size(A)
-            end},
             {fun ?ASM:binary_part_3/3, fun ?ASM:binary_part_18/18, fun binary_and_part/1, fun(
                 A, B, C
             ) ->
@@ -82,6 +73,16 @@ run() ->
                 <<A/binary, 7:16>>
             end}
         ]
+    ),
+    each(
+        fun({Live16, Args, Expected}) ->
+            ok = typed_loop(?ITERATIONS, Live16, Args, Expected)
+        end,
+        [
+            {fun typed_add/16, fun small_integers/1, fun(A, B, _) -> A + B end},
+            {fun typed_div/16, fun small_integers/1, fun(A, B, _) -> A div B end},
+            {fun typed_byte_size/16, fun binary/1, fun(A, _, _) -> byte_size(A) end}
+        ]
     ).
 
 loop(0, _Live3, _Live18, _Args, _Expected) ->
@@ -101,6 +102,37 @@ loop(I, Live3, Live18, Args, Expected) ->
     true = Result18 =:= {Expected(A, B, C), A, B, C, X15},
     {A, B, C} = Args(I),
     loop(I - 1, Live3, Live18, Args, Expected).
+
+typed_loop(0, _Live16, _Args, _Expected) ->
+    ok;
+typed_loop(I, Live16, Args, Expected) ->
+    {A, B, C} = Args(I),
+    garbage(I rem 23),
+    Result = Live16(A, B, C, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15),
+    garbage(300),
+    true = Result =:= {Expected(A, B, C), A, B, C, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
+    {A, B, C} = Args(I),
+    typed_loop(I - 1, Live16, Args, Expected).
+
+%% The compiler knows the types of the operands from the guards. As all 16 arguments
+%% are still needed after the operation, its result is written to x16.
+typed_add(A, B, C, X3, X4, X5, X6, X7, X8, X9, X10, X11, X12, X13, X14, X15) when
+    is_integer(A), -1000 =< A, A =< 1000, is_integer(B), -1000 =< B, B =< 1000
+->
+    R = A + B,
+    {R, A, B, C, X3, X4, X5, X6, X7, X8, X9, X10, X11, X12, X13, X14, X15}.
+
+typed_div(A, B, C, X3, X4, X5, X6, X7, X8, X9, X10, X11, X12, X13, X14, X15) when
+    is_integer(A), -1000 =< A, A =< 1000, is_integer(B), -1000 =< B, B =< 1000
+->
+    R = A div B,
+    {R, A, B, C, X3, X4, X5, X6, X7, X8, X9, X10, X11, X12, X13, X14, X15}.
+
+typed_byte_size(A, B, C, X3, X4, X5, X6, X7, X8, X9, X10, X11, X12, X13, X14, X15) when
+    is_binary(A)
+->
+    R = byte_size(A),
+    {R, A, B, C, X3, X4, X5, X6, X7, X8, X9, X10, X11, X12, X13, X14, X15}.
 
 %% Small integers as well as others that do not fit in a term
 integers(I) -> {integer(I), integer(I + 1), {c, I}}.
