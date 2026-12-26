@@ -278,6 +278,7 @@ compile_erlang(test_put_map_gc)
 compile_erlang(test_live_regs_gc)
 compile_erlang(test_literal_load)
 compile_erlang(test_build_terms)
+compile_erlang(test_stack_frames)
 compile_erlang(test_update_record_inplace)
 compile_erlang(test_update_record_rebuild)
 compile_erlang(test_update_record_reuse)
@@ -947,6 +948,7 @@ set(erlang_test_beams
     test_live_regs_gc.beam
     test_literal_load.beam
     test_build_terms.beam
+    test_stack_frames.beam
     test_update_record_inplace.beam
     test_update_record_rebuild.beam
     test_update_record_reuse.beam

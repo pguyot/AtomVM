@@ -150,6 +150,9 @@
     %% never observed before being overwritten. emit_pass skips them
     %% entirely — smaller and faster code on every backend.
     dead_moves = #{} :: #{non_neg_integer() => true},
+    %% Whether the register that has the continuation of the function has been loaded
+    %% from the frame that the current instruction pops, see pop_continuation/4
+    continuation_loaded = false :: boolean(),
     %% Mask of the x registers that are read from every label, from
     %% jit_liveness:analysis/1 (see live_at_label/3).
     live_masks = #{} :: #{non_neg_integer() => non_neg_integer()},
@@ -704,7 +707,7 @@ emit_pass(
     case (not HotCapable) andalso tail_cache_find(TailCacheKey0, TC) of
         false ->
             Offset0 = MMod:offset(MSt0),
-            MSt1 = MMod:move_to_cp(MSt0, {y_reg, NWords}),
+            {MSt1, State0a} = pop_continuation(MMod, MSt0, NWords, State0),
             % The saved cp occupies one stack slot on 64-bit, two on 32-bit.
             MSt2 = MMod:increment_sp(MSt1, NWords + (8 div MMod:word_size())),
             TailCacheKey1 = {op_call_only, Label, Live},
@@ -717,12 +720,12 @@ emit_pass(
                 false ->
                     Offset1 = MMod:offset(MSt2),
                     MSt3 = MMod:call_only_or_schedule_next(MSt2, Label, Live),
-                    State1 = State0#state{
+                    State1 = State0a#state{
                         tail_cache = tail_cache_store(TailCacheKey1, Offset1, TC0)
                     };
                 {TailCacheKey1, Offset1} ->
                     MSt3 = MMod:jump_to_offset(MSt2, Offset1),
-                    State1 = State0#state{tail_cache = TC0}
+                    State1 = State0a#state{tail_cache = TC0}
             end;
         {TailCacheKey0, Offset0} ->
             MSt3 = MMod:jump_to_offset(MSt0, Offset0),
@@ -828,10 +831,9 @@ emit_pass(<<?OP_ALLOCATE, Rest0/binary>>, MMod, MSt0, State0) ->
     {StackNeed, Rest1} = decode_literal(Rest0),
     {Live, Rest2} = decode_literal(Rest1),
     ?TRACE("OP_ALLOCATE ~p, ~p\n", [StackNeed, Live]),
-    MSt1 = op_allocate(MMod, MSt0, StackNeed, 0, Live),
-    MSt2 = set_frame_state(MMod, MSt1, framed),
-    ?ASSERT_ALL_NATIVE_FREE(MSt2),
-    emit_pass(Rest2, MMod, MSt2, State0#state{frame = framed});
+    {MSt1, Rest3} = op_allocate(MMod, MSt0, StackNeed, 0, Live, Rest2, State0),
+    ?ASSERT_ALL_NATIVE_FREE(MSt1),
+    emit_pass(Rest3, MMod, MSt1, State0#state{frame = framed});
 % 13
 emit_pass(<<?OP_ALLOCATE_HEAP, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
@@ -840,10 +842,9 @@ emit_pass(<<?OP_ALLOCATE_HEAP, Rest0/binary>>, MMod, MSt0, State0) ->
     {HeapNeed, Rest2} = decode_allocator_list(MMod, Rest1),
     {Live, Rest3} = decode_literal(Rest2),
     ?TRACE("OP_ALLOCATE_HEAP ~p, ~p, ~p\n", [StackNeed, HeapNeed, Live]),
-    MSt1 = op_allocate(MMod, MSt0, StackNeed, HeapNeed, Live),
-    MSt2 = set_frame_state(MMod, MSt1, framed),
-    ?ASSERT_ALL_NATIVE_FREE(MSt2),
-    emit_pass(Rest3, MMod, MSt2, State0#state{frame = framed});
+    {MSt1, Rest4} = op_allocate(MMod, MSt0, StackNeed, HeapNeed, Live, Rest3, State0),
+    ?ASSERT_ALL_NATIVE_FREE(MSt1),
+    emit_pass(Rest4, MMod, MSt1, State0#state{frame = framed});
 % 16
 emit_pass(<<?OP_TEST_HEAP, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
@@ -860,11 +861,11 @@ emit_pass(<<?OP_DEALLOCATE, Rest0/binary>>, MMod, MSt0, State0) ->
     {NWords, Rest1} = decode_literal(Rest0),
     ?TRACE("OP_DEALLOCATE ~p\n", [NWords]),
     %% Heap fragments are not merged here, see op_allocate/5.
-    MSt1a = MMod:move_to_cp(MSt0, {y_reg, NWords}),
+    {MSt1a, State1} = pop_continuation(MMod, MSt0, NWords, State0),
     MSt1 = MMod:increment_sp(MSt1a, NWords + (8 div MMod:word_size())),
     MSt2 = set_frame_state(MMod, MSt1, frameless),
     ?ASSERT_ALL_NATIVE_FREE(MSt2),
-    emit_pass(Rest1, MMod, MSt2, State0#state{frame = frameless});
+    emit_pass(Rest1, MMod, MSt2, State1#state{frame = frameless});
 % 19
 emit_pass(<<?OP_RETURN, Rest/binary>>, MMod, MSt0a, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0a),
@@ -1416,13 +1417,28 @@ emit_pass(
             Rest2 = skip_compact_term(Rest1),
             emit_pass(Rest2, MMod, MSt0, State0);
         false ->
-            {MSt1, Source, Rest1} = decode_compact_term(Rest0, MMod, MSt0, State0),
-            {MSt2, Dest, Rest2} = decode_dest(Rest1, MMod, MSt1),
-            ?TRACE("OP_MOVE ~p, ~p\n", [Source, Dest]),
-            MSt3 = MMod:move_to_vm_register(MSt2, Source, Dest),
-            MSt4 = MMod:free_native_registers(MSt3, [Source, Dest]),
-            ?ASSERT_ALL_NATIVE_FREE(MSt4),
-            emit_pass(Rest2, MMod, MSt4, State0)
+            case collect_stack_moves(Rest0, MMod, State0) of
+                {stores, Stores, Rest1} ->
+                    ?TRACE("OP_MOVE, stores ~p\n", [Stores]),
+                    MSt1 = MMod:store_y_registers(MSt0, Stores, none),
+                    ?ASSERT_ALL_NATIVE_FREE(MSt1),
+                    emit_pass(Rest1, MMod, MSt1, State0);
+                {loads, Loads, LrSlot, Rest1} ->
+                    ?TRACE("OP_MOVE, loads ~p, continuation ~p\n", [Loads, LrSlot]),
+                    MSt1 = MMod:load_y_registers(MSt0, Loads, LrSlot),
+                    ?ASSERT_ALL_NATIVE_FREE(MSt1),
+                    emit_pass(Rest1, MMod, MSt1, State0#state{
+                        continuation_loaded = LrSlot =/= none
+                    });
+                false ->
+                    {MSt1, Source, Rest1} = decode_compact_term(Rest0, MMod, MSt0, State0),
+                    {MSt2, Dest, Rest2} = decode_dest(Rest1, MMod, MSt1),
+                    ?TRACE("OP_MOVE ~p, ~p\n", [Source, Dest]),
+                    MSt3 = MMod:move_to_vm_register(MSt2, Source, Dest),
+                    MSt4 = MMod:free_native_registers(MSt3, [Source, Dest]),
+                    ?ASSERT_ALL_NATIVE_FREE(MSt4),
+                    emit_pass(Rest2, MMod, MSt4, State0)
+            end
     end;
 % 65
 emit_pass(<<?OP_GET_LIST, Rest0/binary>>, MMod, MSt0, State0) ->
@@ -6344,8 +6360,37 @@ alloc_tuple(MMod, MSt0, Size) ->
 %% eager heap-fragment compaction, which keeps the check a single compare. The
 %% fragments are merged by the next garbage collection, by a receive, or where
 %% the process runs out of reductions (see jit_merge_fragments in jit.c).
-op_allocate(MMod, MSt0, StackNeed, HeapNeed, Live) when is_integer(HeapNeed) ->
-    case erlang:function_exported(MMod, allocate_frame_fast, 2) andalso StackNeed < 500 of
+%%
+%% Rest is what follows the instruction. The stores to the y registers of the frame
+%% that it starts with are also done here, as they are adjacent to the one of the
+%% continuation. The frame is then complete on both paths, but for this store, that
+%% is done where they meet: the primitive has stored the continuation too, and the
+%% register that has it is the same after the call.
+op_allocate(MMod, MSt0, StackNeed, HeapNeed, Live, Rest0, State) ->
+    {Stores, Rest1} =
+        case erlang:function_exported(MMod, store_y_registers, 3) of
+            true -> collect_y_stores(Rest0, State, []);
+            false -> {[], Rest0}
+        end,
+    WithContinuation =
+        inline_allocate(MMod, StackNeed, HeapNeed) andalso
+            lists:keymember(StackNeed - 1, 1, Stores),
+    MSt1 = op_allocate(MMod, MSt0, StackNeed, HeapNeed, Live, WithContinuation),
+    MSt2 = set_frame_state(MMod, MSt1, framed),
+    MSt3 =
+        case Stores of
+            [] -> MSt2;
+            _ when WithContinuation -> MMod:store_y_registers(MSt2, Stores, StackNeed);
+            _ -> MMod:store_y_registers(MSt2, Stores, none)
+        end,
+    {MSt3, Rest1}.
+
+inline_allocate(MMod, StackNeed, HeapNeed) ->
+    is_integer(HeapNeed) andalso StackNeed < 500 andalso
+        erlang:function_exported(MMod, allocate_frame_fast, 2).
+
+op_allocate(MMod, MSt0, StackNeed, HeapNeed, Live, WithContinuation) ->
+    case inline_allocate(MMod, StackNeed, HeapNeed) of
         true ->
             WordSize = MMod:word_size(),
             %% cp_t is 8 bytes on every target, so it spans two slots on 32-bit
@@ -6367,14 +6412,15 @@ op_allocate(MMod, MSt0, StackNeed, HeapNeed, Live) when is_integer(HeapNeed) ->
                                 {HSt01, {free, AvailReg}}
                         end,
                     HSt2 = cond_jump_to_label({Room, '<', NeedBytes}, Cold, MMod, HSt1),
-                    MMod:allocate_frame_fast(HSt2, StackNeed)
+                    case WithContinuation of
+                        true -> MMod:push_frame(HSt2, StackNeed);
+                        false -> MMod:allocate_frame_fast(HSt2, StackNeed)
+                    end
                 end
             );
         false ->
             op_allocate_call(MMod, MSt0, StackNeed, HeapNeed, Live, offset)
-    end;
-op_allocate(MMod, MSt0, StackNeed, HeapNeed, Live) ->
-    op_allocate_call(MMod, MSt0, StackNeed, HeapNeed, Live, offset).
+    end.
 
 op_allocate_call(MMod, MSt0, StackNeed, HeapNeed, Live, SiteOffset) ->
     {MSt1, ResultReg} = MMod:call_primitive(MSt0, ?PRIM_ALLOCATE, [
@@ -8721,6 +8767,117 @@ try_fuse_tuple_ops(<<?OP_TEST_ARITY, Rest0/binary>>, Arg1, IsTupleLabel, MMod, M
     end;
 try_fuse_tuple_ops(_Rest, _Arg1, _IsTupleLabel, _MMod, _MSt) ->
     not_fused.
+
+%% Several moves in a row between x and y registers, starting with the one whose
+%% operands Bin starts with, for a backend that loads and stores registers by pairs.
+%% Only instructions that directly follow each other are considered, so there is no
+%% label nor branch between them.
+%%
+%% As they all read registers of one kind and write different registers of the other
+%% kind, none of them changes what another one reads, and the order does not matter.
+collect_stack_moves(Bin, MMod, State) ->
+    case erlang:function_exported(MMod, store_y_registers, 3) of
+        true ->
+            case peek_move(<<?OP_MOVE, Bin/binary>>, State) of
+                {{x_reg, _}, {y_reg, _}, _} ->
+                    case collect_y_stores(<<?OP_MOVE, Bin/binary>>, State, []) of
+                        {[_, _ | _] = Stores, Rest} -> {stores, Stores, Rest};
+                        _ -> false
+                    end;
+                {{y_reg, _}, {x_reg, _}, _} ->
+                    {Loads, Rest} = collect_y_loads(<<?OP_MOVE, Bin/binary>>, State, []),
+                    case {Loads, popped_continuation_slot(Rest, State)} of
+                        {_, Slot} when is_integer(Slot) ->
+                            case lists:keymember(Slot - 1, 1, Loads) of
+                                true -> {loads, Loads, Slot, Rest};
+                                false when length(Loads) > 1 -> {loads, Loads, none, Rest};
+                                false -> false
+                            end;
+                        {[_, _ | _], none} ->
+                            {loads, Loads, none, Rest};
+                        _ ->
+                            false
+                    end;
+                _ ->
+                    false
+            end;
+        false ->
+            false
+    end.
+
+%% Stores to y registers of x registers, and of nil by init_yregs.
+collect_y_stores(<<?OP_INIT_YREGS, Rest0/binary>> = Bin, State, Stores) ->
+    {Count, Rest1} = decode_extended_list_header(Rest0),
+    case collect_init_yregs(Rest1, Count, Stores) of
+        false -> {Stores, Bin};
+        {Stores1, Rest2} -> collect_y_stores(Rest2, State, Stores1)
+    end;
+collect_y_stores(Bin, State, Stores) ->
+    case peek_move(Bin, State) of
+        {{x_reg, _} = Source, {y_reg, Y}, Rest} ->
+            case lists:keymember(Y, 1, Stores) of
+                true -> {Stores, Bin};
+                false -> collect_y_stores(Rest, State, [{Y, Source} | Stores])
+            end;
+        _ ->
+            {Stores, Bin}
+    end.
+
+collect_init_yregs(Rest, 0, Stores) ->
+    {Stores, Rest};
+collect_init_yregs(Rest0, Count, Stores) ->
+    {{y_reg, Y}, Rest1} = peek_vm_reg(Rest0),
+    case lists:keymember(Y, 1, Stores) of
+        true -> false;
+        false -> collect_init_yregs(Rest1, Count - 1, [{Y, ?TERM_NIL} | Stores])
+    end.
+
+%% Loads of y registers to x registers.
+collect_y_loads(Bin, State, Loads) ->
+    case peek_move(Bin, State) of
+        {{y_reg, Y}, {x_reg, _} = Dest, Rest} ->
+            case lists:keymember(Dest, 2, Loads) of
+                true -> {Loads, Bin};
+                false -> collect_y_loads(Rest, State, [{Y, Dest} | Loads])
+            end;
+        _ ->
+            {Loads, Bin}
+    end.
+
+%% The operands of a move, as peek_vm_reg/1 returns them, or `none' for another
+%% instruction or for a move that is not to be emitted.
+peek_move(<<?OP_MOVE, Rest0/binary>>, #state{dead_moves = DeadMoves, code_size = CodeSize}) ->
+    case is_map_key(CodeSize - byte_size(Rest0) - 1, DeadMoves) of
+        true ->
+            none;
+        false ->
+            {Source, Rest1} = peek_vm_reg(Rest0),
+            {Dest, Rest2} = peek_vm_reg(Rest1),
+            {Source, Dest, Rest2}
+    end;
+peek_move(_, _State) ->
+    none.
+
+%% The slot of the continuation, if the next instruction starts with loading it. The
+%% code of call_last can be shared, and what jumps to it has not loaded anything,
+%% unless the backend is one for which it is not.
+popped_continuation_slot(<<?OP_DEALLOCATE, Rest/binary>>, _State) ->
+    {NWords, _} = decode_literal(Rest),
+    NWords;
+popped_continuation_slot(<<?OP_CALL_LAST, Rest0/binary>>, #state{hot_capable = true}) ->
+    {_Arity, Rest1} = decode_literal(Rest0),
+    {_Label, Rest2} = decode_label(Rest1),
+    {NWords, _} = decode_literal(Rest2),
+    NWords;
+popped_continuation_slot(_, _State) ->
+    none.
+
+%% Load the continuation of the function from the frame that is to be popped, unless
+%% the previous instruction did it.
+pop_continuation(MMod, MSt, _NWords, #state{continuation_loaded = true} = State) ->
+    {set_frame_state(MMod, MSt, frameless), State#state{continuation_loaded = false}};
+pop_continuation(MMod, MSt, NWords, State) ->
+    {MMod:move_to_cp(MSt, {y_reg, NWords}), State}.
 
 collect_get_tuple_elements(Rest, SrcArg, MMod, MSt) ->
     collect_get_tuple_elements(Rest, SrcArg, ?MAX_FUSED_EXTENDED_DESTS, MMod, MSt).

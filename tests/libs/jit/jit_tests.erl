@@ -2888,7 +2888,7 @@ overwritten_register_dump_test() ->
     ?assertStream(
         aarch64,
         overwritten_register_aarch64(),
-        function_code(jit_aarch64, Body, AtomChunk, <<>>, {16#198, 16#1bc})
+        function_code(jit_aarch64, Body, AtomChunk, <<>>, {16#194, 16#1b8})
     ).
 
 overwritten_register_aarch64() ->
@@ -2902,6 +2902,156 @@ overwritten_register_aarch64() ->
         "  18:	a8811eda 	stp	x26, x7, [x22], #16\n"
         "  1c:	d1003edb 	sub	x27, x22, #0xf\n"
         "  20:	d503201f 	nop"
+    >>.
+
+%% Moves between x and y registers that follow each other are done by pairs of
+%% adjacent slots, with the address to return to if it is next to them. There is no
+%% pair of a slot that is accessed before a label or a branch with one that is after.
+stack_pairs_dump_test_() ->
+    AtomChunk = <<-2:32/signed, 16#40, "test", 16#10, "f">>,
+    [
+        {Name, fun() ->
+            Code = function_code(jit_aarch64, Body, AtomChunk, <<>>, {16#180, 16#180 + Size}),
+            ?assertStream(aarch64, Dump, Code)
+        end}
+     || {Name, Body, Size, Dump} <- [
+            {"a frame whose slots are all written, and all read before a call",
+                <<?OP_ALLOCATE, 16#30, 16#30, ?OP_MOVE, 16#03, 16#24, ?OP_MOVE, 16#13, 16#14,
+                    ?OP_MOVE, 16#23, 16#04, ?OP_CALL, 0, 37, ?OP_MOVE, 16#04, 16#23, ?OP_MOVE,
+                    16#14, 16#13, ?OP_MOVE, 16#24, 16#03, ?OP_CALL_LAST, 16#30, 37, 16#30>>,
+                16#30, stack_pairs_frame_aarch64()},
+            {"slots that are initialized",
+                <<?OP_ALLOCATE, 16#40, 16#10, ?OP_MOVE, 16#03, 16#14, ?OP_INIT_YREGS, 16#17, 16#30,
+                    16#34, 16#24, 16#04, ?OP_CALL, 0, 37, ?OP_MOVE, 16#14, 16#13, ?OP_MOVE, 16#34,
+                    16#03, ?OP_CALL_LAST, 16#20, 37, 16#40>>,
+                16#34, stack_pairs_nil_aarch64()},
+            {"labels between adjacent slots",
+                <<?OP_ALLOCATE, 16#20, 16#20, ?OP_MOVE, 16#03, 16#14, ?OP_LABEL, 16#40, ?OP_MOVE,
+                    16#13, 16#04, ?OP_CALL, 0, 37, ?OP_MOVE, 16#14, 16#13, ?OP_LABEL, 16#50,
+                    ?OP_MOVE, 16#04, 16#03, ?OP_CALL_LAST, 16#20, 37, 16#20>>,
+                16#30, stack_pairs_label_aarch64()},
+            {"branches between adjacent slots",
+                <<?OP_ALLOCATE, 16#20, 16#20, ?OP_MOVE, 16#03, 16#04, ?OP_IS_LIST, 21, 16#03,
+                    ?OP_MOVE, 16#13, 16#14, ?OP_CALL, 0, 37, ?OP_MOVE, 16#04, 16#13, ?OP_IS_LIST,
+                    21, 16#13, ?OP_MOVE, 16#14, 16#03, ?OP_CALL_LAST, 16#20, 37, 16#20>>,
+                16#4c, stack_pairs_branch_aarch64()},
+            {"slots that are written several times",
+                <<?OP_ALLOCATE, 16#20, 16#20, ?OP_INIT_YREGS, 16#17, 16#20, 16#04, 16#14, ?OP_MOVE,
+                    16#03, 16#14, ?OP_MOVE, 16#13, 16#14, ?OP_MOVE, 16#13, 16#04, ?OP_CALL, 0, 37,
+                    ?OP_MOVE, 16#04, 16#03, ?OP_MOVE, 16#14, 16#03, ?OP_CALL_LAST, 16#10, 37,
+                    16#20>>,
+                16#2c, stack_pairs_twice_aarch64()},
+            {"slots that are too far for a pair",
+                <<?OP_ALLOCATE_HEAP, 8, 65, 16#20, 16#30, ?OP_MOVE, 16#03, 12, 64, ?OP_MOVE, 16#13,
+                    12, 63, ?OP_MOVE, 16#23, 12, 62, ?OP_CALL, 0, 37, ?OP_MOVE, 12, 62, 16#03,
+                    ?OP_MOVE, 12, 63, 16#23, ?OP_MOVE, 12, 64, 16#13, ?OP_CALL_LAST, 16#30, 37, 8,
+                    65>>,
+                16#34, stack_pairs_far_aarch64()}
+        ]
+    ].
+
+stack_pairs_frame_aarch64() ->
+    <<
+        "   0:	d10082f7 	sub	x23, x23, #0x20\n"
+        "   4:	a9017af9 	stp	x25, x30, [x23, #16]\n"
+        "   8:	a9006afb 	stp	x27, x26, [x23]\n"
+        "   c:	f1000718 	subs	x24, x24, #0x1\n"
+        "  10:	54000860 	b.eq	0x11c\n"
+        "  14:	97fffff8 	bl	0xfffffffffffffff4\n"
+        "  18:	a9417af9 	ldp	x25, x30, [x23, #16]\n"
+        "  1c:	f9002eb9 	str	x25, [x21, #88]\n"
+        "  20:	a9406afb 	ldp	x27, x26, [x23]\n"
+        "  24:	f90036bb 	str	x27, [x21, #104]\n"
+        "  28:	f90032ba 	str	x26, [x21, #96]\n"
+        "  2c:	910082f7 	add	x23, x23, #0x20"
+    >>.
+
+stack_pairs_nil_aarch64() ->
+    <<
+        "   0:	d100a2f7 	sub	x23, x23, #0x28\n"
+        "   4:	d2800767 	mov	x7, #0x3b\n"
+        "   8:	a901fae7 	stp	x7, x30, [x23, #24]\n"
+        "   c:	a9009ef9 	stp	x25, x7, [x23, #8]\n"
+        "  10:	f90002e7 	str	x7, [x23]\n"
+        "  14:	f1000718 	subs	x24, x24, #0x1\n"
+        "  18:	54000840 	b.eq	0x120\n"
+        "  1c:	97fffff6 	bl	0xfffffffffffffff4\n"
+        "  20:	a941faf9 	ldp	x25, x30, [x23, #24]\n"
+        "  24:	f9002eb9 	str	x25, [x21, #88]\n"
+        "  28:	f94006fa 	ldr	x26, [x23, #8]\n"
+        "  2c:	f90032ba 	str	x26, [x21, #96]\n"
+        "  30:	9100a2f7 	add	x23, x23, #0x28"
+    >>.
+
+stack_pairs_label_aarch64() ->
+    <<
+        "   0:	d10062f7 	sub	x23, x23, #0x18\n"
+        "   4:	a900faf9 	stp	x25, x30, [x23, #8]\n"
+        "   8:	f90002fa 	str	x26, [x23]\n"
+        "   c:	f1000718 	subs	x24, x24, #0x1\n"
+        "  10:	54000860 	b.eq	0x11c\n"
+        "  14:	97fffff8 	bl	0xfffffffffffffff4\n"
+        "  18:	f94006fa 	ldr	x26, [x23, #8]\n"
+        "  1c:	f90032ba 	str	x26, [x21, #96]\n"
+        "  20:	f94002f9 	ldr	x25, [x23]\n"
+        "  24:	f9002eb9 	str	x25, [x21, #88]\n"
+        "  28:	f9400afe 	ldr	x30, [x23, #16]\n"
+        "  2c:	910062f7 	add	x23, x23, #0x18"
+    >>.
+
+stack_pairs_branch_aarch64() ->
+    <<
+        "   0:	d10062f7 	sub	x23, x23, #0x18\n"
+        "   4:	f9000afe 	str	x30, [x23, #16]\n"
+        "   8:	f90002f9 	str	x25, [x23]\n"
+        "   c:	f100ef3f 	cmp	x25, #0x3b\n"
+        "  10:	54000060 	b.eq	0x1c\n"
+        "  14:	36080059 	tbz	w25, #1, 0x1c\n"
+        "  18:	17ffffea 	b	0xffffffffffffffc0\n"
+        "  1c:	f90006fa 	str	x26, [x23, #8]\n"
+        "  20:	f1000718 	subs	x24, x24, #0x1\n"
+        "  24:	540008c0 	b.eq	0x13c\n"
+        "  28:	97fffff3 	bl	0xfffffffffffffff4\n"
+        "  2c:	f94002fa 	ldr	x26, [x23]\n"
+        "  30:	f90032ba 	str	x26, [x21, #96]\n"
+        "  34:	f100ef5f 	cmp	x26, #0x3b\n"
+        "  38:	54000060 	b.eq	0x44\n"
+        "  3c:	3608005a 	tbz	w26, #1, 0x44\n"
+        "  40:	17ffffe0 	b	0xffffffffffffffc0\n"
+        "  44:	a940faf9 	ldp	x25, x30, [x23, #8]\n"
+        "  48:	f9002eb9 	str	x25, [x21, #88]"
+    >>.
+
+stack_pairs_twice_aarch64() ->
+    <<
+        "   0:	d10062f7 	sub	x23, x23, #0x18\n"
+        "   4:	d2800767 	mov	x7, #0x3b\n"
+        "   8:	a900fae7 	stp	x7, x30, [x23, #8]\n"
+        "   c:	f90002e7 	str	x7, [x23]\n"
+        "  10:	f90006f9 	str	x25, [x23, #8]\n"
+        "  14:	a9006afa 	stp	x26, x26, [x23]\n"
+        "  18:	f1000718 	subs	x24, x24, #0x1\n"
+        "  1c:	54000800 	b.eq	0x11c\n"
+        "  20:	97fffff5 	bl	0xfffffffffffffff4\n"
+        "  24:	a940faf9 	ldp	x25, x30, [x23, #8]\n"
+        "  28:	f9002eb9 	str	x25, [x21, #88]"
+    >>.
+
+stack_pairs_far_aarch64() ->
+    <<
+        "   0:	d10842f7 	sub	x23, x23, #0x210\n"
+        "   4:	f90106fe 	str	x30, [x23, #520]\n"
+        "   8:	a91fe6fa 	stp	x26, x25, [x23, #504]\n"
+        "   c:	f900fafb 	str	x27, [x23, #496]\n"
+        "  10:	f1000718 	subs	x24, x24, #0x1\n"
+        "  14:	54000880 	b.eq	0x124\n"
+        "  18:	97fffff7 	bl	0xfffffffffffffff4\n"
+        "  1c:	f94106fe 	ldr	x30, [x23, #520]\n"
+        "  20:	a95feafb 	ldp	x27, x26, [x23, #504]\n"
+        "  24:	f90036bb 	str	x27, [x21, #104]\n"
+        "  28:	f90032ba 	str	x26, [x21, #96]\n"
+        "  2c:	f940faf9 	ldr	x25, [x23, #496]\n"
+        "  30:	f9002eb9 	str	x25, [x21, #88]"
     >>.
 
 %% update_record {atom,Hint} 3 {x,0} {x,1} {list,[2,{x,2}]} and return. With the

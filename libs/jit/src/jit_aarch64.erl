@@ -133,6 +133,9 @@
     shift_left_reg/3,
     read_avail_heap_memory/1,
     allocate_frame_fast/2,
+    push_frame/2,
+    store_y_registers/3,
+    load_y_registers/3,
     shift_right_arith/3,
     decrement_reductions_and_maybe_schedule_next/2,
     call_or_schedule_next/3,
@@ -3369,13 +3372,45 @@ get_list_head_tail(State0, {free, ListReg}, {x_reg, H}, {x_reg, T}) when
     Regs4 = jit_regs:set_contents(Regs3, HeadReg, {x_reg, H}),
     Regs5 = jit_regs:set_contents(Regs4, TailReg, {x_reg, T}),
     StateC#state{regs = Regs5};
+get_list_head_tail(State0, {free, ListReg}, HeadDest, TailDest) when HeadDest =/= TailDest ->
+    %% Same with a y register or an extended one: these are only stored to.
+    Avail0 = jit_regs:available_regs(State0#state.regs),
+    {TailReg, Avail1} = load_dest_reg(TailDest, Avail0),
+    {HeadReg, _Avail2} = load_dest_reg(HeadDest, Avail1),
+    #state{regs = Regs0} =
+        State1 = append_code(State0, jit_aarch64_asm:ldp(TailReg, HeadReg, {ListReg, 0})),
+    Regs1 = jit_regs:invalidate_reg(jit_regs:invalidate_reg(Regs0, TailReg), HeadReg),
+    State2 = free_native_register(State1#state{regs = Regs1}, ListReg),
+    State3 =
+        case {HeadDest, TailDest} of
+            {{y_reg, H}, {y_reg, T}} when T =:= H + 1, H =< ?LDP_MAX_INDEX ->
+                store_list_cells(State2, HeadReg, H, TailReg, T);
+            {{y_reg, H}, {y_reg, T}} when H =:= T + 1, T =< ?LDP_MAX_INDEX ->
+                store_list_cells(State2, TailReg, T, HeadReg, H);
+            _ ->
+                StateH = move_to_vm_register(State2, HeadReg, HeadDest),
+                move_to_vm_register(StateH, TailReg, TailDest)
+        end,
+    free_native_registers(State3, [HeadDest, TailDest]);
 get_list_head_tail(State0, {free, ListReg}, HeadDest, TailDest) ->
-    %% Fallback (y_reg / ptr dests): the generic two-load form.
+    %% An ldp cannot load twice to the same register.
     State1 = move_array_element(State0, ListReg, ?LIST_HEAD_INDEX, HeadDest),
     State2 = free_native_register(State1, HeadDest),
     State3 = move_array_element(State2, ListReg, ?LIST_TAIL_INDEX, TailDest),
     State4 = free_native_register(State3, ListReg),
     free_native_register(State4, TailDest).
+
+%% @private Store two registers to two adjacent y registers, that they then cache.
+store_list_cells(State0, Reg0, Y0, Reg1, Y1) ->
+    I = jit_aarch64_asm:stp(Reg0, Reg1, {?E_REG, Y0 * ?WORD_SIZE}),
+    #state{regs = Regs0} = State1 = stored_y(stored_y(append_code(State0, I), Y0), Y1),
+    Regs1 = jit_regs:set_contents(Regs0, Reg0, {y_reg, Y0}),
+    State1#state{regs = jit_regs:set_contents(Regs1, Reg1, {y_reg, Y1})}.
+
+%% @private Same as get_list_dest_reg/2 for any destination, including lr.
+load_dest_reg(?LR_REG, Avail) -> {?LR_REG, Avail};
+load_dest_reg({x_reg, X}, Avail) when is_integer(X) -> get_list_dest_reg(X, Avail);
+load_dest_reg(_Dest, Avail) -> get_list_dest_reg(?X_HOME_COUNT, Avail).
 
 %% @private Destination register for a get_list cell going to VM x register X:
 %% the pinned home register for x0-3 (so the paired load writes it directly,
@@ -4510,6 +4545,8 @@ store_operands(State0, Value1, Value2) ->
     {State2, Reg2, Own2} = store_operand(State1, Value2),
     {State2, Reg1, Own1, Reg2, Own2}.
 
+store_operand(State, ?LR_REG) ->
+    {State, ?LR_REG, borrowed};
 store_operand(State0, {element, Base, Index}) ->
     {State1, Reg} = get_array_element(State0, Base, Index),
     {State1, Reg, owned};
@@ -5472,6 +5509,123 @@ allocate_frame_fast(#state{stream_module = StreamModule, stream = Stream0} = Sta
     I2 = jit_aarch64_asm:str(?LR_REG, {?E_REG, StackNeed * ?WORD_SIZE}),
     Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary>>),
     set_frame_state(State#state{stream = Stream1}, framed).
+
+%% Same as allocate_frame_fast/2, without lr: store_y_registers/3 stores it, with a
+%% y register.
+-spec push_frame(state(), non_neg_integer()) -> state().
+push_frame(#state{stream_module = StreamModule, stream = Stream0} = State, StackNeed) ->
+    I = jit_aarch64_asm:sub(?E_REG, ?E_REG, (StackNeed + 1) * ?WORD_SIZE),
+    set_frame_state(State#state{stream = StreamModule:append(Stream0, I)}, framed).
+
+%%-----------------------------------------------------------------------------
+%% @doc Store to several y registers, two of them with each instruction if they are
+%% adjacent.
+%% @end
+%% @param State current backend state
+%% @param Stores y registers, all different, with what to store to each of them: an x
+%% register or an integer, the same for all
+%% @param LrSlot where to store lr also, or `none'. It must still have the
+%% continuation of the function: this is for a frame that has just been pushed.
+%% @return Updated backend state
+%%-----------------------------------------------------------------------------
+-spec store_y_registers(
+    state(),
+    [{non_neg_integer(), {x_reg, non_neg_integer()} | integer()}],
+    non_neg_integer() | none
+) -> state().
+store_y_registers(State0, Stores, LrSlot) ->
+    %% From the last slot, as this is the one that is next to lr
+    Slots = lists:reverse(lists:keysort(1, Stores)),
+    %% Keep the integer in a register from the first to the last store
+    {State1, Held} =
+        case [Value || {_, Value} <- Stores, is_integer(Value)] of
+            [] ->
+                {State0, []};
+            [Integer | _] ->
+                {StateI, Reg} = move_to_native_register(State0, Integer),
+                {StateI, [Reg]}
+        end,
+    State2 =
+        case LrSlot of
+            none -> store_y_slots(State1, Slots);
+            _ -> store_y_slots(State1, [{LrSlot, ?LR_REG} | Slots])
+        end,
+    free_native_registers(State2, Held).
+
+%% @private
+store_y_slots(State, []) ->
+    State;
+store_y_slots(State0, [{Y1, Value1}, {Y0, Value0} | Tail]) when
+    Y1 =:= Y0 + 1, Y0 =< ?LDP_MAX_INDEX
+->
+    {State1, Reg0, Own0, Reg1, Own1} = store_operands(State0, Value0, Value1),
+    I = jit_aarch64_asm:stp(Reg0, Reg1, {?E_REG, Y0 * ?WORD_SIZE}),
+    State2 = release_operand(release_operand(State1, Reg0, Own0), Reg1, Own1),
+    store_y_slots(stored_y(stored_y(append_code(State2, I), Y0), Y1), Tail);
+store_y_slots(State0, [{Y, Value} | Tail]) ->
+    {State1, Reg, Own} = store_operand(State0, Value),
+    I = jit_aarch64_asm:str(Reg, {?E_REG, Y * ?WORD_SIZE}),
+    State2 = release_operand(State1, Reg, Own),
+    store_y_slots(stored_y(append_code(State2, I), Y), Tail).
+
+%% @private
+stored_y(#state{regs = Regs} = State, Y) ->
+    State#state{regs = jit_regs:invalidate_vm_loc(Regs, {y_reg, Y})}.
+
+%%-----------------------------------------------------------------------------
+%% @doc Load several y registers to x registers, two of them with each instruction
+%% if they are adjacent.
+%% @end
+%% @param State current backend state
+%% @param Loads y registers, with the x register to load each of them to. The x
+%% registers are all different.
+%% @param LrSlot where to load lr from also, or `none'. The frame is then to be
+%% popped, before anything that changes lr.
+%% @return Updated backend state
+%%-----------------------------------------------------------------------------
+-spec load_y_registers(
+    state(),
+    [{non_neg_integer(), {x_reg, non_neg_integer()}}],
+    non_neg_integer() | none
+) -> state().
+load_y_registers(State, Loads, LrSlot) ->
+    Slots = lists:reverse(lists:keysort(1, Loads)),
+    case LrSlot of
+        none -> load_y_slots(State, Slots);
+        _ -> load_y_slots(State, [{LrSlot, ?LR_REG} | Slots])
+    end.
+
+%% @private
+load_y_slots(State, []) ->
+    State;
+load_y_slots(State0, [{Y1, Dest1}, {Y0, Dest0} | Tail]) when
+    Y1 =:= Y0 + 1, Y0 =< ?LDP_MAX_INDEX
+->
+    State1 = elide_overwritten(elide_overwritten(State0, Dest0), Dest1),
+    Avail0 = jit_regs:available_regs(State1#state.regs),
+    {Reg0, Avail1} = load_dest_reg(Dest0, Avail0),
+    {Reg1, _Avail2} = load_dest_reg(Dest1, Avail1),
+    I = jit_aarch64_asm:ldp(Reg0, Reg1, {?E_REG, Y0 * ?WORD_SIZE}),
+    State2 = loaded_y(append_code(State1, I), Reg0, Y0, Dest0),
+    load_y_slots(loaded_y(State2, Reg1, Y1, Dest1), Tail);
+load_y_slots(#state{} = State, [{Y, ?LR_REG} | Tail]) ->
+    I = jit_aarch64_asm:ldr(?LR_REG, {?E_REG, Y * ?WORD_SIZE}),
+    load_y_slots(append_code(State, I), Tail);
+load_y_slots(State, [{Y, Dest} | Tail]) ->
+    load_y_slots(move_to_vm_register(State, {y_reg, Y}, Dest), Tail).
+
+%% @private
+elide_overwritten(State, {x_reg, X}) -> pending_elide_prev(State, X);
+elide_overwritten(State, ?LR_REG) -> State.
+
+%% @private Reg has the value of a y register: store it to the x register too.
+loaded_y(State, ?LR_REG, _Y, ?LR_REG) ->
+    State;
+loaded_y(State0, Reg, Y, {x_reg, X} = Dest) ->
+    #state{regs = Regs0} =
+        State1 = pending_note_store(append_code(State0, jit_aarch64_asm:str(Reg, ?X_REG(X))), X),
+    Regs1 = jit_regs:invalidate_vm_loc(Regs0, Dest),
+    State1#state{regs = jit_regs:set_contents(Regs1, Reg, {y_reg, Y})}.
 
 %%-----------------------------------------------------------------------------
 %% @doc Decrement the reduction count and schedule the next process if it
