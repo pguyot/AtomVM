@@ -30,6 +30,7 @@
     test_cmac_update/0,
     test_cmac_update_iolist/0,
     test_mac_finalN/0,
+    test_mac_final_collect/0,
     test_mac_update_badarg/0,
     get_bad/0
 ]).
@@ -46,6 +47,7 @@ start() ->
             ok = mbedtls_conditional_run(test_cmac_update, 16#03000000),
             ok = mbedtls_conditional_run(test_cmac_update_iolist, 16#03000000),
             ok = mbedtls_conditional_run(test_mac_finalN, 16#03000000),
+            ok = mbedtls_conditional_run(test_mac_final_collect, 16#03000000),
             ok = mbedtls_conditional_run(test_mac_update_badarg, 16#03000000);
         false ->
             ok
@@ -306,6 +308,40 @@ test_mac_finalN() ->
     <<227, 175, 5, 166, 7, 167, 180, 81>> = Mac8,
 
     ok.
+
+%% There is no room left in the heap when crypto:mac_final/1 is called, so it
+%% collects garbage, and nothing but its argument keeps the state it reads next.
+test_mac_final_collect() ->
+    Expected = crypto:mac(hmac, sha256, <<"Hello">>, <<"Data">>),
+    Options =
+        case erlang:system_info(machine) of
+            "BEAM" -> [];
+            % With other strategies, erlang:garbage_collect/0 leaves some room
+            _ -> [{atomvm_heap_growth, minimum}]
+        end,
+    {Pid, Monitor} = spawn_opt(
+        fun() -> ok = mac_final_collect(Expected, 20) end, [monitor | Options]
+    ),
+    receive
+        {'DOWN', Monitor, process, Pid, Reason} -> normal = Reason
+    end,
+    ok.
+
+mac_final_collect(_Expected, 0) ->
+    ok;
+mac_final_collect(Expected, N) ->
+    Expected = crypto:mac_final(collected_state()),
+    Expected = mac_final_last(),
+    mac_final_collect(Expected, N - 1).
+
+mac_final_last() ->
+    crypto:mac_final(collected_state()).
+
+collected_state() ->
+    State0 = crypto:mac_init(hmac, sha256, <<"Hello">>),
+    State = crypto:mac_update(State0, <<"Data">>),
+    true = erlang:garbage_collect(),
+    State.
 
 test_mac_update_badarg() ->
     exp_err =

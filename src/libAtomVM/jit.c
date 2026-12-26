@@ -474,6 +474,7 @@ _Static_assert(offsetof(struct ImportSlot, call) == 0, "import_field_offset/1 in
 _Static_assert(offsetof(struct ImportSlot, tail_call) == 8, "import_field_offset/1 in jit/src/jit_constants.erl");
 _Static_assert(offsetof(struct ImportSlot, module) == 16, "import_field_offset/1 in jit/src/jit_constants.erl");
 _Static_assert(offsetof(struct ImportSlot, function) == 24, "import_field_offset/1 in jit/src/jit_constants.erl");
+_Static_assert(offsetof(struct ImportSlot, arity) == 32, "import_field_offset/1 in jit/src/jit_constants.erl");
 #endif
 // Offsets for the resolved call_ext fast path.
 _Static_assert(offsetof(struct ModuleFunction, target) == 0x8, "module_function->target is 0x8 in jit/src/jit_{aarch64,riscv64}.erl");
@@ -2391,14 +2392,9 @@ static NOINLINE Context *jit_direct_nif_fragments(Context *ctx, JITState *jit_st
     return JIT_NATIVE_STAY;
 }
 
-// Non-tail call of an ordinary NIF: the steps of the NIF case of
-// jit_call_ext0, without its prologue and type dispatch, which cost as much
-// as a small NIF. Out of line, its own call and prologue cost as much again.
-static JIT_INLINE_IN_SHIM uintptr_t jit_call_nif_direct(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, const struct ExportedFunction *func, jit_site_t site, int arity, int index)
+// What follows a call of a NIF that is not a tail call
+static JIT_INLINE_IN_SHIM uintptr_t jit_direct_nif_result(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, term result, jit_site_t site, int arity, int index)
 {
-    ctx->nif_call_arity = arity;
-    term result = EXPORTED_FUNCTION_TO_NIF(func)->nif_ptr(ctx, arity, ctx->x);
-    ctx->nif_call_arity = 0;
     if (UNLIKELY(term_is_invalid_term(result))) {
         Context *failed = jit_direct_nif_error(ctx, jit_state JIT_MODULE_ARG, site, index, arity);
         return jit_direct_continuation(ctx, jit_state, failed);
@@ -2416,6 +2412,17 @@ static JIT_INLINE_IN_SHIM uintptr_t jit_call_nif_direct(Context *ctx, JITState *
     return (uintptr_t) JIT_NATIVE_STAY;
 }
 
+// Non-tail call of an ordinary NIF: the steps of the NIF case of
+// jit_call_ext0, without its prologue and type dispatch, which cost as much
+// as a small NIF. Out of line, its own call and prologue cost as much again.
+static JIT_INLINE_IN_SHIM uintptr_t jit_call_nif_direct(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, const struct ExportedFunction *func, jit_site_t site, int arity, int index)
+{
+    ctx->nif_call_arity = arity;
+    term result = EXPORTED_FUNCTION_TO_NIF(func)->nif_ptr(ctx, arity, ctx->x);
+    ctx->nif_call_arity = 0;
+    return jit_direct_nif_result(ctx, jit_state JIT_MODULE_ARG, result, site, arity, index);
+}
+
 // Error or trap of a NIF tail call: the generic path's handling for
 // call_ext_only and call_ext_last, which has no MFA to add.
 static NOINLINE Context *jit_direct_nif_last_error(Context *ctx, JITState *jit_state, jit_site_t site, int n_words)
@@ -2428,14 +2435,9 @@ static NOINLINE Context *jit_direct_nif_last_error(Context *ctx, JITState *jit_s
     UNREACHABLE();
 }
 
-// Tail call of a NIF (call_ext_only, or call_ext_last with n_words to
-// deallocate): the steps of the NIF case of jit_call_ext0, returning to the
-// caller's continuation.
-static inline __attribute__((always_inline)) uintptr_t jit_call_nif_last_direct(Context *ctx, JITState *jit_state, const struct ExportedFunction *func, jit_site_t site, int arity, int n_words)
+// What follows a tail call of a NIF
+static inline __attribute__((always_inline)) uintptr_t jit_direct_nif_last_result(Context *ctx, JITState *jit_state, term result, jit_site_t site, int n_words)
 {
-    ctx->nif_call_arity = arity;
-    term result = EXPORTED_FUNCTION_TO_NIF(func)->nif_ptr(ctx, arity, ctx->x);
-    ctx->nif_call_arity = 0;
     if (UNLIKELY(term_is_invalid_term(result))) {
         Context *failed = jit_direct_nif_last_error(ctx, jit_state, site, n_words);
         return jit_direct_continuation(ctx, jit_state, failed);
@@ -2456,6 +2458,17 @@ static inline __attribute__((always_inline)) uintptr_t jit_call_nif_last_direct(
         return jit_direct_continuation(ctx, jit_state, NULL);
     }
     return jit_direct_continuation(ctx, jit_state, jit_return(ctx, jit_state));
+}
+
+// Tail call of a NIF (call_ext_only, or call_ext_last with n_words to
+// deallocate): the steps of the NIF case of jit_call_ext0, returning to the
+// caller's continuation.
+static inline __attribute__((always_inline)) uintptr_t jit_call_nif_last_direct(Context *ctx, JITState *jit_state, const struct ExportedFunction *func, jit_site_t site, int arity, int n_words)
+{
+    ctx->nif_call_arity = arity;
+    term result = EXPORTED_FUNCTION_TO_NIF(func)->nif_ptr(ctx, arity, ctx->x);
+    ctx->nif_call_arity = 0;
+    return jit_direct_nif_last_result(ctx, jit_state, result, site, n_words);
 }
 
 // Resolved import of the calling module, mod, with its type. Acquire pairing with
@@ -2586,17 +2599,51 @@ static inline void jit_update_import_slot(Module *mod, struct ImportSlot *slot, 
     }
 }
 
+static inline int jit_import_slot_index(const Module *mod, const void *slot_field)
+{
+    return ((uintptr_t) slot_field - (uintptr_t) mod->import_slots) / sizeof(struct ImportSlot);
+}
+
+#ifdef JIT_NATIVE_CP
+// Tells whether result, for a tail call, is that the caller resumes where ctx->cp
+// says. A result with bit 0 clear is another process, and this one may not exist any
+// more.
+static inline bool jit_import_returns(const Context *ctx, uintptr_t result)
+{
+    return (result & 1) != 0 && cp_is_native(ctx->cp) && (result & ~(uintptr_t) 3) == (uintptr_t) ctx->cp;
+}
+#endif
+
+// What native code gives of a tail call through a slot: tail_site points to the 32
+// bits that the backend emits after it, aligned or not: twice the number of words
+// the code has removed from the stack, plus 1 if the function has no stack frame.
+static inline jit_site_t jit_import_tail_site(const Module *mod, const uint8_t *tail_site, int *frame_size)
+{
+    uint32_t frame;
+    memcpy(&frame, tail_site, sizeof(frame));
+    *frame_size = frame >> 1;
+#ifdef JIT_NATIVE_CP
+    UNUSED(mod);
+    jit_site_t site = (jit_site_t) tail_site - JIT_CALL_EXT_RESUME_OFFSET;
+#else
+    jit_site_t site = (uintptr_t) tail_site - (uintptr_t) mod->native_code - JIT_CALL_EXT_RESUME_OFFSET;
+#endif
+    if (frame & 1) {
+        site |= JIT_SITE_FRAMELESS;
+    }
+    return site;
+}
+
 // Call of an imported function that is not known to have native code: the first
-// one, and all those of BIFs, NIFs, and functions of modules that are emulated.
-// slot_field is the field of the slot that the code of the call has read.
+// one, and all those of BIFs, NIFs (without JIT_NIF_STUBS), and functions of
+// modules that are emulated. slot_field is the field of the slot that the code of
+// the call has read.
 //
 // With JIT_NATIVE_CP, the result is JIT_NATIVE_STAY to return to ctx->cp, which
 // has the address of a call instruction.
 //
-// For a tail call, tail_site points to the 32 bits that the backend emits after
-// it, aligned or not: twice the number of words the code has removed from the
-// stack, plus 1 if the function has no stack frame. For another call it is NULL,
-// and ctx->cp is where it resumes.
+// For a tail call, tail_site is as described in jit_import_tail_site. For another
+// call it is NULL, and ctx->cp is where it resumes.
 //
 // What the code has removed from the stack is still there: between the removal
 // and this function there are only a few instructions, none of which writes to
@@ -2609,7 +2656,7 @@ static inline void jit_update_import_slot(Module *mod, struct ImportSlot *slot, 
 static JIT_INLINE_IN_SHIM uintptr_t jit_call_import(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, const void *slot_field, const uint8_t *tail_site)
 {
     Module *mod = JIT_CURRENT_MODULE;
-    int index = ((uintptr_t) slot_field - (uintptr_t) mod->import_slots) / sizeof(struct ImportSlot);
+    int index = jit_import_slot_index(mod, slot_field);
     struct ImportSlot *slot = &mod->import_slots[index];
     int arity = slot->arity;
 #ifdef AVM_IMPORT_SLOT_UPDATE_DELAY
@@ -2639,17 +2686,8 @@ static JIT_INLINE_IN_SHIM uintptr_t jit_call_import(Context *ctx, JITState *jit_
 #endif
         }
     } else {
-        uint32_t frame;
-        memcpy(&frame, tail_site, sizeof(frame));
-        int frame_size = frame >> 1;
-#ifdef JIT_NATIVE_CP
-        jit_site_t site = (jit_site_t) tail_site - JIT_CALL_EXT_RESUME_OFFSET;
-#else
-        jit_site_t site = (uintptr_t) tail_site - (uintptr_t) mod->native_code - JIT_CALL_EXT_RESUME_OFFSET;
-#endif
-        if (frame & 1) {
-            site |= JIT_SITE_FRAMELESS;
-        }
+        int frame_size;
+        jit_site_t site = jit_import_tail_site(mod, tail_site, &frame_size);
         ctx->e -= frame_size;
         // The code has read the return address from the frame
         assert(frame_size == 0 || load_cp(ctx->e + frame_size - CP_SIZE_IN_TERMS) == ctx->cp);
@@ -2657,15 +2695,46 @@ static JIT_INLINE_IN_SHIM uintptr_t jit_call_import(Context *ctx, JITState *jit_
         result = jit_call_ext_last_direct(ctx, jit_state JIT_MODULE_ARG, site, arity, index,
             frame_size > 0 ? frame_size - CP_SIZE_IN_TERMS : CALL_EXT_NO_DEALLOC);
 #ifdef JIT_NATIVE_CP
-        // The caller resumes, where ctx->cp says. A result with bit 0 clear is
-        // another process, and this one may not exist any more.
-        if ((result & 1) != 0 && cp_is_native(ctx->cp) && (result & ~(uintptr_t) 3) == (uintptr_t) ctx->cp) {
+        if (jit_import_returns(ctx, result)) {
             return (uintptr_t) JIT_NATIVE_STAY;
         }
 #endif
     }
     jit_update_import_slot(mod, slot, index);
     return result;
+}
+#endif
+
+#ifdef JIT_NIF_STUBS
+_Static_assert(offsetof(Context, heap.root) == 0x8, "ctx->heap.root is 0x8 in jit/src/jit_aarch64.erl");
+_Static_assert(offsetof(HeapFragment, next) == 0x0, "the next heap fragment is the first field in jit/src/jit_aarch64.erl");
+_Static_assert(offsetof(Context, nif_call_arity) == 0x12C, "ctx->nif_call_arity is 0x12C in jit/src/jit_aarch64.erl");
+
+// The code of import_stubs/1 of the backend calls the NIFs that are called through
+// a slot, and returns to the caller, if all there is to do is to store the result
+// in x0. Otherwise it calls this function: the NIF raised an error, waits for a
+// signal, or left heap fragments. ctx->cp and the stack are as they were for the
+// NIF: the stack frame that is removed by a tail call is there.
+//
+// The parameters and the result are those of jit_call_import, and nif_result is
+// what the NIF returned.
+static uintptr_t jit_finish_import_nif(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, const void *slot_field, const uint8_t *tail_site, term nif_result)
+{
+    Module *mod = JIT_CURRENT_MODULE;
+    assert(term_is_invalid_term(nif_result) || ctx->heap.root->next != NULL);
+
+    jit_state->continuation = 0;
+    if (tail_site == NULL) {
+        assert(module_contains_native_cp(mod, ctx->cp));
+        int index = jit_import_slot_index(mod, slot_field);
+        return jit_direct_nif_result(ctx, jit_state JIT_MODULE_ARG, nif_result, (jit_site_t) ctx->cp, mod->import_slots[index].arity, index);
+    }
+    int frame_size;
+    jit_site_t site = jit_import_tail_site(mod, tail_site, &frame_size);
+    assert(frame_size == 0 || load_cp(ctx->e + frame_size - CP_SIZE_IN_TERMS) == ctx->cp);
+    uintptr_t result = jit_direct_nif_last_result(ctx, jit_state, nif_result, site,
+        frame_size > 0 ? frame_size - CP_SIZE_IN_TERMS : CALL_EXT_NO_DEALLOC);
+    return jit_import_returns(ctx, result) ? (uintptr_t) JIT_NATIVE_STAY : result;
 }
 #endif
 
@@ -4266,6 +4335,15 @@ static JIT_ENTRY_SHIM uintptr_t jit_call_import_pin(MODP_ const void *a1, const 
 }
 #endif
 
+#ifdef JIT_NIF_STUBS
+static JIT_ENTRY_SHIM uintptr_t jit_finish_import_nif_pin(MODP_ const void *a1, const uint8_t *a2, term a3)
+{
+    CTX_READ();
+    JS_READ();
+    return jit_finish_import_nif(ctx, jit_state JIT_MODULE_ARG, a1, a2, a3);
+}
+#endif
+
 static JIT_ENTRY_SHIM uintptr_t jit_return_direct_pin(void)
 {
     CTX_READ();
@@ -4711,7 +4789,10 @@ const ModuleNativeInterface module_native_interface = {
     JS_ENTRY(jit_put_map_assoc_one_gc),
     JS_ENTRY(jit_put_map_exact_one_gc),
 #ifdef JIT_CONSTANTS_BEFORE_CODE
-    JS_ENTRY(jit_call_import)
+    JS_ENTRY(jit_call_import),
+#endif
+#ifdef JIT_NIF_STUBS
+    JS_ENTRY(jit_finish_import_nif),
 #endif
 };
 
