@@ -4536,13 +4536,15 @@ module_constants_test_() ->
     ].
 
 constant_code(Function, Index, PC) ->
-    Stream0 = jit_stream_binary:new(0),
     State0 = ?BACKEND:set_constants_counts(
-        ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, Stream0), ?CONSTANTS_COUNTS
+        ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_offset_mock, jit_stream_offset_mock:new(0)),
+        ?CONSTANTS_COUNTS
     ),
-    State1 = setelement(3, State0, jit_stream_binary:append(Stream0, <<0:(PC * 8)>>)),
+    % element 3 of #state{} is the stream
+    State1 = setelement(3, State0, jit_stream_offset_mock:new(PC)),
+    PC = ?BACKEND:offset(State1),
     {State2, _Reg} = ?BACKEND:Function(State1, Index),
-    <<_:PC/binary, Code/binary>> = ?BACKEND:stream(State2),
+    {PC, Code} = ?BACKEND:stream(State2),
     Code.
 
 %% Address that is read, from the start of the code, by a load of a constant that

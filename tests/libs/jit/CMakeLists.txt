@@ -26,6 +26,7 @@ set(ERLANG_MODULES
     tests
     jit_stream_flash_mock
     jit_stream_inplace_mock
+    jit_stream_offset_mock
     jit_tests
     jit_tests_common
     jit_constants_tests
