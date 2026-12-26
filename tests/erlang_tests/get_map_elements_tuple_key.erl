@@ -18,11 +18,11 @@
 % SPDX-License-Identifier: Apache-2.0 OR LGPL-2.1-or-later
 %
 
-%% @doc get_map_elements over the key shapes the factorized map-get stub
-%% decides inline (see map_get_stub_call in the backends): immediate keys and
-%% 2-tuples of immediates -- the {Name, Index} shape the compiler itself uses
-%% -- both on a hit and on a definitive not-found, plus the shapes it must
-%% hand to the C path (tree maps, boxed keys, non-map arguments).
+%% @doc get_map_elements over the key shapes that the search of a flat map decides
+%% by comparing words (see term_find_map_pos): immediate keys and 2-tuples of
+%% immediates -- the {Name, Index} shape the compiler itself uses -- both on a hit
+%% and on a definitive not-found, plus the shapes that take other paths (tree
+%% maps, boxed keys, non-map arguments).
 -module(get_map_elements_tuple_key).
 
 -export([start/0, id/1]).
@@ -57,8 +57,7 @@ boxed_key_hit(M) ->
         _ -> not_found
     end.
 
-%% A map big enough to be stored as a tree rather than a flat map: the stub
-%% must report unsupported and let the C path decide.
+%% A map big enough to be stored as a tree rather than a flat map.
 big_map() ->
     maps:from_list([{K, K * 2} || K <- lists:seq(1, 80)]).
 
@@ -99,7 +98,7 @@ start() ->
     Empty = id(#{}),
     not_found = imm_miss(Empty),
 
-    %% non-map arguments must still raise, not be decided by the stub
+    %% non-map arguments must still raise
     badmatch =
         try imm_hit(id(not_a_map)) of
             _ -> no_error

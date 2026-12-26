@@ -89,6 +89,9 @@
 
 -define(TERM_MAP_NOT_FOUND, -1).
 -define(TERM_MAP_MEMORY_ALLOC_FAIL, -2).
+%% What ?PRIM_TERM_GET_MAP_ASSOC returns when there is no value. They are not terms.
+-define(TERM_MAP_LOOKUP_NOT_FOUND, 0).
+-define(TERM_MAP_LOOKUP_OUT_OF_MEMORY, 1).
 
 -define(REFC_BINARY_MIN_32, 32).
 -define(REFC_BINARY_MIN_64, 64).

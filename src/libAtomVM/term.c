@@ -2236,12 +2236,16 @@ static inline bool is_tuple_of_two(term t)
     return term_is_boxed(t) && boxed_words(t)[0] == ((2 << 6) | TERM_BOXED_TUPLE);
 }
 
-int term_find_map_pos(term map, term key, GlobalContext *global)
-{
-    if (UNLIKELY(term_is_map_hash(map))) {
-        return term_map_hash_find_pos(map, key, global);
-    }
+// term_map_lookup is what native code calls for every key that a map is matched
+// with: the search is worth a second copy, unless size matters more than speed.
+#ifdef __OPTIMIZE_SIZE__
+#define INLINE_FIND_FLAT_MAP_POS
+#else
+#define INLINE_FIND_FLAT_MAP_POS inline __attribute__((always_inline))
+#endif
 
+static INLINE_FIND_FLAT_MAP_POS int find_flat_map_pos(term map, term key, GlobalContext *global)
+{
     // The first key is keys[1], and the last one is keys[size].
     const term *keys = term_to_const_term_ptr(term_get_map_keys(map));
     size_t size = term_get_size_from_boxed_header(keys[0]);
@@ -2312,21 +2316,37 @@ int term_find_map_pos(term map, term key, GlobalContext *global)
     return flat_map_scan(keys, size, key, global);
 }
 
+int term_find_map_pos(term map, term key, GlobalContext *global)
+{
+    if (UNLIKELY(term_is_map_hash(map))) {
+        return term_map_hash_find_pos(map, key, global);
+    }
+    return find_flat_map_pos(map, key, global);
+}
+
+term term_map_lookup(term map, term key, GlobalContext *global)
+{
+    // A single walk to the key, when its position (a rank) and the value at this
+    // position would each take one. It returns the invalid term, which is
+    // TERM_MAP_LOOKUP_NOT_FOUND, if there is no such key.
+    if (UNLIKELY(term_is_map_hash(map))) {
+        return term_map_hash_get(map, key, global);
+    }
+    int pos = find_flat_map_pos(map, key, global);
+    if (pos < 0) {
+        return pos == TERM_MAP_NOT_FOUND ? TERM_MAP_LOOKUP_NOT_FOUND : TERM_MAP_LOOKUP_OUT_OF_MEMORY;
+    }
+    return boxed_words(map)[term_get_map_value_offset() + pos];
+}
+
 term term_get_map_assoc(term map, term key, GlobalContext *glb)
 {
-    // Tree-backed maps: a single walk to the key, versus find_pos (rank) +
-    // value-at (select), which would walk the whole trie.
-    if (term_is_map_hash(map)) {
-        return term_map_hash_get(map, key, glb);
-    }
-    int pos = term_find_map_pos(map, key, glb);
-    if (pos == TERM_MAP_NOT_FOUND) {
-        return term_invalid_term();
-    } else if (UNLIKELY(pos == TERM_MAP_MEMORY_ALLOC_FAIL)) {
+    term value = term_map_lookup(map, key, glb);
+    if (UNLIKELY(value == TERM_MAP_LOOKUP_OUT_OF_MEMORY)) {
         // TODO: do not AVM_ABORT, return out of memory error
         AVM_ABORT();
     }
-    return term_get_map_value(map, pos);
+    return value;
 }
 
 avm_float_t term_conv_to_float(term t)

@@ -36,7 +36,6 @@
     take_deferred_raises/1,
     take_deferred_stubs/1,
     add_deferred_stub/2,
-    map_get_stub_call/3,
     compare_stub_call/3,
     reset_regs_fresh/1,
     debugger/1,
@@ -603,60 +602,6 @@ stub_emit([Bin | Rest], Offset, Labels, Acc) when is_binary(Bin) ->
 add_deferred_raise(#state{deferred_raises = DR} = State, StubRef, SiteOffset, Prim, ExtraArgs) ->
     State#state{deferred_raises = [{StubRef, SiteOffset, Prim, ExtraArgs} | DR]}.
 
-%%-----------------------------------------------------------------------------
-%% @doc Factorized inline map get: call the per-module flat-map stub.
-%% ABI: in rax = map term, rcx = key term; out rax = value (on hit),
-%% rcx = status (0 hit, 1 not-found, 2 unsupported). The stub preserves every
-%% other register (it pushes its own scratch) and clobbers flags. The
-%% not-found verdict is sound only for immediate keys on flat maps, which is
-%% exactly what the stub handles -- everything else reports unsupported and
-%% the caller takes the C path.
-%%
-%% x86-64 has no register outside the allocatable pool to use as the ABI
-%% (aarch64 has ip0/ip1), so rax/rcx are saved around the call whenever they
-%% currently hold something live, and the two results are moved out before
-%% those saves are restored. Pushing the arguments and popping them into
-%% rax/rcx sidesteps every aliasing case between the sources and the ABI pair.
-%% @end
-%%-----------------------------------------------------------------------------
--spec map_get_stub_call(state(), x86_64_register(), x86_64_register()) ->
-    {state(), x86_64_register(), x86_64_register()}.
-map_get_stub_call(#state{} = State0, SrcReg, KeyReg) ->
-    {State1, Ref} = stub_ref(State0, map_get_flat_imm, fun emit_map_get_stub_body/1),
-    #state{stream_module = StreamModule, stream = Stream1, regs = Regs1} = State1,
-    Used = jit_regs:used_regs(Regs1),
-    Saved = [R || R <- [rax, rcx], Used band reg_bit(R) =/= 0],
-    Pre = [
-        [jit_x86_64_asm:pushq(R) || R <- Saved],
-        jit_x86_64_asm:pushq(SrcReg),
-        jit_x86_64_asm:pushq(KeyReg),
-        jit_x86_64_asm:popq(rcx),
-        jit_x86_64_asm:popq(rax)
-    ],
-    Stream2 = StreamModule:append(Stream1, iolist_to_binary(Pre)),
-    State2 = call_to_label(State1#state{stream = Stream2}, Ref),
-    #state{stream = Stream3, regs = Regs3} = State2,
-    %% The value register is deliberately NOT allocated (the generic layer does
-    %% not free it): it must be consumed by the immediately following emission,
-    %% exactly like the aarch64 contract. The status register is allocated, as
-    %% the condition machinery keeps it live across several blocks.
-    Avail = jit_regs:available_regs(Regs3),
-    ValReg = first_avail(Avail),
-    StatusReg = first_avail(Avail band (bnot reg_bit(ValReg))),
-    Post = [
-        move_reg_if_different(rax, ValReg),
-        move_reg_if_different(rcx, StatusReg),
-        [jit_x86_64_asm:popq(R) || R <- lists:reverse(Saved)]
-    ],
-    Stream4 = StreamModule:append(Stream3, iolist_to_binary(Post)),
-    Regs4 = lists:foldl(
-        fun(R, Acc) -> jit_regs:invalidate_reg(Acc, R) end,
-        Regs3,
-        [rax, rcx, ValReg, StatusReg]
-    ),
-    Regs5 = jit_regs:alloc_reg(Regs4, reg_bit(StatusReg)),
-    {State2#state{stream = Stream4, regs = Regs5}, ValReg, StatusReg}.
-
 %% @private
 move_reg_if_different(Reg, Reg) -> <<>>;
 move_reg_if_different(From, To) -> jit_x86_64_asm:movq(From, To).
@@ -668,7 +613,13 @@ move_reg_if_different(From, To) -> jit_x86_64_asm:movq(From, To).
 %% when the stub could not decide and the site must call the C comparator.
 %% Both operands stay live in their own registers (the site still needs them
 %% for the fallback), which the stub guarantees by preserving everything except
-%% rax/rcx; see map_get_stub_call/3 for why those two are saved around the call.
+%% rax/rcx.
+%%
+%% x86-64 has no register outside the allocatable pool to use as the ABI
+%% (aarch64 has ip0/ip1), so rax/rcx are saved around the call whenever they
+%% currently hold something live, and the result is moved out before those saves
+%% are restored. Pushing the arguments and popping them into rax/rcx sidesteps
+%% every aliasing case between the sources and the ABI pair.
 %% @end
 %%-----------------------------------------------------------------------------
 -spec compare_stub_call(state(), x86_64_register(), x86_64_register()) ->
@@ -901,134 +852,6 @@ emit_compare_stub_body(#state{stream_module = StreamModule, stream = Stream0} = 
             jit_x86_64_asm:cmpq(r10, r9),
             {jcc, fun jit_x86_64_asm:jl_rel32/1, v_less},
             {jmp, v_greater}
-        ])
-    ),
-    State0#state{stream = StreamModule:append(Stream0, Body)}.
-
-%% @private The flat-map lookup body. See map_get_stub_call/3 for the ABI.
-%% Layout facts encoded here (asserted in jit.c / term.h): flat map =
-%% boxed [header | keys tuple | V0..Vn-1]; keys tuple = boxed
-%% [header | K0..Kn-1]; a tree map's boxed[1] is non-boxed. Two probe modes,
-%% both with a CONCLUSIVE not-found:
-%%   - immediate key (primary bits 2#11): exactly equal only to its identical
-%%     word;
-%%   - 2-tuple of immediates (#b_var{}-style compiler keys): a tuple is exactly
-%%     equal only to a same-arity tuple with exactly-equal elements, and an
-%%     immediate element equals only its identical word (boxed small integers
-%%     do not exist; 1 =:= 1.0 is false), so word compares on the header and
-%%     both elements decide either way.
-%% Anything else reports unsupported and the site takes the C path.
-%%
-%% Register plan: rax = map term -> arity -> scan end -> value; rcx = key
-%% (status at exit); rdx = map ptr -> value-address base delta (map ptr - keys
-%% ptr: value_addr = delta + cursor_after_hit, since values start 16 bytes into
-%% the map box and the cursor has advanced 16 bytes past the keys base at a
-%% hit); rsi = keys ptr -> cursor; rdi = probe classification scratch -> loaded
-%% stored key -> its ptr; r8/r9 = probe elements; r10 = stored-key
-%% header/element scratch. rdx/rsi/rdi/r8/r9/r10 are saved.
--spec emit_map_get_stub_body(state()) -> state().
-emit_map_get_stub_body(#state{stream_module = StreamModule, stream = Stream0} = State0) ->
-    Tuple2Header = (2 bsl 6) bor ?TERM_BOXED_TUPLE,
-    Scratch = [rdx, rsi, rdi, r8, r9, r10],
-    Body = stub_assemble(
-        lists:flatten([
-            [jit_x86_64_asm:pushq(R) || R <- Scratch],
-            %% the map must be boxed
-            jit_x86_64_asm:movq(rax, rdx),
-            jit_x86_64_asm:andq(?TERM_PRIMARY_MASK, rdx),
-            jit_x86_64_asm:cmpq(?TERM_PRIMARY_BOXED, rdx),
-            {jcc, fun jit_x86_64_asm:jnz_rel32/1, unsupported},
-            %% its boxed header must be a map
-            jit_x86_64_asm:movq(rax, rdx),
-            jit_x86_64_asm:andq(?TERM_PRIMARY_CLEAR_MASK, rdx),
-            jit_x86_64_asm:movq({0, rdx}, rsi),
-            jit_x86_64_asm:andq(?TERM_BOXED_TAG_MASK, rsi),
-            jit_x86_64_asm:cmpq(?TERM_BOXED_MAP, rsi),
-            {jcc, fun jit_x86_64_asm:jnz_rel32/1, unsupported},
-            %% flat form: boxed[1] is the (boxed) keys tuple
-            jit_x86_64_asm:movq({8, rdx}, rsi),
-            jit_x86_64_asm:movq(rsi, rdi),
-            jit_x86_64_asm:andq(?TERM_PRIMARY_MASK, rdi),
-            jit_x86_64_asm:cmpq(?TERM_PRIMARY_BOXED, rdi),
-            {jcc, fun jit_x86_64_asm:jnz_rel32/1, unsupported},
-            %% keys ptr, arity, size cap
-            jit_x86_64_asm:andq(?TERM_PRIMARY_CLEAR_MASK, rsi),
-            jit_x86_64_asm:movq({0, rsi}, rax),
-            jit_x86_64_asm:shrq(6, rax),
-            jit_x86_64_asm:cmpq(64, rax),
-            {jcc, fun jit_x86_64_asm:ja_rel32/1, unsupported},
-            %% base delta, scan end (address of the last key), cursor (first key)
-            jit_x86_64_asm:subq(rsi, rdx),
-            jit_x86_64_asm:shlq(3, rax),
-            jit_x86_64_asm:addq(rsi, rax),
-            jit_x86_64_asm:addq(8, rsi),
-            %% probe: an immediate key takes the short loop
-            jit_x86_64_asm:movq(rcx, rdi),
-            jit_x86_64_asm:andq(?TERM_PRIMARY_MASK, rdi),
-            jit_x86_64_asm:cmpq(?TERM_PRIMARY_IMMED, rdi),
-            {jcc, fun jit_x86_64_asm:jz_rel32/1, imm_loop},
-            %% otherwise it must be boxed...
-            jit_x86_64_asm:cmpq(?TERM_PRIMARY_BOXED, rdi),
-            {jcc, fun jit_x86_64_asm:jnz_rel32/1, unsupported},
-            %% ...with a 2-tuple header...
-            jit_x86_64_asm:movq(rcx, rdi),
-            jit_x86_64_asm:andq(?TERM_PRIMARY_CLEAR_MASK, rdi),
-            jit_x86_64_asm:movq({0, rdi}, r8),
-            jit_x86_64_asm:cmpq(Tuple2Header, r8),
-            {jcc, fun jit_x86_64_asm:jnz_rel32/1, unsupported},
-            %% ...whose two elements are both immediates
-            jit_x86_64_asm:movq({8, rdi}, r8),
-            jit_x86_64_asm:movq({16, rdi}, r9),
-            jit_x86_64_asm:movq(r8, rdi),
-            jit_x86_64_asm:andq(r9, rdi),
-            jit_x86_64_asm:andq(?TERM_PRIMARY_MASK, rdi),
-            jit_x86_64_asm:cmpq(?TERM_PRIMARY_IMMED, rdi),
-            {jcc, fun jit_x86_64_asm:jnz_rel32/1, unsupported},
-            {label, tuple2_loop},
-            jit_x86_64_asm:cmpq(rax, rsi),
-            {jcc, fun jit_x86_64_asm:ja_rel32/1, not_found},
-            jit_x86_64_asm:movq({0, rsi}, rdi),
-            jit_x86_64_asm:addq(8, rsi),
-            jit_x86_64_asm:cmpq(rcx, rdi),
-            {jcc, fun jit_x86_64_asm:jz_rel32/1, hit},
-            %% a stored key must be boxed (primary 2#10) to possibly be a tuple
-            jit_x86_64_asm:movq(rdi, r10),
-            jit_x86_64_asm:andq(?TERM_PRIMARY_MASK, r10),
-            jit_x86_64_asm:cmpq(?TERM_PRIMARY_BOXED, r10),
-            {jcc, fun jit_x86_64_asm:jnz_rel32/1, tuple2_loop},
-            jit_x86_64_asm:andq(?TERM_PRIMARY_CLEAR_MASK, rdi),
-            jit_x86_64_asm:movq({0, rdi}, r10),
-            jit_x86_64_asm:cmpq(Tuple2Header, r10),
-            {jcc, fun jit_x86_64_asm:jnz_rel32/1, tuple2_loop},
-            jit_x86_64_asm:movq({8, rdi}, r10),
-            jit_x86_64_asm:cmpq(r8, r10),
-            {jcc, fun jit_x86_64_asm:jnz_rel32/1, tuple2_loop},
-            jit_x86_64_asm:movq({16, rdi}, r10),
-            jit_x86_64_asm:cmpq(r9, r10),
-            {jcc, fun jit_x86_64_asm:jnz_rel32/1, tuple2_loop},
-            {jmp, hit},
-            {label, imm_loop},
-            jit_x86_64_asm:cmpq(rax, rsi),
-            {jcc, fun jit_x86_64_asm:ja_rel32/1, not_found},
-            jit_x86_64_asm:movq({0, rsi}, rdi),
-            jit_x86_64_asm:addq(8, rsi),
-            jit_x86_64_asm:cmpq(rcx, rdi),
-            {jcc, fun jit_x86_64_asm:jnz_rel32/1, imm_loop},
-            {label, hit},
-            %% value = *(delta + cursor), the cursor having advanced past the
-            %% matching key; rdx is dead from here on
-            jit_x86_64_asm:addq(rsi, rdx),
-            jit_x86_64_asm:movq({0, rdx}, rax),
-            jit_x86_64_asm:movq(0, rcx),
-            {jmp, epilogue},
-            {label, not_found},
-            jit_x86_64_asm:movq(1, rcx),
-            {jmp, epilogue},
-            {label, unsupported},
-            jit_x86_64_asm:movq(2, rcx),
-            {label, epilogue},
-            [jit_x86_64_asm:popq(R) || R <- lists:reverse(Scratch)],
-            jit_x86_64_asm:retq()
         ])
     ),
     State0#state{stream = StreamModule:append(Stream0, Body)}.

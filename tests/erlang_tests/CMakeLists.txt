@@ -738,6 +738,7 @@ compile_erlang(test_fun_to_list)
 compile_erlang(maps_nifs)
 compile_erlang(test_map_next)
 compile_erlang(test_map_lookup)
+compile_erlang(test_map_match_values)
 
 compile_erlang(test_raw_raise)
 compile_erlang(test_oom_rethrow)
@@ -1386,6 +1387,7 @@ set(erlang_test_beams
     maps_nifs.beam
     test_map_next.beam
     test_map_lookup.beam
+    test_map_match_values.beam
 
     test_raw_raise.beam
     test_oom_rethrow.beam

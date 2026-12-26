@@ -122,7 +122,6 @@ Context *context_new(GlobalContext *glb)
     ctx->gc_remembered_size = 0;
     ctx->gc_remembered_capacity = 0;
     ctx->gc_remembered_overflow = false;
-    ctx->map_lookup_out_of_memory = false;
     ctx->gc_count = 0;
     ctx->heap_slack_limit = HEAP_SLACK_LIMIT_UNCHECKED;
     ctx->has_min_heap_size = 0;

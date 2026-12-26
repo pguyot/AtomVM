@@ -66,7 +66,6 @@ prim_pure(?PRIM_PUT_MAP_ONE_HEAP_NEED) -> true;
 prim_pure(?PRIM_PUT_MAP_EXACT_ONE_HEAP_NEED) -> true;
 prim_pure(?PRIM_MAP_GET_VALUE) -> true;
 prim_pure(?PRIM_TERM_GET_MAP_ASSOC) -> true;
-prim_pure(?PRIM_TERM_GET_MAP_ASSOC_MISS) -> true;
 prim_pure(?PRIM_BITSTRING_GET_TAIL_HEAP_SIZE) -> true;
 prim_pure(?PRIM_BITSTRING_SLICE_HEAP_SIZE) -> true;
 prim_pure(_) -> false.

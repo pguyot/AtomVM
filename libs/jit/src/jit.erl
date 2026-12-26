@@ -2840,44 +2840,37 @@ emit_pass(<<?OP_GET_MAP_ELEMENTS, Rest0/binary>>, MMod, MSt0, State0) ->
     {MSt1, Src, Rest2} = decode_compact_term(Rest1, MMod, MSt0, State0),
     {ListSize, Rest3} = decode_extended_list_header(Rest2),
     ?TRACE("OP_GET_MAP_ELEMENTS ~p,~p,[", [Label, Src]),
-    StubExported = erlang:function_exported(MMod, map_get_stub_call, 3),
-    %% The map is read again after a value is stored, for the next key or by the
-    %% primitive that the stub falls back to: it is not copied if there is a
-    %% single key and the value goes to another register.
-    {MSt2, SrcReg, Own} =
-        case StubExported andalso ListSize =:= 2 andalso skip_compact_term(Rest3) of
-            <<DestIndex:4, ?COMPACT_XREG:4, _/binary>> when Src =/= {x_reg, DestIndex} ->
-                test_operand(MMod, MSt1, Src);
-            <<_DestIndex:4, ?COMPACT_YREG:4, _/binary>> ->
+    KeysCount = ListSize div 2,
+    %% With several keys, the map is read again after a value is stored, which may
+    %% be where the map was: use a copy.
+    {MSt2, MapOp, Own} =
+        case KeysCount of
+            1 ->
                 test_operand(MMod, MSt1, Src);
             _ ->
-                {MSt1a, SrcReg0} = MMod:move_to_native_register(MSt1, Src),
-                {MSt1a, SrcReg0, owned}
+                {MSt1a, MapReg} = MMod:move_to_native_register(MSt1, Src),
+                {MSt1a, MapReg, owned}
         end,
     {MSt3, Rest4} = lists:foldl(
-        fun(_Index, {AccMSt0, AccRest0}) ->
+        fun(Index, {AccMSt0, AccRest0}) ->
             {AccMSt1, Key, AccRest1} = decode_compact_term(AccRest0, MMod, AccMSt0, State0),
             ?TRACE(",~p", [Key]),
             {AccMSt2, Dest, AccRest2} = decode_dest(AccRest1, MMod, AccMSt1),
             ?TRACE(",~p", [Dest]),
-            %% The stub decides immediate keys and 2-tuple-of-immediate
-            %% keys inline both ways (hit and definitive not-found), which
-            %% covers ~90%% of runtime lookups on compiler workloads; other
-            %% shapes cost it a ~12-instruction attempt before the C path.
-            case StubExported of
-                true ->
-                    {get_map_element_via_stub(MMod, AccMSt2, SrcReg, Key, Dest, Label), AccRest2};
-                false ->
-                    get_map_element_via_prim(MMod, AccMSt2, SrcReg, Key, Dest, Label, AccRest2)
-            end
+            %% The last call does not have to keep the map
+            Map =
+                case Index of
+                    KeysCount -> test_operand_arg(MapOp, Own);
+                    _ -> MapOp
+                end,
+            {get_map_element(MMod, AccMSt2, Map, Key, Dest, Label), AccRest2}
         end,
         {MSt2, Rest3},
-        lists:seq(1, ListSize div 2)
+        lists:seq(1, KeysCount)
     ),
     ?TRACE("]\n", []),
-    MSt4b = release_test_operand(MMod, MSt3, SrcReg, Own),
-    ?ASSERT_ALL_NATIVE_FREE(MSt4b),
-    emit_pass(Rest4, MMod, MSt4b, State0);
+    ?ASSERT_ALL_NATIVE_FREE(MSt3),
+    emit_pass(Rest4, MMod, MSt3, State0);
 % 159
 emit_pass(
     <<?OP_IS_TAGGED_TUPLE, Rest0/binary>>, MMod, MSt0, #state{atom_resolver = AtomResolver} = State0
@@ -8923,13 +8916,16 @@ verify_is_bitstring(Arg1, FailLabel, MMod, MSt0) ->
     MMod:free_native_registers(MSt6, [Reg]).
 
 cond_raise_badarg(Cond, MMod, MSt0) ->
+    cond_raise_error(Cond, ?BADARG_ATOM, MMod, MSt0).
+
+cond_raise_error(Cond, Reason, MMod, MSt0) ->
     case supports_deferred_raise(MMod) of
         true ->
-            cond_raise_outlined(Cond, ?PRIM_RAISE_ERROR, [?BADARG_ATOM], MMod, MSt0);
+            cond_raise_outlined(Cond, ?PRIM_RAISE_ERROR, [Reason], MMod, MSt0);
         false ->
             MMod:if_block(MSt0, Cond, fun(BlockSt) ->
                 MMod:call_primitive_last(BlockSt, ?PRIM_RAISE_ERROR, [
-                    ctx, jit_state, offset, ?BADARG_ATOM
+                    ctx, jit_state, offset, Reason
                 ])
             end)
     end.
@@ -8960,65 +8956,23 @@ cond_raise_outlined(Cond, Prim, ExtraArgs, MMod, MSt0, SiteOffset) ->
 %% fresh register (deterministic, since reset_regs_fresh gives an identical state),
 %% then the first occurrence emits the tail-calling raise and later ones branch
 %% to it. ctx/jit_state are pinned, so the shared body only reads that register.
-%% @private OP_GET_MAP_ELEMENTS per-key emission through the C primitive
-%% (the original path; also the multi-key path).
-get_map_element_via_prim(MMod, AccMSt2, SrcReg, Key, Dest, Label, AccRest2) ->
-    {AccMSt3, ValueReg} = MMod:call_primitive(AccMSt2, ?PRIM_TERM_GET_MAP_ASSOC, [
-        ctx, SrcReg, Key
+%% One key of OP_GET_MAP_ELEMENTS. The primitive returns the value, or one of two
+%% words that are not terms. Neither the map nor the key is needed after the call,
+%% unless there are other keys.
+get_map_element(MMod, MSt0, Map, Key, Dest, Label) ->
+    {MSt1, ValueReg} = MMod:call_primitive(MSt0, ?PRIM_TERM_GET_MAP_ASSOC, [
+        ctx, Map, {free, Key}
     ]),
-    AccMSt4 = MMod:if_block(AccMSt3, {ValueReg, '==', ?TERM_INVALID_TERM}, fun(BSt0) ->
-        {BSt1, PosReg} = MMod:call_primitive(BSt0, ?PRIM_TERM_GET_MAP_ASSOC_MISS, [
-            ctx, SrcReg, {free, Key}
-        ]),
-        BSt2 = cond_jump_to_label(
-            {'(int)', PosReg, '==', ?TERM_MAP_NOT_FOUND}, Label, MMod, BSt1
-        ),
-        MMod:call_primitive_last(BSt2, ?PRIM_RAISE_ERROR, [
-            ctx, jit_state, offset, ?OUT_OF_MEMORY_ATOM
-        ])
-    end),
-    AccMSt5 = MMod:free_native_registers(AccMSt4, [Key]),
-    AccMSt6 = MMod:move_to_vm_register(AccMSt5, ValueReg, Dest),
-    AccMSt7 = MMod:free_native_registers(AccMSt6, [ValueReg, Dest]),
-    {AccMSt7, AccRest2}.
-
-%% @private OP_GET_MAP_ELEMENTS single-key emission through the factorized
-%% flat-map stub (see map_get_stub_call in the backend): status 0 = hit
-%% (value in the returned raw value register), 1 = definitive not-found
-%% (immediate key scanned over a flat map), 2 = unsupported shape — the C
-%% primitive decides, overwriting the same destination so the paths join
-%% without a cross-branch register move. The first Dest write stores a
-%% garbage value on the unsupported path; nothing can observe it (both C
-%% primitives on that path are pure, and the raise path never returns).
-get_map_element_via_stub(MMod, AccMSt2, SrcReg, Key0, Dest, Label) ->
-    {AccMSt3, KeyReg} = MMod:move_to_native_register(AccMSt2, Key0),
-    {AccMSt4, ValReg, StatusReg} = MMod:map_get_stub_call(AccMSt3, SrcReg, KeyReg),
-    AccMSt5 = cond_jump_to_label({StatusReg, '==', 1}, Label, MMod, AccMSt4),
-    AccMSt6 = MMod:move_to_vm_register(AccMSt5, ValReg, Dest),
-    AccMSt7 = MMod:if_block(AccMSt6, {StatusReg, '==', 2}, fun(BSt0) ->
-        {BSt1, CValReg} = MMod:call_primitive(BSt0, ?PRIM_TERM_GET_MAP_ASSOC, [
-            ctx, SrcReg, KeyReg
-        ]),
-        BSt2 = MMod:if_block(BSt1, {CValReg, '==', ?TERM_INVALID_TERM}, fun(BBSt0) ->
-            {BBSt1, PosReg} = MMod:call_primitive(BBSt0, ?PRIM_TERM_GET_MAP_ASSOC_MISS, [
-                ctx, SrcReg, KeyReg
-            ]),
-            BBSt2 = cond_jump_to_label(
-                {'(int)', PosReg, '==', ?TERM_MAP_NOT_FOUND}, Label, MMod, BBSt1
-            ),
-            MMod:call_primitive_last(BBSt2, ?PRIM_RAISE_ERROR, [
-                ctx, jit_state, offset, ?OUT_OF_MEMORY_ATOM
-            ])
-        end),
-        BSt3 = MMod:move_to_vm_register(BSt2, CValReg, Dest),
-        MMod:free_native_registers(BSt3, [CValReg])
-    end),
-    AccMSt8 = MMod:free_native_registers(AccMSt7, [KeyReg, StatusReg]),
-    MMod:free_native_registers(AccMSt8, [Dest]).
+    MSt2 = cond_jump_to_label({ValueReg, '==', ?TERM_MAP_LOOKUP_NOT_FOUND}, Label, MMod, MSt1),
+    MSt3 = cond_raise_error(
+        {ValueReg, '==', ?TERM_MAP_LOOKUP_OUT_OF_MEMORY}, ?OUT_OF_MEMORY_ATOM, MMod, MSt2
+    ),
+    MSt4 = MMod:move_to_vm_register(MSt3, ValueReg, Dest),
+    MMod:free_native_registers(MSt4, [ValueReg, Dest]).
 
 %% Emit the bodies of the per-module callable stubs registered by
 %% MMod:stub_ref/3 (factorized inline sequences shared by many sites; see
-%% map_get_stub_call in the aarch64 backend). Loops in case a body
+%% compare_stub_call in the aarch64 backend). Loops in case a body
 %% registers another stub.
 flush_deferred_stubs(MMod, MSt0) ->
     case erlang:function_exported(MMod, take_deferred_stubs, 1) of

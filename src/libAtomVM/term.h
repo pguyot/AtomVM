@@ -3440,6 +3440,38 @@ static inline int term_map_key_pos(term map, term key, GlobalContext *global)
     return term_find_map_pos(map, key, global);
 }
 
+/**
+ * @brief Results of term_map_lookup that are not the value of a key.
+ *
+ * No term has these words. Whatever the size of a word is, the two lowest bits
+ * of a term are its primary tag. That of 0 is TERM_PRIMARY_CP, which only
+ * continuation pointers have. That of 1 is TERM_PRIMARY_LIST: a list that is not
+ * empty is the address of its two words, which is a multiple of the size of a
+ * word, plus this tag, so 1 would be a list at address 0, where the VM allocates
+ * nothing. The empty list is an immediate, TERM_NIL.
+ *
+ * Native code tests them: see TERM_MAP_LOOKUP_* in libs/jit/src/term.hrl.
+ */
+#define TERM_MAP_LOOKUP_NOT_FOUND ((term) 0)
+#define TERM_MAP_LOOKUP_OUT_OF_MEMORY ((term) 1)
+
+_Static_assert((TERM_MAP_LOOKUP_NOT_FOUND & TERM_PRIMARY_MASK) == TERM_PRIMARY_CP,
+    "TERM_MAP_LOOKUP_NOT_FOUND must not be a term");
+_Static_assert(TERM_MAP_LOOKUP_OUT_OF_MEMORY == TERM_PRIMARY_LIST,
+    "TERM_MAP_LOOKUP_OUT_OF_MEMORY must be a list at address 0");
+
+/**
+ * @brief Get the value of a key in a map, or the reason why there is none.
+ *
+ * @param map the map to search
+ * @param key the key to find
+ * @param global the global context
+ * @return the value of \p key, TERM_MAP_LOOKUP_NOT_FOUND if the map does not have
+ * it, or TERM_MAP_LOOKUP_OUT_OF_MEMORY if there is not enough memory to compare
+ * keys, which only happens with flat maps
+ */
+term term_map_lookup(term map, term key, GlobalContext *global);
+
 term term_get_map_assoc(term map, term key, GlobalContext *glb);
 
 static inline term term_get_map_assoc_default(term map, term key, term default_value, GlobalContext *glb)

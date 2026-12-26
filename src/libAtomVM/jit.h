@@ -478,7 +478,7 @@ struct ModuleNativeInterface
     size_t (*put_map_heap_need)(CTXP_ term src, size_t new_entries, size_t num_elements);
     term (*map_get_value)(CTXP_ term map, int pos);
     term (*term_get_map_assoc)(CTXP_ term map, term key);
-    int (*term_get_map_assoc_miss)(CTXP_ term map, term key);
+    void (*unused_96)(void); // PRIM_UNUSED_96, never called
     // OP_CALL_FUN direct dispatch: returns the fun's native entry point with
     // bit 0 set (branch to it), or a Context * with bit 0 clear (return to
     // the scheduler loop with it).

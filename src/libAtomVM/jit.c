@@ -3132,19 +3132,6 @@ static int jit_term_find_map_pos(Context *ctx, term map, term key)
     return term_find_map_pos(map, key, ctx->global);
 }
 
-// Why jit_term_get_map_assoc returned the invalid term. OP_GET_MAP_ELEMENTS calls
-// it right after, on the path where there is no value.
-static int jit_term_get_map_assoc_miss(Context *ctx, term map, term key)
-{
-    UNUSED(map);
-    UNUSED(key);
-    if (UNLIKELY(ctx->map_lookup_out_of_memory)) {
-        ctx->map_lookup_out_of_memory = false;
-        return TERM_MAP_MEMORY_ALLOC_FAIL;
-    }
-    return TERM_MAP_NOT_FOUND;
-}
-
 static int jit_bitstring_utf8_size(avm_int_t c)
 {
     size_t utf8_size;
@@ -3501,24 +3488,11 @@ static term jit_map_get_value(Context *ctx, term map, int pos)
     return term_get_map_value(map, (avm_uint_t) pos);
 }
 
-// Look a key up in a map, returning its value or term_invalid_term() if absent.
-// Tree-backed maps take a single direct walk (term_map_hash_get) instead of the
-// find_pos (rank) + map_get_value (select) pair. A flat map that hits the rare
-// compare-OOM also returns invalid here; OP_GET_MAP_ELEMENTS disambiguates
-// not-found from OOM with jit_term_get_map_assoc_miss only on the miss path.
+// The value of a key, TERM_MAP_LOOKUP_NOT_FOUND or TERM_MAP_LOOKUP_OUT_OF_MEMORY.
+// Native code compares the result with both, and raises in the last case.
 static term jit_term_get_map_assoc(Context *ctx, term map, term key)
 {
-    if (term_is_map_hash(map)) {
-        return term_map_hash_get(map, key, ctx->global);
-    }
-    int pos = term_find_map_pos(map, key, ctx->global);
-    if (pos < 0) {
-        if (UNLIKELY(pos == TERM_MAP_MEMORY_ALLOC_FAIL)) {
-            ctx->map_lookup_out_of_memory = true;
-        }
-        return term_invalid_term();
-    }
-    return term_get_map_value(map, (avm_uint_t) pos);
+    return term_map_lookup(map, key, ctx->global);
 }
 
 static term jit_put_map_assoc(Context *ctx, JITState *jit_state, term src, size_t new_entries, size_t num_elements, term *kv)
@@ -4553,12 +4527,6 @@ static JIT_ENTRY_SHIM term jit_term_get_map_assoc_pin(term a1, term a2)
     return jit_term_get_map_assoc(ctx, a1, a2);
 }
 
-static JIT_ENTRY_SHIM int jit_term_get_map_assoc_miss_pin(term a1, term a2)
-{
-    CTX_READ();
-    return jit_term_get_map_assoc_miss(ctx, a1, a2);
-}
-
 static JIT_ENTRY_SHIM term jit_bitstring_create_tail_pin(term a1, size_t a2)
 {
     CTX_READ();
@@ -4635,6 +4603,13 @@ static JIT_ENTRY_SHIM void jit_fnegate_pin(int a1, int a2)
 #else
 #define JS_ENTRY(name) name
 #endif
+
+// Entry of the numbers that no longer have a primitive, and are not used again as
+// the others keep theirs
+static void jit_unused_primitive(void)
+{
+    AVM_ABORT();
+}
 
 const ModuleNativeInterface module_native_interface = {
     JS_ENTRY(jit_raise_error),
@@ -4733,7 +4708,7 @@ const ModuleNativeInterface module_native_interface = {
     JS_ENTRY(jit_put_map_heap_need),
     JS_ENTRY(jit_map_get_value),
     JS_ENTRY(jit_term_get_map_assoc),
-    JS_ENTRY(jit_term_get_map_assoc_miss),
+    jit_unused_primitive,
     JS_ENTRY(jit_call_fun_direct),
     JS_ENTRY(jit_call_ext_direct),
     JS_ENTRY(jit_return_direct),
