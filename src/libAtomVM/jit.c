@@ -1646,6 +1646,10 @@ static term maybe_alloc_boxed_integer_fragment(Context *ctx, avm_int64_t value)
     }
 }
 
+// Native code calls this for the integers that are operands of an instruction.
+// Never use the free space of the heap: test_heap reserved it for the terms that
+// the instructions after it build, like the tuple this integer is an element of,
+// and it does not count integers. There may be no more than what is reserved.
 static term jit_alloc_big_integer_fragment(
     Context *ctx, size_t digits_len, term_integer_sign_t sign)
 {
@@ -1655,22 +1659,13 @@ static term jit_alloc_big_integer_fragment(
     size_t rounded_res_len;
     term_bigint_size_requirements(digits_len, &intn_data_size, &rounded_res_len);
 
-    term bigint_term;
-    if (context_avail_free_memory(ctx) >= BOXED_BIGINT_HEAP_SIZE(intn_data_size)) {
-        // Enough free space on the context heap: allocate there directly (no
-        // GC can run here, so live native-cached registers are unaffected).
-        // A fragment would force a heap-merging GC at the next allocation.
-        bigint_term = term_create_uninitialized_bigint(
-            intn_data_size, (term_integer_sign_t) sign, &ctx->heap);
-    } else {
-        Heap heap;
-        if (UNLIKELY(memory_init_heap(&heap, BOXED_BIGINT_HEAP_SIZE(intn_data_size)) != MEMORY_GC_OK)) {
-            RAISE_ERROR(OUT_OF_MEMORY_ATOM);
-        }
-        bigint_term
-            = term_create_uninitialized_bigint(intn_data_size, (term_integer_sign_t) sign, &heap);
-        jit_attach_fragment(ctx, &heap);
+    Heap heap;
+    if (UNLIKELY(memory_init_heap(&heap, BOXED_BIGINT_HEAP_SIZE(intn_data_size)) != MEMORY_GC_OK)) {
+        RAISE_ERROR(OUT_OF_MEMORY_ATOM);
     }
+    term bigint_term
+        = term_create_uninitialized_bigint(intn_data_size, (term_integer_sign_t) sign, &heap);
+    jit_attach_fragment(ctx, &heap);
     // Assumption: here we assume that bigints have standard boxed term layout
     // This code might need to be updated when changing bigint memory layout
     void *digits_mem = (void *) (term_to_const_term_ptr(bigint_term) + 1);
