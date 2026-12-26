@@ -134,6 +134,8 @@
 -define(PRIM_FORWARD_MESSAGE, 109).
 -define(PRIM_PUT_MAP_ASSOC_ONE_GC, 110).
 -define(PRIM_PUT_MAP_EXACT_ONE_GC, 111).
+% Only in the table for aarch64 and x86_64
+-define(PRIM_CALL_IMPORT, 112).
 
 % Parameters to ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS
 % -define(MEMORY_NO_SHRINK, 0).

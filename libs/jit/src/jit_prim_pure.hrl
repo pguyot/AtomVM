@@ -121,4 +121,5 @@ prim_returns_context(?PRIM_PROCESS_SIGNAL_MESSAGES) -> true;
 prim_returns_context(?PRIM_CALL_EXT_DIRECT) -> true;
 prim_returns_context(?PRIM_CALL_FUN_DIRECT) -> true;
 prim_returns_context(?PRIM_RETURN_DIRECT) -> true;
+prim_returns_context(?PRIM_CALL_IMPORT) -> true;
 prim_returns_context(_) -> false.

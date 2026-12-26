@@ -242,6 +242,25 @@ blr_test_() ->
         ?_assertAsmEqual(<<16#D63F01A0:32/little>>, "blr x13", jit_aarch64_asm:blr(r13))
     ].
 
+ldar_test_() ->
+    [
+        ?_assertAsmEqual(
+            <<16#c8dffc10:32/little>>, "ldar x16, [x0]", jit_aarch64_asm:ldar(r16, r0)
+        ),
+        ?_assertAsmEqual(
+            <<16#c8dfff27:32/little>>, "ldar x7, [x25]", jit_aarch64_asm:ldar(r7, r25)
+        ),
+        ?_assertAsmEqual(
+            <<16#c8dfffc0:32/little>>, "ldar x0, [x30]", jit_aarch64_asm:ldar(r0, r30)
+        ),
+        ?_assertAsmEqual(
+            <<16#88dffc10:32/little>>, "ldar w16, [x0]", jit_aarch64_asm:ldar_w(r16, r0)
+        ),
+        ?_assertAsmEqual(
+            <<16#88dfff27:32/little>>, "ldar w7, [x25]", jit_aarch64_asm:ldar_w(r7, r25)
+        )
+    ].
+
 br_test_() ->
     [
         ?_assertAsmEqual(<<16#D61F0000:32/little>>, "br x0", jit_aarch64_asm:br(r0)),

@@ -104,7 +104,32 @@ test_garbage_collection() ->
     M = grow(2000, []),
     2000 = len(M, 0),
     1000 = len(?OTHER:build(1000), 0),
+    ok = tail_allocating_nif(200, build(100)),
     ok.
+
+% The NIFs collect garbage while the stack has the terms of the callers, and
+% those of the function that calls the NIF last
+tail_allocating_nif(0, _L) ->
+    ok;
+tail_allocating_nif(N, L) ->
+    X = {N, [N]},
+    Binary = allocating_nif(L, X),
+    L2 = binary_to_term(Binary),
+    ok = check(L2, 100),
+    List = allocating_nif(Binary, X, build(3)),
+    Binary = list_to_binary(List),
+    {N, [N]} = X,
+    ok = check(L, 100),
+    tail_allocating_nif(N - 1, L2).
+
+allocating_nif(L, X) ->
+    X = framed(X),
+    term_to_binary(L).
+
+allocating_nif(Binary, X, Y) ->
+    X = framed(X),
+    ok = check(Y, 3),
+    binary_to_list(Binary).
 
 build(0) -> [];
 build(N) -> [{N, integer_to_list(N)} | build(N - 1)].

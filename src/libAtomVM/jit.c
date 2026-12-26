@@ -355,6 +355,13 @@ _Static_assert(offsetof(struct ModuleCodeConstants, catch_labels_base) == 0, "ca
 _Static_assert(offsetof(struct ModuleCodeConstants, module) == 8, "module is the second one in jit/src/jit_constants.erl");
 _Static_assert(offsetof(struct ModuleCodeConstants, cp_base) == 16, "cp_base is the third one in jit/src/jit_constants.erl");
 #endif
+#ifdef JIT_CONSTANTS_BEFORE_CODE
+_Static_assert(sizeof(struct ImportSlot) == 40, "IMPORT_SLOT_SIZE is 40 in jit/src/jit_constants.erl");
+_Static_assert(offsetof(struct ImportSlot, call) == 0, "import_field_offset/1 in jit/src/jit_constants.erl");
+_Static_assert(offsetof(struct ImportSlot, tail_call) == 8, "import_field_offset/1 in jit/src/jit_constants.erl");
+_Static_assert(offsetof(struct ImportSlot, module) == 16, "import_field_offset/1 in jit/src/jit_constants.erl");
+_Static_assert(offsetof(struct ImportSlot, function) == 24, "import_field_offset/1 in jit/src/jit_constants.erl");
+#endif
 // Offsets for the resolved call_ext fast path.
 _Static_assert(offsetof(struct ModuleFunction, target) == 0x8, "module_function->target is 0x8 in jit/src/jit_{aarch64,riscv64}.erl");
 _Static_assert(offsetof(struct ModuleFunction, entry_point) == 0x10, "module_function->entry_point is 0x10 in jit/src/jit_{aarch64,riscv64}.erl");
@@ -2333,19 +2340,19 @@ static inline __attribute__((always_inline)) uintptr_t jit_call_nif_last_direct(
     return jit_direct_continuation(ctx, jit_state, jit_return(ctx, jit_state));
 }
 
-// Resolved import of the calling module, with its type. Acquire pairing with
+// Resolved import of the calling module, mod, with its type. Acquire pairing with
 // the in-place ModuleFunction -> ModuleNativeFunction upgrade: seeing the new
 // type must imply seeing what was written before it.
-static inline const struct ExportedFunction *jit_imported_function(JITState *jit_state, int index, enum FunctionType *type)
+static inline const struct ExportedFunction *jit_imported_function(const Module *mod, int index, enum FunctionType *type)
 {
 #if defined(HAVE_ATOMIC)
     const struct ExportedFunction *func = atomic_load_explicit(
-        (const struct ExportedFunction *_Atomic *) &jit_state->module->imported_funcs[index],
+        (const struct ExportedFunction *_Atomic *) &mod->imported_funcs[index],
         memory_order_acquire);
     *type = atomic_load_explicit(
         (const _Atomic enum FunctionType *) &func->type, memory_order_acquire);
 #else
-    const struct ExportedFunction *func = jit_state->module->imported_funcs[index];
+    const struct ExportedFunction *func = mod->imported_funcs[index];
     *type = func->type;
 #endif
     return func;
@@ -2359,7 +2366,7 @@ static inline const struct ExportedFunction *jit_imported_function(JITState *jit
 static NOINLINE uintptr_t jit_call_ext_last_direct(Context *ctx, JITState *jit_state, int offset, int arity, int index, int n_words)
 {
     enum FunctionType type;
-    const struct ExportedFunction *func = jit_imported_function(jit_state, index, &type);
+    const struct ExportedFunction *func = jit_imported_function(jit_state->module, index, &type);
     if ((type == LeafNIFFunctionType || type == NIFFunctionType) && ctx->heap.root->next == NULL) {
         return jit_call_nif_last_direct(ctx, jit_state, func, offset, arity, n_words);
     }
@@ -2385,7 +2392,7 @@ static JIT_INLINE_IN_SHIM uintptr_t jit_call_ext_direct(Context *ctx, JITState *
     // first, and leaf calls 6% slower.
     if (n_words == CALL_EXT_NO_DEALLOC_MFA) {
         enum FunctionType type;
-        func = jit_imported_function(jit_state, index, &type);
+        func = jit_imported_function(jit_state->module, index, &type);
         if ((type == LeafNIFFunctionType || type == NIFFunctionType) && ctx->heap.root->next == NULL) {
             if (type == NIFFunctionType) {
                 return jit_call_nif_direct(ctx, jit_state, func, offset, arity, index);
@@ -2422,6 +2429,80 @@ static JIT_INLINE_IN_SHIM uintptr_t jit_call_ext_direct(Context *ctx, JITState *
     }
     return jit_direct_continuation(ctx, jit_state, result);
 }
+
+#ifdef JIT_CONSTANTS_BEFORE_CODE
+// Once an imported function is known to have native code, make the next calls
+// branch to it. Several threads may do it at the same time: they write the same.
+static inline void jit_update_import_slot(Module *mod, struct ImportSlot *slot, int index)
+{
+    enum FunctionType type;
+    const struct ExportedFunction *func = jit_imported_function(mod, index, &type);
+    if (type == ModuleNativeFunction) {
+        const struct ModuleFunction *jump = EXPORTED_FUNCTION_TO_MODULE_FUNCTION(func);
+        uintptr_t entry_point = (uintptr_t) jump->entry_point;
+#if defined(HAVE_ATOMIC)
+        // See struct ImportSlot for the order
+        atomic_store_explicit((Module * _Atomic *) &slot->module, jump->target, memory_order_relaxed);
+        atomic_store_explicit((_Atomic uintptr_t *) &slot->call, entry_point, memory_order_release);
+        atomic_store_explicit((_Atomic uintptr_t *) &slot->tail_call, entry_point, memory_order_release);
+#else
+        slot->module = jump->target;
+        slot->call = entry_point;
+        slot->tail_call = entry_point;
+#endif
+    }
+}
+
+// Call of an imported function that is not known to have native code: the first
+// one, and all those of BIFs, NIFs, and functions of modules that are emulated.
+// slot_field is the field of the slot that the code of the call has read.
+//
+// For a tail call, tail_site points to the 32 bits that the backend emits after
+// it, aligned or not: twice the number of words the code has removed from the
+// stack, plus 1 if the function has no stack frame. For another call it is NULL,
+// and ctx->cp is where it resumes.
+//
+// What the code has removed from the stack is still there: between the removal
+// and this function there are only a few instructions, none of which writes to
+// the memory of the process. It is put back before anything else, as a NIF or a
+// BIF needs it: an error has the function in its stacktrace, and may find its
+// catch there. The compiler does not always give the right number of words if the
+// called function never returns, as described in
+// https://github.com/erlang/otp/issues/7152: native code does not remove anything
+// from the stack then.
+static JIT_INLINE_IN_SHIM uintptr_t jit_call_import(Context *ctx, JITState *jit_state, const void *slot_field, const uint8_t *tail_site)
+{
+    Module *mod = jit_state->module;
+    int index = ((uintptr_t) slot_field - (uintptr_t) mod->import_slots) / sizeof(struct ImportSlot);
+    struct ImportSlot *slot = &mod->import_slots[index];
+    int arity = slot->arity;
+    uintptr_t result;
+    if (tail_site == NULL) {
+        int resume_offset = cp_to_offset(ctx->cp);
+        result = jit_call_ext_direct(ctx, jit_state, resume_offset, arity, index, CALL_EXT_NO_DEALLOC_MFA);
+        if (LIKELY(result == (uintptr_t) JIT_NATIVE_STAY)) {
+            // A NIF or a BIF: the slot remains the same
+            return JIT_DIRECT_TAGGED(jit_state, (uintptr_t) mod->native_code + resume_offset);
+        }
+    } else {
+        uint32_t site;
+        memcpy(&site, tail_site, sizeof(site));
+        int frame_size = site >> 1;
+        int offset = (uintptr_t) tail_site - (uintptr_t) mod->native_code - JIT_CALL_EXT_RESUME_OFFSET;
+        if (site & 1) {
+            offset |= JIT_OFFSET_FRAMELESS;
+        }
+        ctx->e -= frame_size;
+        // The code has read the return address from the frame
+        assert(frame_size == 0 || cp_encode(load_cp(ctx->e + frame_size - CP_SIZE_IN_TERMS), mod) == ctx->cp);
+        jit_state->continuation = 0;
+        result = jit_call_ext_last_direct(ctx, jit_state, offset, arity, index,
+            frame_size > 0 ? frame_size - CP_SIZE_IN_TERMS : CALL_EXT_NO_DEALLOC);
+    }
+    jit_update_import_slot(mod, slot, index);
+    return result;
+}
+#endif
 
 static void jit_ensure_fpregs(JITState *jit_state)
 {
@@ -4011,6 +4092,15 @@ static JIT_ENTRY_SHIM uintptr_t jit_call_ext_direct_pin(int a1, int a2, int a3, 
     return jit_call_ext_direct(ctx, jit_state, a1, a2, a3, a4);
 }
 
+#ifdef JIT_CONSTANTS_BEFORE_CODE
+static JIT_ENTRY_SHIM uintptr_t jit_call_import_pin(const void *a1, const uint8_t *a2)
+{
+    CTX_READ();
+    JS_READ();
+    return jit_call_import(ctx, jit_state, a1, a2);
+}
+#endif
+
 static JIT_ENTRY_SHIM uintptr_t jit_return_direct_pin(void)
 {
     CTX_READ();
@@ -4454,7 +4544,10 @@ const ModuleNativeInterface module_native_interface = {
     JS_ENTRY(jit_remove_message_keep),
     JS_ENTRY(jit_forward_message),
     JS_ENTRY(jit_put_map_assoc_one_gc),
-    JS_ENTRY(jit_put_map_exact_one_gc)
+    JS_ENTRY(jit_put_map_exact_one_gc),
+#ifdef JIT_CONSTANTS_BEFORE_CODE
+    JS_ENTRY(jit_call_import)
+#endif
 };
 
 #endif

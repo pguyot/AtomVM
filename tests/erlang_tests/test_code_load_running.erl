@@ -25,7 +25,7 @@
 
 -module(test_code_load_running).
 
--export([start/0]).
+-export([start/0, id/1, tail_id/1, tail_id_framed/1, raise/1]).
 
 -include("code_load/running_module_data.hrl").
 
@@ -34,6 +34,7 @@ start() ->
     ok = test_return(),
     ok = test_raise(),
     ok = test_other_process(),
+    ok = test_first_calls(20),
     0.
 
 load() ->
@@ -98,3 +99,86 @@ test_other_process() ->
     receive
         {Pid, {outer, {middle, {inner, continue}}}} -> ok
     end.
+
+% Processes that call at the same time the imported functions of a module that
+% has just been loaded: the first calls find out what these functions are. It is
+% for schedulers that run in parallel.
+test_first_calls(0) ->
+    ok;
+test_first_calls(N) ->
+    ok = load(),
+    Parent = self(),
+    Pids = [
+        spawn_opt(fun() -> first_calls(Parent, I) end, [link])
+     || I <- [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    ],
+    [ok = wait_ready(Pid) || Pid <- Pids],
+    [Pid ! {Parent, go} || Pid <- Pids],
+    [ok = wait_done(Pid) || Pid <- Pids],
+    test_first_calls(N - 1).
+
+wait_ready(Pid) ->
+    receive
+        {Pid, ready} -> ok
+    end.
+
+wait_done(Pid) ->
+    receive
+        {Pid, done} -> ok
+    end.
+
+first_calls(Parent, I) ->
+    % The module is a variable for the last version to be called
+    Module = ?MODULE:id(running_module),
+    X = ?MODULE:id({I, [I, Parent]}),
+    Parent ! {self(), ready},
+    receive
+        {Parent, go} -> ok
+    end,
+    % Half of them raise first
+    case I rem 2 of
+        0 ->
+            ok = first_calls_values(Module, X),
+            ok = first_calls_raise(Module, X);
+        1 ->
+            ok = first_calls_raise(Module, X),
+            ok = first_calls_values(Module, X)
+    end,
+    Parent ! {self(), done}.
+
+first_calls_values(Module, X) ->
+    {imports, X, X, X} = Module:imports(X),
+    ok.
+
+first_calls_raise(Module, X) ->
+    try
+        {unexpected, Module:import_raise(X)}
+    catch
+        error:X:Stacktrace -> check_first_calls_stacktrace(Stacktrace)
+    end.
+
+check_first_calls_stacktrace(undefined) ->
+    % AtomVM without stack traces
+    ok;
+check_first_calls_stacktrace(Stacktrace) ->
+    [
+        {?MODULE, raise, 1, _},
+        {running_module, import_raise, 1, _},
+        {?MODULE, first_calls_raise, 2, _}
+        | _
+    ] = Stacktrace,
+    ok.
+
+id(X) -> X.
+
+tail_id(X) -> X.
+
+tail_id_framed(X) ->
+    Y = ?MODULE:id(X),
+    ?MODULE:id(Y).
+
+% It has a stack frame, as the function that calls one without a frame is not in
+% the stack trace on all platforms
+raise(X) ->
+    Y = ?MODULE:id(X),
+    error(Y).
