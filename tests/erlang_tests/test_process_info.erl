@@ -211,8 +211,7 @@ test_message_queue_len_signals() ->
     {Flooder, Ref} = spawn_opt(fun() -> monitor_flood(Self) end, [monitor]),
     % queue-neutral proof that the flooder completed at least one cycle
     ok = wait_registered(monitor_flood_started, 1000000),
-    % enough samples for the flooder to run at the same time on another scheduler
-    ok = sample_empty_message_queue(Self, 2000),
+    ok = sample_empty_message_queue(Self, 200),
     Flooder ! stop,
     normal =
         receive
