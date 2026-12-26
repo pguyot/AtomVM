@@ -43,12 +43,20 @@
 -define(LOAD_LIVE_LITERALS_OPCODES,
     <<154, 16#05, 16#47, 16#10, 16#04, 16#00, 16#17, 16#20, 16#47, 16#20, 16#47, 16#30>>
 ).
-%% Literal 2000 to {y, 0}: the offset is more than what a load can encode.
+%% Literal 5000 to {y, 0}: the offset is more than what a load can encode.
 -define(LOAD_FAR_LITERAL_OPCODES,
-    <<64, 16#47, 16#E8, 16#D0, 16#04>>
+    <<64, 16#47, 16#18, 16#13, 16#88, 16#04>>
 ).
 
 %% test_heap 2 1
 -define(TEST_HEAP_OPCODES,
     <<16, 16#20, 16#10>>
 ).
+
+%% Numbers of atoms, imported functions and literals of the modules that tests
+%% compile. With them, the constants are at (see jit_constants):
+%%                      64 bits      32 bits
+%%   atom N             4 * N        4 * N
+%%   import N           88 + 8 * N   84 + 4 * N
+%%   literal N          328 + 8 * N  204 + 4 * N
+-define(CONSTANTS_COUNTS, {20, 30, 6000}).

@@ -182,8 +182,9 @@ compile(Target, Dir, Dwarf, Path) ->
 
         <<16:32, 0:32, _OpcodeMax:32, LabelsCount:32, _FunctionsCount:32, _Opcodes/binary>> =
             CodeChunk,
+        ConstantsCounts = constants_counts(AtomChunk, ImportedFunctionsChunk, LiteralsChunk),
         <<InfoSize:32, Info:InfoSize/binary>> = jit:beam_chunk_header(
-            LabelsCount, Arch, RequestedVariant
+            LabelsCount, Arch, RequestedVariant, ConstantsCounts
         ),
 
         Stream2 =
@@ -208,7 +209,7 @@ compile(Target, Dir, Dwarf, Path) ->
             DebugInfoResolver,
             RecordResolver,
             Backend,
-            Stream2
+            Backend:set_constants_counts(Stream2, ConstantsCounts)
         ),
 
         NewChunks =
@@ -296,6 +297,15 @@ compile(Target, Dir, Dwarf, Path) ->
             lists:foreach(fun(Frame) -> io:format("  ~p~n", [Frame]) end, lists:sublist(Stack, 5)),
             erlang:raise(Class, Reason, Stack)
     end.
+
+%% Numbers of atoms, imported functions and literals of the module, as the loader
+%% gets them from the same chunks.
+-spec constants_counts(binary(), binary(), binary()) -> jit_constants:counts().
+constants_counts(<<AtomsCount:32/signed, _/binary>>, ImportedFunctionsChunk, LiteralsChunk) ->
+    {abs(AtomsCount), entries_count(ImportedFunctionsChunk), entries_count(LiteralsChunk)}.
+
+entries_count(<<Count:32, _/binary>>) -> Count;
+entries_count(<<>>) -> 0.
 
 -spec atom_resolver(binary()) -> atom_resolver().
 atom_resolver(AtomChunk) ->
@@ -595,9 +605,12 @@ parse_extra(0, 0, 0, Rest, LowerBound, UpperBound, Unit) ->
 
 %% @doc Update existing Info by updating offset
 update_avmn_chunk_with_elf(Info, ElfBinary, TextSectionOffset) ->
-    <<LabelsCount:32, Version:16, ArchCount:16, Arch:16, Variant:16, _OldOffset:32>> = Info,
+    <<LabelsCount:32, Version:16, ArchCount:16, Arch:16, Variant:16, _OldOffset:32,
+        ConstantsCounts/binary>> = Info,
     NewOffset = TextSectionOffset,
-    UpdatedInfo = <<LabelsCount:32, Version:16, ArchCount:16, Arch:16, Variant:16, NewOffset:32>>,
+    UpdatedInfo =
+        <<LabelsCount:32, Version:16, ArchCount:16, Arch:16, Variant:16, NewOffset:32,
+            ConstantsCounts/binary>>,
     <<(byte_size(UpdatedInfo)):32, UpdatedInfo/binary, ElfBinary/binary>>.
 
 -define(BEAMFILE_EXECUTABLE_LINE, 16#01).

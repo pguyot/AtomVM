@@ -26,7 +26,8 @@
 %%
 %% Backends including this file must provide:
 %%   - `#state{}' record with a `regs :: jit_regs:regs()' field (no separate
-%%     `available_regs' / `used_regs' fields — they're inside `regs'),
+%%     `available_regs' / `used_regs' fields — they're inside `regs') and a
+%%     `constants_counts' one,
 %%   - `reg_bit/1'      : map a register atom to its bitmask,
 %%   - `?AVAILABLE_REGS_MASK' : the mask of all allocatable scratch registers,
 %%   - `?PARAMETER_REGS' : the C-ABI parameter registers, in order,
@@ -46,6 +47,11 @@
 %% the register variants, and its scratch pool grows past the initial
 %% `?AVAILABLE_REGS_MASK' at runtime. It defines these bookkeeping functions
 %% inline.
+
+%% Set the numbers of atoms, imported functions and literals of the module, that
+%% the offsets of its constants depend on.
+set_constants_counts(State, Counts) ->
+    State#state{constants_counts = Counts}.
 
 %% Return the list of currently used native registers (debugging only).
 used_regs(#state{regs = Regs}) -> mask_to_list(jit_regs:used_regs(Regs)).

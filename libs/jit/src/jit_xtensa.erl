@@ -73,7 +73,10 @@
     get_module/1,
     get_cp_module/1,
     get_cp_offset/1,
-    get_module_atom_index/2,
+    set_constants_counts/2,
+    get_module_atom_term/2,
+    get_module_literal_if_loaded/2,
+    move_imported_bif_to_native_register/2,
     and_/3,
     or_/3,
     add/3,
@@ -201,7 +204,10 @@
     cond_depth = 0 :: non_neg_integer(),
     %% Blocks deferred to the module tail (jit:flush_deferred_stubs/2):
     %% the cold arms outlined out of the fast paths.
-    deferred_stubs = [] :: [{reference(), fun((state()) -> state())}]
+    deferred_stubs = [] :: [{reference(), fun((state()) -> state())}],
+    %% Numbers of atoms, imported functions and literals of the module, that give
+    %% the offsets of its constants (see jit_constants.erl).
+    constants_counts = undefined :: undefined | jit_constants:counts()
 }).
 
 -type state() :: #state{}.
@@ -246,8 +252,10 @@
 -define(JITSTATE_CONTINUATION_OFFSET, 16#4).
 -define(JITSTATE_REDUCTIONCOUNT_OFFSET, 16#8).
 -define(JITSTATE_CODE_BASE_OFFSET, 16#10).
-% module->local_atoms_to_global_table byte offset (see _Static_assert in jit.c).
--define(MODULE_LOCAL_ATOMS_TABLE_OFFSET, 16#70).
+% jit_state->constants (see _Static_assert in jit.c, and jit_constants.erl).
+-define(JITSTATE_CONSTANTS_OFFSET, 16#1C).
+% struct Bif: base, then the function.
+-define(BIF_BIF0_PTR_OFFSET, 4).
 
 %% Each jump table entry: literal(4) + ENTRY(3) + L32R(3) + L32I(3) + ADD(3) + JX(3) + pad(1) = 20 bytes
 -define(JUMP_TABLE_ENTRY_SIZE, 20).
@@ -3513,38 +3521,14 @@ get_cp_offset(
         Reg
     }.
 
-%% @doc Load the 32-bit global atom index for a module-local atom id, i.e.
-%% jit_state->module->local_atoms_to_global_table[AtomIndex], into a fresh
-%% register. The shared jit:get_module_atom_term/3 applies the term tag (shift
-%% left 6, add 16#B) afterwards; this returns the raw 32-bit global atom index.
-%% On Xtensa a word is 32 bits, so the table entry (uint32_t) is loaded directly
-%% with a single L32I.
--spec get_module_atom_index(state(), non_neg_integer()) -> {state(), xtensa_register()}.
-get_module_atom_index(
-    #state{
-        stream_module = StreamModule,
-        stream = Stream0,
-        regs = Regs0
-    } = State,
-    AtomIndex
+%% @private Load a constant of the module, at Offset, into a fresh register.
+load_constant(
+    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State, Offset
 ) ->
-    Avail = jit_regs:available_regs(Regs0),
-    Reg = first_avail(Avail),
-    RegBit = reg_bit(Reg),
-    %% Reg = jit_state->module (jit_state is in a3)
-    I1 = jit_xtensa_asm:l32i(Reg, ?JITSTATE_REG, ?JITSTATE_MODULE_OFFSET),
-    %% Reg = module->local_atoms_to_global_table
-    %% (byte offset 0x6C = word index 27, within L32I's 0..1020 range)
-    I2 = jit_xtensa_asm:l32i(Reg, Reg, ?MODULE_LOCAL_ATOMS_TABLE_OFFSET),
-    %% Reg = local_atoms_to_global_table[AtomIndex] (a 32-bit global atom index).
-    %% The entries are 4 bytes wide. The L32I offset must be 0..1020 and a
-    %% multiple of 4; AtomIndex*4 is always a multiple of 4, so when it is within
-    %% range we load it directly. Beyond 1020 (AtomIndex > 255) we materialize the
-    %% byte offset into the a8 scratch register, add it to the base, then L32I at
-    %% offset 0. a8 (?A8_REG) is the file's dedicated scratch and never collides
-    %% with Reg (which comes from the JIT-managed available regs).
-    Offset = AtomIndex * 4,
-    I3 =
+    Reg = first_avail(jit_regs:available_regs(Regs0)),
+    %% The offset of l32i is 0..1020. a8 (?A8_REG) is the dedicated scratch
+    %% register of this file, it is never the one of JIT-managed registers.
+    Load =
         case Offset =< 1020 of
             true ->
                 jit_xtensa_asm:l32i(Reg, Reg, Offset);
@@ -3555,16 +3539,33 @@ get_module_atom_index(
                     (jit_xtensa_asm:l32i(Reg, Reg, 0))/binary
                 >>
         end,
-    Code = <<I1/binary, I2/binary, I3/binary>>,
-    Stream1 = StreamModule:append(Stream0, Code),
-    Regs1 = jit_regs:set_contents(Regs0, Reg, {atom_index, AtomIndex}),
-    {
-        State#state{
-            stream = Stream1,
-            regs = jit_regs:alloc_reg(Regs1, RegBit)
-        },
-        Reg
-    }.
+    Code = <<
+        (jit_xtensa_asm:l32i(Reg, ?JITSTATE_REG, ?JITSTATE_CONSTANTS_OFFSET))/binary, Load/binary
+    >>,
+    Regs1 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs0, Reg), reg_bit(Reg)),
+    {State#state{stream = StreamModule:append(Stream0, Code), regs = Regs1}, Reg}.
+
+%% @doc Load the term of an atom of the module into a fresh register. This is hot
+%% (every use of an atom that is not a default one).
+-spec get_module_atom_term(state(), non_neg_integer()) -> {state(), xtensa_register()}.
+get_module_atom_term(State, AtomIndex) ->
+    load_constant(State, jit_constants:atom_offset(AtomIndex)).
+
+%% @doc Load a literal of the module into a fresh register, 0 if it is not loaded
+%% yet.
+-spec get_module_literal_if_loaded(state(), non_neg_integer()) -> {state(), xtensa_register()}.
+get_module_literal_if_loaded(#state{constants_counts = Counts} = State, Index) ->
+    load_constant(State, jit_constants:literal_offset(Counts, word_size(), Index)).
+
+%% @doc Load the pointer to the function of an imported BIF into a fresh
+%% register.
+-spec move_imported_bif_to_native_register(state(), non_neg_integer()) ->
+    {state(), xtensa_register()}.
+move_imported_bif_to_native_register(#state{constants_counts = Counts} = State0, Index) ->
+    {#state{stream_module = StreamModule, stream = Stream0} = State1, Reg} =
+        load_constant(State0, jit_constants:import_offset(Counts, word_size(), Index)),
+    Stream1 = StreamModule:append(Stream0, jit_xtensa_asm:l32i(Reg, Reg, ?BIF_BIF0_PTR_OFFSET)),
+    {State1#state{stream = Stream1}, Reg}.
 
 and_(
     #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State0,

@@ -34,6 +34,7 @@
 -include_lib("eunit/include/eunit.hrl").
 -include("jit/include/jit.hrl").
 -include("jit/src/opcodes.hrl").
+-include("jit_tests_common.hrl").
 
 %% Architecture-specific assembler validation
 -spec asm(atom(), binary(), string()) -> binary().
@@ -854,9 +855,11 @@ compile_chunk(
     <<16:32, 0:32, _OpcodeMax:32, LabelsCount:32, _FunctionsCount:32, _Opcodes/binary>> = CodeChunk,
     Stream0 = jit_stream_binary:new(0),
     Stream1 = jit_stream_binary:append(
-        Stream0, jit:beam_chunk_header(LabelsCount, Arch, ?JIT_VARIANT_PIC)
+        Stream0, jit:beam_chunk_header(LabelsCount, Arch, ?JIT_VARIANT_PIC, ?CONSTANTS_COUNTS)
     ),
-    Stream2 = Backend:new(?JIT_VARIANT_PIC, jit_stream_binary, Stream1),
+    Stream2 = Backend:set_constants_counts(
+        Backend:new(?JIT_VARIANT_PIC, jit_stream_binary, Stream1), ?CONSTANTS_COUNTS
+    ),
     {LabelsCount, Stream3} = jit:compile(
         CodeChunk,
         AtomResolver,

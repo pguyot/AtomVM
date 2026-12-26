@@ -232,6 +232,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is the same word
 - The JIT compares terms with the atoms of a module as it does with the atoms known by the VM: an
   exact comparison is one comparison of words. Native code is 1.8% to 5.3% smaller
+- JIT-generated code reads the atoms, the imported functions and the literals of a module in a single
+  block of memory: an atom takes three instructions instead of five on aarch64 and two instead of
+  five on arm32, and all backends now load literals and the functions of BIFs without calling the
+  runtime. A module takes 4 bytes less of RAM per literal on 32-bit systems, and 12 less on 64-bit ones
 - The aarch64 JIT reads the operands of tests and computes new terms in the registers of `x0` to
   `x3`, and no longer copies them from or to other registers. It also reads tuples and headers
   without clearing the tag of their pointer first. Native code is 1.4% smaller

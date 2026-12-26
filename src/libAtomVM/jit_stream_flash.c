@@ -41,7 +41,7 @@
 // #define ENABLE_TRACE
 #include "trace.h"
 
-#define JIT_ENTRY_MAGIC 0x4A74
+#define JIT_ENTRY_MAGIC 0x4A75
 
 #ifdef ENABLE_TRACE
 // Simple CRC32 for verification
@@ -70,9 +70,14 @@ struct JITEntry
     uint32_t code; ///< Pointer to original BEAM code (32-bit for flash storage)
     uint32_t labels; ///< Number of labels
     uint32_t size; ///< Size of native code in bytes
+    /// Numbers of constants of the module the code was compiled for, see
+    /// struct ModuleConstantsCounts
+    uint32_t atoms_count;
+    uint32_t imports_count;
+    uint32_t literals_count;
 } __attribute__((packed));
 
-_Static_assert(sizeof(struct JITEntry) == 16, "sizeof(struct JITEntry) must be 16");
+_Static_assert(sizeof(struct JITEntry) == 28, "sizeof(struct JITEntry) must be 28");
 
 /**
  * @brief JIT stream flash state
@@ -334,7 +339,7 @@ static uint8_t *jsf_window_ptr(struct JITStreamFlash *js, uintptr_t addr)
     return js->window + (addr - js->window_base_addr);
 }
 
-static bool jit_stream_flash_finalize_entry(struct JSFlashPlatformContext *pf_ctx, struct JITEntry *jit_entry, uint16_t magic, uint16_t version, uint32_t code, uint32_t labels)
+static bool jit_stream_flash_finalize_entry(struct JSFlashPlatformContext *pf_ctx, struct JITEntry *jit_entry, uint16_t magic, uint16_t version, uint32_t code, uint32_t labels, struct ModuleConstantsCounts counts)
 {
     struct JITEntry header;
     memcpy(&header, jit_entry, sizeof(header));
@@ -342,6 +347,9 @@ static bool jit_stream_flash_finalize_entry(struct JSFlashPlatformContext *pf_ct
     header.version = version;
     header.code = code;
     header.labels = labels;
+    header.atoms_count = counts.atoms;
+    header.imports_count = counts.imports;
+    header.literals_count = counts.literals;
 
     // The header can span two pages: write the page that has the magic number
     // last, as it makes the entry valid.
@@ -626,6 +634,9 @@ static term nif_jit_stream_flash_new(Context *ctx, int argc, term argv[])
     header.code = 0xFFFFFFFF;
     header.labels = 0xFFFFFFFF;
     header.size = 0xFFFFFFFF;
+    header.atoms_count = 0xFFFFFFFF;
+    header.imports_count = 0xFFFFFFFF;
+    header.literals_count = 0xFFFFFFFF;
     if (!jit_stream_flash_append(js, (const uint8_t *) &header, sizeof(header))) {
         jit_stream_flash_platform_destroy(js->pf_ctx);
         enif_release_resource(js);
@@ -1050,7 +1061,7 @@ void globalcontext_set_cache_native_code(GlobalContext *global, Module *mod, uin
     uintptr_t code = (uintptr_t) mod->code;
 
     // Finalize the entry
-    if (!jit_stream_flash_finalize_entry(pf_ctx, jit_entry, JIT_ENTRY_MAGIC, version, (uint32_t) code, labels)) {
+    if (!jit_stream_flash_finalize_entry(pf_ctx, jit_entry, JIT_ENTRY_MAGIC, version, (uint32_t) code, labels, module_get_constants_counts(mod))) {
         fprintf(stderr, "jit_stream_flash_finalize_entry failed\n");
         jit_stream_flash_platform_destroy(pf_ctx);
         return;
@@ -1105,8 +1116,16 @@ bool globalcontext_get_cache_native_code(GlobalContext *global, Module *mod, uin
         return false;
     }
     uintptr_t code = (uintptr_t) mod->code;
+    struct ModuleConstantsCounts expected_counts = module_get_constants_counts(mod);
     while (jit_entry->magic == JIT_ENTRY_MAGIC) {
-        if (jit_entry->code == (uint32_t) code) {
+        struct ModuleConstantsCounts counts = {
+            .atoms = jit_entry->atoms_count,
+            .imports = jit_entry->imports_count,
+            .literals = jit_entry->literals_count
+        };
+        // Code for other numbers of constants is the one of a module that was at
+        // the same address before
+        if (jit_entry->code == (uint32_t) code && module_constants_counts_equal(counts, expected_counts)) {
             *version = jit_entry->version;
             uintptr_t ep_addr = (uintptr_t) jit_entry + sizeof(struct JITEntry);
             ep_addr = jit_stream_flash_platform_ptr_to_executable(ep_addr);

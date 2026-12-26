@@ -229,12 +229,16 @@ _Static_assert(offsetof(struct JITState, cp_base) == 0x28,
 #endif
 #endif
 
-// Keep jit_state->cp_base in sync with jit_state->module wherever the
-// executing module changes; generated code builds cp values from it.
+// Keep jit_state->cp_base and jit_state->constants in sync with
+// jit_state->module wherever the executing module changes; generated code
+// builds cp values from the first one and reads the second one.
 static inline void jit_state_set_module(JITState *jit_state, Module *mod)
 {
     jit_state->module = mod;
     jit_state->cp_base = module_cp_base(mod);
+#ifdef JIT_STATE_HAS_CONSTANTS
+    jit_state->constants = mod->constants;
+#endif
 }
 
 // Same, for a function of mod that is called. A native cp does not tell which
@@ -330,21 +334,15 @@ _Static_assert(offsetof(JITState, fr) == 0x18, "jit_state->fr is 0x18 in jit/src
 _Static_assert(offsetof(JITState, dispatcher_ret) == 0x30,
     "jit_state->dispatcher_ret is 0x30 in jit/src/jit_aarch64.erl");
 
-// Offsets for inlining the imported-BIF resolution at gc_bif call sites and
-// the resolved call_ext fast path.
-_Static_assert(offsetof(Module, imported_funcs) == 0x90, "module->imported_funcs is 0x90 in jit/src/jit_{aarch64,x86_64,riscv64}.erl");
+// Offset of the terms of the atoms, the imported functions and the literals
+_Static_assert(offsetof(Module, constants) == 0x80, "module->constants is 0x80 in jit/src/jit_{aarch64,x86_64,riscv64}.erl");
+// Offsets for the resolved call_ext fast path.
 _Static_assert(offsetof(struct ModuleFunction, target) == 0x8, "module_function->target is 0x8 in jit/src/jit_{aarch64,riscv64}.erl");
 _Static_assert(offsetof(struct ModuleFunction, entry_point) == 0x10, "module_function->entry_point is 0x10 in jit/src/jit_{aarch64,riscv64}.erl");
 // Offset for the inline cross-module return fast path.
 _Static_assert(offsetof(Module, native_code) == 0x78, "module->native_code is 0x78 in jit/src/jit_{aarch64,x86_64}.erl");
 // Offset for the inline call_fun fast path.
 _Static_assert(offsetof(Module, fun_table) == 0x30, "module->fun_table is 0x30 in jit/src/jit_{aarch64,x86_64}.erl");
-// Offset for inlining atom-term resolution (module-local atom id -> term).
-_Static_assert(offsetof(Module, local_atoms_to_global_table) == 0xD8, "module->local_atoms_to_global_table is 0xD8 in jit/src/jit_{aarch64,x86_64,riscv64}.erl");
-// Offsets for the inline literal load fast path.
-_Static_assert(offsetof(Module, literals_table) == 0xB0, "module->literals_table is 0xB0 in jit/src/jit_{aarch64,x86_64}.erl");
-_Static_assert(sizeof(struct LiteralEntry) == 24, "sizeof(struct LiteralEntry) is 24 in jit/src/jit_{aarch64,x86_64}.erl");
-_Static_assert(offsetof(struct LiteralEntry, cached_term) == 0x10, "literal_entry->cached_term is 0x10 in jit/src/jit_{aarch64,x86_64}.erl");
 // Offset for the inline atom-vs-atom compare-stub fast path (64-bit desktop
 // layout: SMP + AVM_TASK_DRIVER_ENABLED, the only configuration that builds
 // the aarch64 backend): ctx->global->atom_table->index_to_node[idx]->sort_key.
@@ -397,14 +395,16 @@ _Static_assert(offsetof(JITState, cp_base) == 0x18,
 _Static_assert(offsetof(JITState, cp_base) == 0x14,
     "cp_base is at jit_state+0x14 in 32-bit jit backends");
 #endif
-// Offset for inlining atom-term resolution (module-local atom id -> term).
-_Static_assert(offsetof(Module, local_atoms_to_global_table) == 0x70, "module->local_atoms_to_global_table is 0x70 in jit/src/jit_{riscv32,arm32,armv6m,xtensa,wasm32}.erl");
-// Offsets for the inline literal load fast path.
-_Static_assert(offsetof(Module, literals_table) == 0x5C, "module->literals_table is 0x5C in jit/src/jit_arm32.erl");
-_Static_assert(sizeof(struct LiteralEntry) == 12, "sizeof(struct LiteralEntry) is 12 in jit/src/jit_arm32.erl");
-_Static_assert(offsetof(struct LiteralEntry, cached_term) == 0x8, "literal_entry->cached_term is 0x8 in jit/src/jit_arm32.erl");
+// Offset of the terms of the atoms, the imported functions and the literals
+_Static_assert(offsetof(Module, constants) == 0x44, "module->constants is 0x44 in jit/src/jit_{arm32,riscv32}.erl");
+#ifdef JIT_STATE_HAS_CONSTANTS
+#if JIT_ARCH_TARGET == JIT_ARCH_XTENSA
+_Static_assert(offsetof(JITState, constants) == 0x1C, "jit_state->constants is 0x1C in jit/src/jit_xtensa.erl");
+#else
+_Static_assert(offsetof(JITState, constants) == 0x18, "jit_state->constants is 0x18 in jit/src/jit_{arm32,armv6m,wasm32}.erl");
+#endif
+#endif
 // Offsets for the inline resolved call_ext fast path.
-_Static_assert(offsetof(Module, imported_funcs) == 0x4C, "module->imported_funcs is 0x4C in jit/src/jit_{arm32,riscv32}.erl");
 _Static_assert(offsetof(struct ModuleFunction, target) == 0x4, "module_function->target is 0x4 in jit/src/jit_{arm32,riscv32}.erl");
 _Static_assert(offsetof(struct ModuleFunction, entry_point) == 0x8, "module_function->entry_point is 0x8 in jit/src/jit_{arm32,riscv32}.erl");
 #ifdef AVM_CP_LOW_IS_NATIVE_PC

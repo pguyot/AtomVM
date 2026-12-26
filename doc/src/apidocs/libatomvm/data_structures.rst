@@ -95,13 +95,13 @@ Data Structures
    :allow-dot-graphs:
 .. doxygenstruct:: ListHead
    :allow-dot-graphs:
-.. doxygenstruct:: LiteralEntry
-   :allow-dot-graphs:
 .. doxygenstruct:: Mailbox
    :allow-dot-graphs:
 .. doxygenstruct:: Message
    :allow-dot-graphs:
 .. doxygenstruct:: Module
+   :allow-dot-graphs:
+.. doxygenstruct:: ModuleConstantsCounts
    :allow-dot-graphs:
 .. doxygenstruct:: ModuleFilename
    :allow-dot-graphs:

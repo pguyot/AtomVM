@@ -96,7 +96,10 @@
     get_module/1,
     get_cp_module/1,
     get_cp_offset/1,
-    get_module_atom_index/2,
+    set_constants_counts/2,
+    get_module_atom_term/2,
+    get_module_literal_if_loaded/2,
+    move_imported_bif_to_native_register/2,
     and_/3,
     or_/3,
     add/3,
@@ -163,9 +166,10 @@
 -define(JITSTATE_CONTINUATION_OFFSET, 16#4).
 -define(JITSTATE_REDUCTIONCOUNT_OFFSET, 16#8).
 
-%% Module struct offset: module->local_atoms_to_global_table (see _Static_assert
-%% in jit.c). 32-bit Module byte offset; the table is uint32_t[].
--define(MODULE_LOCAL_ATOMS_TABLE_OFFSET, 16#70).
+%% jit_state->constants (see _Static_assert in jit.c, and jit_constants.erl)
+-define(JITSTATE_CONSTANTS_OFFSET, 16#18).
+%% struct Bif: base, then the function
+-define(BIF_BIF0_PTR_OFFSET, 4).
 
 %% Jump table entry size: sizeof(uint32_t) for a function pointer
 -define(JUMP_TABLE_ENTRY_SIZE, 4).
@@ -195,7 +199,10 @@
     current_label :: integer() | reference() | undefined,
     labels_count :: non_neg_integer(),
     beam_label :: non_neg_integer() | undefined,
-    cont_label_map :: [{non_neg_integer(), non_neg_integer()}]
+    cont_label_map :: [{non_neg_integer(), non_neg_integer()}],
+    %% Numbers of atoms, imported functions and literals of the module, that give
+    %% the offsets of its constants (see jit_constants.erl).
+    constants_counts = undefined :: undefined | jit_constants:counts()
 }).
 
 -type state() :: #state{}.
@@ -1161,25 +1168,38 @@ get_module_catch_labels_base(State0) ->
     State2 = emit(State1, Code),
     {State2#state{regs = Regs1}, Local}.
 
-%% Load the global atom index for a module-local atom literal, i.e.
-%% jit_state->module->local_atoms_to_global_table[AtomIndex], into a fresh
-%% local. The shared jit.erl applies the term tag afterwards (shift_left 6,
-%% add 16#B), so the raw 32-bit global atom index is returned untagged.
-%% Each i32_load pops the address on the wasm stack and pushes the loaded i32,
-%% so the three chained loads walk ptr->module->table->table[AtomIndex]. The
-%% table is uint32_t[], so a single i32_load is exact (no zero-extend needed).
-get_module_atom_index(State0, AtomIndex) ->
+%% Load a constant of the module, at Offset, into a fresh local, and what it
+%% points to if there are other offsets.
+load_constant(State0, Offsets) ->
     {State1, Local} = alloc_local(State0),
+    Loads = <<<<(jit_wasm32_asm:i32_load(2, Offset))/binary>> || Offset <- Offsets>>,
     Code = <<
         (jit_wasm32_asm:local_get(?JITSTATE_LOCAL))/binary,
-        (jit_wasm32_asm:i32_load(2, ?JITSTATE_MODULE_OFFSET))/binary,
-        (jit_wasm32_asm:i32_load(2, ?MODULE_LOCAL_ATOMS_TABLE_OFFSET))/binary,
-        (jit_wasm32_asm:i32_load(2, AtomIndex * 4))/binary,
+        (jit_wasm32_asm:i32_load(2, ?JITSTATE_CONSTANTS_OFFSET))/binary,
+        Loads/binary,
         (jit_wasm32_asm:local_set(Local))/binary
     >>,
     Regs1 = jit_regs:invalidate_reg(State1#state.regs, Local),
     State2 = emit(State1, Code),
     {State2#state{regs = Regs1}, Local}.
+
+%% Load the term of an atom of the module into a fresh local.
+get_module_atom_term(State, AtomIndex) ->
+    load_constant(State, [jit_constants:atom_offset(AtomIndex)]).
+
+%% Load a literal of the module into a fresh local, 0 if it is not loaded yet.
+get_module_literal_if_loaded(#state{constants_counts = Counts} = State, Index) ->
+    load_constant(State, [jit_constants:literal_offset(Counts, word_size(), Index)]).
+
+%% Load the pointer to the function of an imported BIF into a fresh local.
+move_imported_bif_to_native_register(#state{constants_counts = Counts} = State, Index) ->
+    Offset = jit_constants:import_offset(Counts, word_size(), Index),
+    load_constant(State, [Offset, ?BIF_BIF0_PTR_OFFSET]).
+
+%% Set the numbers of atoms, imported functions and literals of the module, that
+%% the offsets of its constants depend on.
+set_constants_counts(State, Counts) ->
+    State#state{constants_counts = Counts}.
 
 %%=============================================================================
 %% Scheduling and reductions

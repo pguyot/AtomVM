@@ -548,6 +548,78 @@ call_fun_with_cp_direct(State0, Primitive, Args0) ->
     State6 = rewrite_cp_offset(State5, RewriteOffset, TempReg),
     State6#state{regs = jit_regs:invalidate_all(State6#state.regs)}.
 
+%% @private Code that loads a constant of the module, at Offset, to Reg. Load
+%% makes the last load from a base and an offset. Temp is used if Offset does not
+%% fit the 12-bit immediate.
+load_constant_code(Load, Reg, Temp, Offset) ->
+    Low = ((Offset + 16#800) band 16#FFF) - 16#800,
+    AddHigh =
+        case Offset - Low of
+            0 ->
+                <<>>;
+            High ->
+                <<
+                    (?ASM:lui(Temp, High bsr 12))/binary,
+                    (?ASM:add(Reg, Reg, Temp))/binary
+                >>
+        end,
+    <<
+        (?LOAD_WORD(Reg, ?JITSTATE_REG, ?JITSTATE_MODULE_OFFSET))/binary,
+        (?LOAD_WORD(Reg, Reg, ?MODULE_CONSTANTS_OFFSET))/binary,
+        AddHigh/binary,
+        (Load(Reg, Low))/binary
+    >>.
+
+%% @private Code that loads the pointer to an imported function
+load_imported_function_code(#state{constants_counts = Counts}, Reg, Temp, Index) ->
+    Offset = jit_constants:import_offset(Counts, ?WORD_SIZE_BYTES, Index),
+    load_constant_code(fun load_word_code/2, Reg, Temp, Offset).
+
+%% @private
+load_word_code(Reg, Offset) -> ?LOAD_WORD(Reg, Reg, Offset).
+
+%% @private
+load_atom_code(Reg, Offset) -> ?LOAD_ATOM(Reg, Reg, Offset).
+
+%% @private
+load_constant(
+    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State0, Load, Offset
+) ->
+    Reg = first_avail(jit_regs:available_regs(Regs0)),
+    Regs1 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs0, Reg), reg_bit(Reg)),
+    {Temp, Regs2} =
+        case Offset =< 2047 of
+            true ->
+                {none, Regs1};
+            false ->
+                Temp0 = first_avail(jit_regs:available_regs(Regs1)),
+                {Temp0, jit_regs:invalidate_reg(Regs1, Temp0)}
+        end,
+    Code = load_constant_code(Load, Reg, Temp, Offset),
+    {State0#state{stream = StreamModule:append(Stream0, Code), regs = Regs2}, Reg}.
+
+%% @doc Load the term of an atom of the module into a fresh register. This is hot
+%% (every use of an atom that is not a default one).
+get_module_atom_term(State, AtomIndex) ->
+    load_constant(State, fun load_atom_code/2, jit_constants:atom_offset(AtomIndex)).
+
+%% @doc Load a literal of the module into a fresh register, 0 if it is not loaded
+%% yet. A plain load is enough to read what the literal has: the term is
+%% published with a release store once the literal it points to is written, and
+%% the architecture orders a load after the one its address depends on.
+get_module_literal_if_loaded(#state{constants_counts = Counts} = State, Index) ->
+    Offset = jit_constants:literal_offset(Counts, ?WORD_SIZE_BYTES, Index),
+    load_constant(State, fun load_word_code/2, Offset).
+
+%% @doc Load the pointer to the function of an imported BIF into a fresh
+%% register.
+move_imported_bif_to_native_register(#state{constants_counts = Counts} = State0, Index) ->
+    Offset = jit_constants:import_offset(Counts, ?WORD_SIZE_BYTES, Index),
+    {#state{stream_module = StreamModule, stream = Stream0} = State1, Reg} =
+        load_constant(State0, fun load_word_code/2, Offset),
+    Stream1 = StreamModule:append(Stream0, ?LOAD_WORD(Reg, Reg, ?BIF_BIF0_PTR_OFFSET)),
+    {State1#state{stream = Stream1}, Reg}.
+
 %% OP_CALL_EXT_LAST/OP_CALL_EXT_ONLY with an inline resolved fast path in
 %% front of the same dispatch as call_primitive_direct. Tail position: no cp is
 %% set here; for CALL_EXT_LAST (NWords >= 0) the fast path pops the frame
@@ -557,11 +629,11 @@ call_ext_last_direct(State0, Primitive, Index, NWords, Args) ->
     call_primitive_direct(State1, Primitive, Args).
 
 %% @private
-%% Resolve module->imported_funcs[Index] inline and branch to the callee's
+%% Resolve an imported function inline and branch to the callee's
 %% native entry, so an already-resolved cross-module call costs no C call at
 %% all. Anything else -- an unresolved import, a BIF, a NIF, a target not yet
 %% native-loaded -- falls through to the primitive, whose tagged-result
-%% dispatch is unchanged. Emits nothing when an offset does not fit the 12-bit
+%% dispatch is unchanged. Emits nothing when the frame does not fit the 12-bit
 %% load immediate or there are too few scratch registers.
 emit_call_ext_fast_path(StateP, Index, NWords) ->
     %% The fast path branches to the callee without a C call, and the callee
@@ -574,16 +646,14 @@ emit_call_ext_fast_path(StateP, Index, NWords) ->
     FramePopFits =
         (not PopsFrame) orelse
             (NWords + ?CP_SIZE_IN_TERMS) * ?WORD_SIZE_BYTES =< 2047,
-    case length(Avail) >= 4 andalso Index * ?WORD_SIZE_BYTES =< 2047 andalso FramePopFits of
+    case length(Avail) >= 4 andalso FramePopFits of
         false ->
             State0;
         true ->
             [T0, T1, T2, T3 | _] = Avail,
             Head = <<
-                %% func = jit_state->module->imported_funcs[Index]
-                (?LOAD_WORD(T0, ?JITSTATE_REG, ?JITSTATE_MODULE_OFFSET))/binary,
-                (?LOAD_WORD(T0, T0, ?MODULE_IMPORTED_FUNCS_OFFSET))/binary,
-                (?LOAD_WORD(T1, T0, Index * ?WORD_SIZE_BYTES))/binary,
+                %% func, a constant of the module
+                (load_imported_function_code(State0, T1, T0, Index))/binary,
                 %% func->type is an enum, 32 bits on both widths
                 (?ASM:lw(T2, T1, ?MODULE_FUNCTION_TYPE_OFFSET))/binary,
                 (?ASM:addi(T3, T2, -?MODULE_NATIVE_FUNCTION_TYPE))/binary

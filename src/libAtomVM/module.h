@@ -93,20 +93,27 @@ typedef struct
     uint16_t version;
     uint16_t architectures_count;
     NativeCodeArch architectures[1];
+    // The header, info_size bytes from labels, ends with the numbers of atoms,
+    // imported functions and literals of the module the code was compiled for,
+    // see struct ModuleConstantsCounts
 } __attribute__((packed)) NativeCodeChunk;
+
+#define NATIVE_CODE_COUNTS_SIZE (3 * sizeof(uint32_t))
 
 struct ExportedFunction;
 
-struct LiteralEntry
+/**
+ * @brief Numbers of atoms, imported functions and literals of a module
+ *
+ * @details They give the layout of the constants of the module, see
+ * `struct Module`. Native code has the offsets of the constants it uses, so it
+ * goes with the numbers it was compiled for.
+ */
+struct ModuleConstantsCounts
 {
-    uint32_t size;
-    void const *data;
-    // Deserialized literal, cached in the module's literal pool
-    // (Module.literal_fragments). term_invalid_term() until first loaded.
-    // Published with a release store under Module.mutex and read with an
-    // acquire load on the lock-free fast path of module_load_literal, or by
-    // generated code (get_module_literal/2 of the JIT backends).
-    term cached_term;
+    uint32_t atoms;
+    uint32_t imports;
+    uint32_t literals;
 };
 
 struct RecordFieldDef
@@ -155,6 +162,16 @@ struct Module
     ModuleNativeEntryPoint native_code;
 #endif
 
+    // Constants of the module, that native code reads at offsets that are known
+    // when it is compiled (libs/jit/src/jit_constants.erl has the same layout):
+    // - the terms of its atoms, 32 bits each. The first one is not used, atoms
+    //   are numbered from 1
+    // - the functions it imports, a pointer each, aligned as such
+    // - its literals, a term each, term_invalid_term() until the literal is
+    //   first loaded, see module_load_literal
+    // imported_funcs and literals point to the last two parts.
+    uint32_t *constants;
+
     unsigned int *line_refs_offsets;
     size_t line_refs_offsets_count;
 
@@ -170,10 +187,18 @@ struct Module
 
     void *literals_data;
 
-    struct LiteralEntry *literals_table;
+    // Deserialized literals, part of the constants. Published with a release
+    // store under Module.mutex and read with an acquire load on the lock-free
+    // fast path of module_load_literal, or by generated code
+    // (get_module_literal/2 of the JIT backends).
+    term *literals;
+
+    // Offset of the external term of every literal in literals_data. Its size
+    // is just before.
+    uint32_t *literals_offsets;
 
     // Pool of deserialized literal term trees, each its own never-collected,
-    // never-moved fragment, referenced by LiteralEntry.cached_term and shared
+    // never-moved fragment, referenced by the literals and shared
     // across every process. Freed at module destruction. Mutated only under
     // Module.mutex. Literal binaries are const (they reference literals_data),
     // so fragments hold no refc binaries and need no mso sweep at teardown.
@@ -183,8 +208,6 @@ struct Module
 
     size_t records_count;
     const struct RecordDef *records_table;
-
-    atom_index_t *local_atoms_to_global_table;
 
     void *module_platform_data;
 
@@ -342,15 +365,42 @@ term module_get_type_by_index(const Module *mod, int type_index, Context *ctx);
 /**
  * @brief Gets a term for the given local atom id
  *
- * @details Gets the global atom id for the the given local atom id and casts it to a term.
+ * @details Gets the term for the given local atom id, from the constants of the module.
  * @param mod the module that owns the atom.
  * @param local_atom_id module atom table index.
  * @return a term for the given module atom index.
  */
 static inline term module_get_atom_term_by_id(const Module *mod, int local_atom_id)
 {
-    int global_id = mod->local_atoms_to_global_table[local_atom_id];
-    return term_from_atom_index(global_id);
+    return (term) mod->constants[local_atom_id];
+}
+
+/**
+ * @brief Gets the global index of the atom with the given local atom id
+ *
+ * @param mod the module that owns the atom.
+ * @param local_atom_id module atom table index.
+ * @return the index of the atom in the atom table
+ */
+static inline atom_index_t module_get_atom_index_by_id(const Module *mod, int local_atom_id)
+{
+    return term_to_atom_index(module_get_atom_term_by_id(mod, local_atom_id));
+}
+
+/**
+ * @brief Gets the numbers of atoms, imported functions and literals of a module
+ *
+ * @param mod the module
+ * @return the numbers, from the chunks of the module
+ */
+struct ModuleConstantsCounts module_get_constants_counts(const Module *mod);
+
+/**
+ * @brief Tells whether two modules have constants with the same layout
+ */
+static inline bool module_constants_counts_equal(struct ModuleConstantsCounts a, struct ModuleConstantsCounts b)
+{
+    return a.atoms == b.atoms && a.imports == b.imports && a.literals == b.literals;
 }
 
 const struct ExportedFunction *module_resolve_function0(Module *mod, int import_table_index, struct UnresolvedFunctionCall *unresolved, GlobalContext *glb);

@@ -1919,6 +1919,9 @@ schedule_in:
             jit_state.fr = fr_bank;
             jit_state.caches = &scheduler_caches;
             jit_state.cp_base = module_cp_base(mod);
+#ifdef JIT_STATE_HAS_CONSTANTS
+            jit_state.constants = mod->constants;
+#endif
             jit_state.continuation_via_dispatcher = false;
             // __asm__ volatile("int $0x03");
 #if JIT_ARCH_TARGET == JIT_ARCH_XTENSA

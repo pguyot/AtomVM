@@ -185,9 +185,11 @@ compile_stream_setup_for_backend(Backend, CodeChunk) ->
     Stream0 = jit_dwarf:new(Backend, test_module, jit_stream_binary, 0),
     <<16:32, 0:32, _OpcodeMax:32, LabelsCount:32, _FunctionsCount:32, _Opcodes/binary>> = CodeChunk,
     Stream1 = jit_dwarf:append(
-        Stream0, jit:beam_chunk_header(LabelsCount, Arch, ?JIT_VARIANT_PIC)
+        Stream0, jit:beam_chunk_header(LabelsCount, Arch, ?JIT_VARIANT_PIC, ?CONSTANTS_COUNTS)
     ),
-    Stream2 = Backend:new(?JIT_VARIANT_PIC, jit_dwarf, Stream1),
+    Stream2 = Backend:set_constants_counts(
+        Backend:new(?JIT_VARIANT_PIC, jit_dwarf, Stream1), ?CONSTANTS_COUNTS
+    ),
     {LabelsCount, Stream2}.
 
 compile_stream_finalize(Stream3) ->
@@ -205,9 +207,11 @@ compile_stream_setup_for_backend(Backend, CodeChunk) ->
     Stream0 = jit_stream_binary:new(0),
     <<16:32, 0:32, _OpcodeMax:32, LabelsCount:32, _FunctionsCount:32, _Opcodes/binary>> = CodeChunk,
     Stream1 = jit_stream_binary:append(
-        Stream0, jit:beam_chunk_header(LabelsCount, Arch, ?JIT_VARIANT_PIC)
+        Stream0, jit:beam_chunk_header(LabelsCount, Arch, ?JIT_VARIANT_PIC, ?CONSTANTS_COUNTS)
     ),
-    Stream2 = Backend:new(?JIT_VARIANT_PIC, jit_stream_binary, Stream1),
+    Stream2 = Backend:set_constants_counts(
+        Backend:new(?JIT_VARIANT_PIC, jit_stream_binary, Stream1), ?CONSTANTS_COUNTS
+    ),
     {LabelsCount, Stream2}.
 
 compile_stream_finalize(Stream3) ->
@@ -231,8 +235,8 @@ compile_minimal_x86_64_test() ->
         Stream2
     ),
     Stream4 = compile_stream_finalize(Stream3),
-    <<16:32, LabelsCount:32, ?JIT_FORMAT_VERSION:16, 1:16, ?JIT_ARCH_X86_64:16, ?JIT_VARIANT_PIC:16,
-        0:32, Code/binary>> = Stream4,
+    <<28:32, LabelsCount:32, ?JIT_FORMAT_VERSION:16, 1:16, ?JIT_ARCH_X86_64:16, ?JIT_VARIANT_PIC:16,
+        0:32, _ConstantsCounts:12/binary, Code/binary>> = Stream4,
     {JumpTable, _} = split_binary(Code, (LabelsCount + 1) * 5),
     ok = check_x86_64_jt(JumpTable),
     <<16#E9, LabelsLinesTable0:32/little, _/binary>> = JumpTable,
@@ -1511,12 +1515,17 @@ sizing_emit_flash_identity_test() ->
     ),
     <<16:32, 0:32, _:32, LabelsCount:32, _:32, _/binary>> = Chunk,
     Header = jit:beam_chunk_header(
-        LabelsCount, jit_tests_common:backend_to_arch(Backend), ?JIT_VARIANT_PIC
+        LabelsCount,
+        jit_tests_common:backend_to_arch(Backend),
+        ?JIT_VARIANT_PIC,
+        ?CONSTANTS_COUNTS
     ),
     %% Pass 1: sizing on the counting stream. It must start at the same base
     %% offset as the emission stream (label offsets are absolute).
     SizeStream0 = jit_stream_size:append(jit_stream_size:new(0), Header),
-    SizeState = Backend:new(?JIT_VARIANT_PIC, jit_stream_size, SizeStream0),
+    SizeState = Backend:set_constants_counts(
+        Backend:new(?JIT_VARIANT_PIC, jit_stream_size, SizeStream0), ?CONSTANTS_COUNTS
+    ),
     {LabelsCount, Plan} = jit:compile_sizing(
         Chunk, Nil, Nil, AnyType, ImportResolver, NoDebug, Nil, Backend, SizeState
     ),
@@ -1526,7 +1535,9 @@ sizing_emit_flash_identity_test() ->
     %% flush eagerly, so the mock's bit-clear discipline below the advancing
     %% horizon is actually exercised.
     MockStream0 = jit_stream_flash_mock:append(jit_stream_flash_mock:new(0), Header),
-    EmitState0 = Backend:new(?JIT_VARIANT_PIC, jit_stream_flash_mock, MockStream0),
+    EmitState0 = Backend:set_constants_counts(
+        Backend:new(?JIT_VARIANT_PIC, jit_stream_flash_mock, MockStream0), ?CONSTANTS_COUNTS
+    ),
     {LabelsCount, EmitState1} = jit:compile_emit(
         Chunk, Nil, Nil, AnyType, ImportResolver, NoDebug, Nil, Backend, EmitState0, Plan
     ),
@@ -2218,7 +2229,8 @@ function_code(Backend, Body, Range) ->
 
 function_code(Backend, Body, AtomChunk, TypeChunk, {Start, End}) ->
     Stream = function_stream(Backend, Body, AtomChunk, TypeChunk),
-    <<_Header:20/binary, _:Start/binary, Code:(End - Start)/binary, _/binary>> = Stream,
+    <<InfoSize:32, _Info:InfoSize/binary, _:Start/binary, Code:(End - Start)/binary, _/binary>> =
+        Stream,
     Code.
 
 %% The stream is not one that records DWARF, even if the compiler can: on such a
@@ -2268,9 +2280,9 @@ stack_frame_hot_path_arm32() ->
         "   0:	e597600c 	ldr	r6, [r7, #12]\n"
         "   4:	e0486006 	sub	r6, r8, r6\n"
         "   8:	e356000c 	cmp	r6, #12\n"
-        "   c:	ba00001f 	blt	0x90\n"
+        "   c:	ba000021 	blt	0x98\n"
         "  10:	e248800c 	sub	r8, r8, #12\n"
-        "  14:	e1c707d0 	ldrd	r0, [r7, #112]\n"
+        "  14:	e1c707d0 	ldrd	r0, [r7, #112]	@ 0x70\n"
         "  18:	e1c800f4 	strd	r0, [r8, #4]\n"
         "  1c:	e5986004 	ldr	r6, [r8, #4]\n"
         "  20:	e5876070 	str	r6, [r7, #112]\n"
@@ -2317,8 +2329,8 @@ type_test_of_literal_dump_test() ->
     Dump =
         <<
             "   0:	f9400267 	ldr	x7, [x19]\n"
-            "   4:	f94058e7 	ldr	x7, [x7, #176]\n"
-            "   8:	f94008e7 	ldr	x7, [x7, #16]\n"
+            "   4:	f94040e7 	ldr	x7, [x7, #128]\n"
+            "   8:	f940a4e7 	ldr	x7, [x7, #328]\n"
             "   c:	b4000d27 	cbz	x7, 0x1b0\n"
             "  10:	3707fd47 	tbnz	w7, #0, 0xffffffffffffffb8\n"
             "  14:	f85fe0e8 	ldur	x8, [x7, #-2]\n"
@@ -2528,72 +2540,56 @@ exact_compare_atom_dump_test_() ->
             )
         end}
      || {Backend, Arch, Range, Dump} <- [
-            {jit_aarch64, aarch64, {16#44, 16#7c}, exact_compare_atom_aarch64()},
-            {jit_arm32, arm32, {16#38, 16#78}, exact_compare_atom_arm32()},
-            {jit_x86_64, x86_64, {16#39, 16#81}, exact_compare_atom_x86_64()}
+            {jit_aarch64, aarch64, {16#44, 16#6c}, exact_compare_atom_aarch64()},
+            {jit_arm32, arm32, {16#38, 16#60}, exact_compare_atom_arm32()},
+            {jit_x86_64, x86_64, {16#39, 16#6b}, exact_compare_atom_x86_64()}
         ]
     ].
 
 exact_compare_atom_aarch64() ->
     <<
         "   0:	f9400267 	ldr	x7, [x19]\n"
-        "   4:	f9406ce7 	ldr	x7, [x7, #216]\n"
+        "   4:	f94040e7 	ldr	x7, [x7, #128]\n"
         "   8:	b94004e7 	ldr	w7, [x7, #4]\n"
-        "   c:	d37ae4e7 	lsl	x7, x7, #6\n"
-        "  10:	91002ce7 	add	x7, x7, #0xb\n"
-        "  14:	eb07033f 	cmp	x25, x7\n"
-        "  18:	54fffda1 	b.ne	0xffffffffffffffcc\n"
-        "  1c:	f9400267 	ldr	x7, [x19]\n"
-        "  20:	f9406ce7 	ldr	x7, [x7, #216]\n"
-        "  24:	b94004e7 	ldr	w7, [x7, #4]\n"
-        "  28:	d37ae4e7 	lsl	x7, x7, #6\n"
-        "  2c:	91002ce7 	add	x7, x7, #0xb\n"
-        "  30:	eb07035f 	cmp	x26, x7\n"
-        "  34:	54fffcc0 	b.eq	0xffffffffffffffcc"
+        "   c:	eb07033f 	cmp	x25, x7\n"
+        "  10:	54fffde1 	b.ne	0xffffffffffffffcc\n"
+        "  14:	f9400267 	ldr	x7, [x19]\n"
+        "  18:	f94040e7 	ldr	x7, [x7, #128]\n"
+        "  1c:	b94004e7 	ldr	w7, [x7, #4]\n"
+        "  20:	eb07035f 	cmp	x26, x7\n"
+        "  24:	54fffd40 	b.eq	0xffffffffffffffcc"
     >>.
 
 exact_compare_atom_arm32() ->
     <<
-        "   0:	e59a6000 	ldr	r6, [sl]\n"
-        "   4:	e5966070 	ldr	r6, [r6, #112]	@ 0x70\n"
-        "   8:	e5966004 	ldr	r6, [r6, #4]\n"
-        "   c:	e1a06306 	lsl	r6, r6, #6\n"
-        "  10:	e286600b 	add	r6, r6, #11\n"
-        "  14:	e597502c 	ldr	r5, [r7, #44]	@ 0x2c\n"
-        "  18:	e1550006 	cmp	r5, r6\n"
-        "  1c:	1affffed 	bne	0xffffffd8\n"
-        "  20:	e59a6000 	ldr	r6, [sl]\n"
-        "  24:	e5966070 	ldr	r6, [r6, #112]	@ 0x70\n"
-        "  28:	e5966004 	ldr	r6, [r6, #4]\n"
-        "  2c:	e1a06306 	lsl	r6, r6, #6\n"
-        "  30:	e286600b 	add	r6, r6, #11\n"
-        "  34:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
-        "  38:	e1550006 	cmp	r5, r6\n"
-        "  3c:	0affffe5 	beq	0xffffffd8"
+        "   0:	e59a6018 	ldr	r6, [sl, #24]\n"
+        "   4:	e5966004 	ldr	r6, [r6, #4]\n"
+        "   8:	e597502c 	ldr	r5, [r7, #44]	@ 0x2c\n"
+        "   c:	e1550006 	cmp	r5, r6\n"
+        "  10:	1afffff0 	bne	0xffffffd8\n"
+        "  14:	e59a6018 	ldr	r6, [sl, #24]\n"
+        "  18:	e5966004 	ldr	r6, [r6, #4]\n"
+        "  1c:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+        "  20:	e1550006 	cmp	r5, r6\n"
+        "  24:	0affffeb 	beq	0xffffffd8"
     >>.
 
 exact_compare_atom_x86_64() ->
     <<
         "   0:	49 8b 45 00          	mov    0x0(%r13),%rax\n"
-        "   4:	48 8b 80 d8 00 00 00 	mov    0xd8(%rax),%rax\n"
-        "   b:	48 83 c0 04          	add    $0x4,%rax\n"
-        "   f:	8b 00                	mov    (%rax),%eax\n"
-        "  11:	48 c1 e0 06          	shl    $0x6,%rax\n"
-        "  15:	48 83 c0 0b          	add    $0xb,%rax\n"
-        "  19:	4d 8b 5e 58          	mov    0x58(%r14),%r11\n"
-        "  1d:	49 39 c3             	cmp    %rax,%r11\n"
-        "  20:	74 02                	je     0x24\n"
-        "  22:	eb b7                	jmp    0xffffffffffffffdb\n"
-        "  24:	49 8b 45 00          	mov    0x0(%r13),%rax\n"
-        "  28:	48 8b 80 d8 00 00 00 	mov    0xd8(%rax),%rax\n"
-        "  2f:	48 83 c0 04          	add    $0x4,%rax\n"
-        "  33:	8b 00                	mov    (%rax),%eax\n"
-        "  35:	48 c1 e0 06          	shl    $0x6,%rax\n"
-        "  39:	48 83 c0 0b          	add    $0xb,%rax\n"
-        "  3d:	4d 8b 5e 60          	mov    0x60(%r14),%r11\n"
-        "  41:	49 39 c3             	cmp    %rax,%r11\n"
-        "  44:	75 02                	jne    0x48\n"
-        "  46:	eb 93                	jmp    0xffffffffffffffdb"
+        "   4:	48 8b 80 80 00 00 00 	mov    0x80(%rax),%rax\n"
+        "   b:	8b 40 04             	mov    0x4(%rax),%eax\n"
+        "   e:	4d 8b 5e 58          	mov    0x58(%r14),%r11\n"
+        "  12:	49 39 c3             	cmp    %rax,%r11\n"
+        "  15:	74 02                	je     0x19\n"
+        "  17:	eb c2                	jmp    0xffffffffffffffdb\n"
+        "  19:	49 8b 45 00          	mov    0x0(%r13),%rax\n"
+        "  1d:	48 8b 80 80 00 00 00 	mov    0x80(%rax),%rax\n"
+        "  24:	8b 40 04             	mov    0x4(%rax),%eax\n"
+        "  27:	4d 8b 5e 60          	mov    0x60(%r14),%r11\n"
+        "  2b:	49 39 c3             	cmp    %rax,%r11\n"
+        "  2e:	75 02                	jne    0x32\n"
+        "  30:	eb a9                	jmp    0xffffffffffffffdb"
     >>.
 
 %% is_tagged_tuple {f,1} {x,0} 3 {atom,1} and select_tuple_arity {x,1} {f,1} with the
@@ -2613,9 +2609,9 @@ tuple_header_dump_test_() ->
             )
         end}
      || {Backend, Arch, Range, Dump} <- [
-            {jit_aarch64, aarch64, {16#44, 16#8c}, tuple_header_aarch64()},
-            {jit_arm32, arm32, {16#38, 16#9c}, tuple_header_arm32()},
-            {jit_x86_64, x86_64, {16#39, 16#ab}, tuple_header_x86_64()}
+            {jit_aarch64, aarch64, {16#44, 16#84}, tuple_header_aarch64()},
+            {jit_arm32, arm32, {16#38, 16#90}, tuple_header_arm32()},
+            {jit_x86_64, x86_64, {16#39, 16#9d}, tuple_header_x86_64()}
         ]
     ].
 
@@ -2627,18 +2623,16 @@ tuple_header_aarch64() ->
         "   c:	54fffe01 	b.ne	0xffffffffffffffcc\n"
         "  10:	f8406327 	ldur	x7, [x25, #6]\n"
         "  14:	f9400268 	ldr	x8, [x19]\n"
-        "  18:	f9406d08 	ldr	x8, [x8, #216]\n"
+        "  18:	f9404108 	ldr	x8, [x8, #128]\n"
         "  1c:	b9400508 	ldr	w8, [x8, #4]\n"
-        "  20:	d37ae508 	lsl	x8, x8, #6\n"
-        "  24:	91002d08 	add	x8, x8, #0xb\n"
-        "  28:	eb0800ff 	cmp	x7, x8\n"
-        "  2c:	54fffd01 	b.ne	0xffffffffffffffcc\n"
-        "  30:	f85fe347 	ldur	x7, [x26, #-2]\n"
-        "  34:	f10200ff 	cmp	x7, #0x80\n"
+        "  20:	eb0800ff 	cmp	x7, x8\n"
+        "  24:	54fffd41 	b.ne	0xffffffffffffffcc\n"
+        "  28:	f85fe347 	ldur	x7, [x26, #-2]\n"
+        "  2c:	f10200ff 	cmp	x7, #0x80\n"
+        "  30:	54fffce0 	b.eq	0xffffffffffffffcc\n"
+        "  34:	f10300ff 	cmp	x7, #0xc0\n"
         "  38:	54fffca0 	b.eq	0xffffffffffffffcc\n"
-        "  3c:	f10300ff 	cmp	x7, #0xc0\n"
-        "  40:	54fffc60 	b.eq	0xffffffffffffffcc\n"
-        "  44:	17ffffe2 	b	0xffffffffffffffcc"
+        "  3c:	17ffffe4 	b	0xffffffffffffffcc"
     >>.
 
 tuple_header_arm32() ->
@@ -2653,21 +2647,18 @@ tuple_header_arm32() ->
         "  1c:	e35500c0 	cmp	r5, #192	@ 0xc0\n"
         "  20:	1affffec 	bne	0xffffffd8\n"
         "  24:	e5966004 	ldr	r6, [r6, #4]\n"
-        "  28:	e59a5000 	ldr	r5, [sl]\n"
-        "  2c:	e5955070 	ldr	r5, [r5, #112]	@ 0x70\n"
-        "  30:	e5955004 	ldr	r5, [r5, #4]\n"
-        "  34:	e1a05305 	lsl	r5, r5, #6\n"
-        "  38:	e285500b 	add	r5, r5, #11\n"
-        "  3c:	e1560005 	cmp	r6, r5\n"
-        "  40:	1affffe4 	bne	0xffffffd8\n"
-        "  44:	e5976030 	ldr	r6, [r7, #48]	@ 0x30\n"
-        "  48:	e3c66003 	bic	r6, r6, #3\n"
-        "  4c:	e5966000 	ldr	r6, [r6]\n"
-        "  50:	e3560080 	cmp	r6, #128	@ 0x80\n"
-        "  54:	0affffdf 	beq	0xffffffd8\n"
-        "  58:	e35600c0 	cmp	r6, #192	@ 0xc0\n"
-        "  5c:	0affffdd 	beq	0xffffffd8\n"
-        "  60:	eaffffdc 	b	0xffffffd8"
+        "  28:	e59a5018 	ldr	r5, [sl, #24]\n"
+        "  2c:	e5955004 	ldr	r5, [r5, #4]\n"
+        "  30:	e1560005 	cmp	r6, r5\n"
+        "  34:	1affffe7 	bne	0xffffffd8\n"
+        "  38:	e5976030 	ldr	r6, [r7, #48]	@ 0x30\n"
+        "  3c:	e3c66003 	bic	r6, r6, #3\n"
+        "  40:	e5966000 	ldr	r6, [r6]\n"
+        "  44:	e3560080 	cmp	r6, #128	@ 0x80\n"
+        "  48:	0affffe2 	beq	0xffffffd8\n"
+        "  4c:	e35600c0 	cmp	r6, #192	@ 0xc0\n"
+        "  50:	0affffe0 	beq	0xffffffd8\n"
+        "  54:	eaffffdf 	b	0xffffffd8"
     >>.
 
 tuple_header_x86_64() ->
@@ -2684,24 +2675,21 @@ tuple_header_x86_64() ->
         "  21:	eb b8                	jmp    0xffffffffffffffdb\n"
         "  23:	48 8b 40 08          	mov    0x8(%rax),%rax\n"
         "  27:	4d 8b 5d 00          	mov    0x0(%r13),%r11\n"
-        "  2b:	4d 8b 9b d8 00 00 00 	mov    0xd8(%r11),%r11\n"
-        "  32:	49 83 c3 04          	add    $0x4,%r11\n"
-        "  36:	45 8b 1b             	mov    (%r11),%r11d\n"
-        "  39:	49 c1 e3 06          	shl    $0x6,%r11\n"
-        "  3d:	49 83 c3 0b          	add    $0xb,%r11\n"
-        "  41:	4c 39 d8             	cmp    %r11,%rax\n"
-        "  44:	74 02                	je     0x48\n"
-        "  46:	eb 93                	jmp    0xffffffffffffffdb\n"
-        "  48:	49 8b 46 60          	mov    0x60(%r14),%rax\n"
-        "  4c:	48 83 e0 fc          	and    $0xfffffffffffffffc,%rax\n"
-        "  50:	48 8b 00             	mov    (%rax),%rax\n"
-        "  53:	48 3d 80 00 00 00    	cmp    $0x80,%rax\n"
-        "  59:	75 05                	jne    0x60\n"
-        "  5b:	e9 7b ff ff ff       	jmp    0xffffffffffffffdb\n"
-        "  60:	48 3d c0 00 00 00    	cmp    $0xc0,%rax\n"
-        "  66:	75 05                	jne    0x6d\n"
-        "  68:	e9 6e ff ff ff       	jmp    0xffffffffffffffdb\n"
-        "  6d:	e9 69 ff ff ff       	jmp    0xffffffffffffffdb"
+        "  2b:	4d 8b 9b 80 00 00 00 	mov    0x80(%r11),%r11\n"
+        "  32:	45 8b 5b 04          	mov    0x4(%r11),%r11d\n"
+        "  36:	4c 39 d8             	cmp    %r11,%rax\n"
+        "  39:	74 02                	je     0x3d\n"
+        "  3b:	eb 9e                	jmp    0xffffffffffffffdb\n"
+        "  3d:	49 8b 46 60          	mov    0x60(%r14),%rax\n"
+        "  41:	48 83 e0 fc          	and    $0xfffffffffffffffc,%rax\n"
+        "  45:	48 8b 00             	mov    (%rax),%rax\n"
+        "  48:	48 3d 80 00 00 00    	cmp    $0x80,%rax\n"
+        "  4e:	75 02                	jne    0x52\n"
+        "  50:	eb 89                	jmp    0xffffffffffffffdb\n"
+        "  52:	48 3d c0 00 00 00    	cmp    $0xc0,%rax\n"
+        "  58:	75 05                	jne    0x5f\n"
+        "  5a:	e9 7c ff ff ff       	jmp    0xffffffffffffffdb\n"
+        "  5f:	e9 77 ff ff ff       	jmp    0xffffffffffffffdb"
     >>.
 
 %% is_ge {f,1} {tr,{x,0},integer} {integer,3} and is_ge {f,1} {integer,3} {tr,{x,1},integer}:

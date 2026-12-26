@@ -140,14 +140,17 @@ call_primitive_6_args_test() ->
     ?assertStream(aarch64, Dump, Stream).
 
 move_imported_bif_to_native_register_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:set_constants_counts(
+        ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+        ?CONSTANTS_COUNTS
+    ),
     {State1, r7} = ?BACKEND:move_imported_bif_to_native_register(State0, 3),
     Stream = ?BACKEND:stream(State1),
     Dump =
         <<
             "   0:\tf9400267 \tldr\tx7, [x19]\n"
-            "   4:\tf94048e7 \tldr\tx7, [x7, #144]\n"
-            "   8:\tf9400ce7 \tldr\tx7, [x7, #24]\n"
+            "   4:\tf94040e7 \tldr\tx7, [x7, #128]\n"
+            "   8:\tf94038e7 \tldr\tx7, [x7, #112]\n"
             "   c:\tf94004e7 \tldr\tx7, [x7, #8]"
         >>,
     ?assertStream(aarch64, Dump, Stream).
@@ -421,7 +424,10 @@ call_primitive_last_test() ->
 %% emptiness check (calling PRIM_TRIM_LIVE_REGS only when non-empty) followed
 %% by module->imported_funcs[Bif]->bif0_ptr loads.
 move_imported_gcbif_to_native_register_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:set_constants_counts(
+        ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+        ?CONSTANTS_COUNTS
+    ),
     {State1, r7} = ?BACKEND:move_imported_gcbif_to_native_register(State0, 2, 5),
     Stream = ?BACKEND:stream(State1),
     Dump =
@@ -436,8 +442,8 @@ move_imported_gcbif_to_native_register_test() ->
             "  1c:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
             "  20:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
             "  24:	f9400267 	ldr	x7, [x19]\n"
-            "  28:	f94048e7 	ldr	x7, [x7, #144]\n"
-            "  2c:	f94014e7 	ldr	x7, [x7, #40]\n"
+            "  28:	f94040e7 	ldr	x7, [x7, #128]\n"
+            "  2c:	f94040e7 	ldr	x7, [x7, #128]\n"
             "  30:	f94004e7 	ldr	x7, [x7, #8]"
         >>,
     ?assertStream(aarch64, Dump, Stream).
@@ -2000,25 +2006,28 @@ call_ext_test() ->
 %% one, that NIFs take, gives the offset where the call resumes (0x98) to the
 %% primitive, which sets cp when it needs it.
 call_ext_with_cp_direct_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:set_constants_counts(
+        ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+        ?CONSTANTS_COUNTS
+    ),
     State1 = call_ext_with_cp_direct(State0),
     Dump = <<
         "   0:	f9400267 	ldr	x7, [x19]\n"
-        "   4:	f94048e7 	ldr	x7, [x7, #144]\n"
-        "   8:	f9400ce8 	ldr	x8, [x7, #24]\n"
-        "   c:	88dffd09 	ldar	w9, [x8]\n"
-        "  10:	71001d3f 	cmp	w9, #0x7\n"
+        "   4:	f94040e7 	ldr	x7, [x7, #128]\n"
+        "   8:	f94038e7 	ldr	x7, [x7, #112]\n"
+        "   c:	88dffce8 	ldar	w8, [x7]\n"
+        "  10:	71001d1f 	cmp	w8, #0x7\n"
         "  14:	54000161 	b.ne	0x40\n"
         "  18:	f940167e 	ldr	x30, [x19, #40]\n"
         "  1c:	f280481e 	movk	x30, #0x240\n"
         "  20:	f900067f 	str	xzr, [x19, #8]\n"
-        "  24:	a940a10a 	ldp	x10, x8, [x8, #8]\n"
-        "  28:	f900026a 	str	x10, [x19]\n"
-        "  2c:	b9400149 	ldr	w9, [x10]\n"
-        "  30:	d3689d29 	lsl	x9, x9, #24\n"
-        "  34:	b2410129 	orr	x9, x9, #0x8000000000000000\n"
-        "  38:	f9001669 	str	x9, [x19, #40]\n"
-        "  3c:	d61f0100 	br	x8\n"
+        "  24:	a9409ce9 	ldp	x9, x7, [x7, #8]\n"
+        "  28:	f9000269 	str	x9, [x19]\n"
+        "  2c:	b9400128 	ldr	w8, [x9]\n"
+        "  30:	d3689d08 	lsl	x8, x8, #24\n"
+        "  34:	b2410108 	orr	x8, x8, #0x8000000000000000\n"
+        "  38:	f9001668 	str	x8, [x19, #40]\n"
+        "  3c:	d61f00e0 	br	x7\n"
         "  40:	d2801200 	mov	x0, #0x90\n"
         "  44:	b9001278 	str	w24, [x19, #16]\n"
         "  48:	f9418a90 	ldr	x16, [x20, #784]\n"
@@ -2047,7 +2056,10 @@ call_ext_with_cp_direct_test() ->
 call_ext_with_cp_direct_far_test_() ->
     [
         {integer_to_list(Start), fun() ->
-            State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+            State0 = ?BACKEND:set_constants_counts(
+                ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+                ?CONSTANTS_COUNTS
+            ),
             % A single append: one per instruction is quadratic
             Filler = binary:copy(jit_aarch64_asm:nop(), Start div 4),
             % element 3 of #state{} is the stream
@@ -2073,7 +2085,9 @@ call_ext_with_cp_direct_far_test_() ->
 %% The import is too far in the table for the path that branches to a resolved
 %% function: the primitive sets cp for all functions.
 call_ext_with_cp_direct_far_import_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:set_constants_counts(
+        ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)), {20, 5000, 0}
+    ),
     State1 = call_ext_with_cp_direct(State0, 4096),
     Resume = ?BACKEND:offset(State1),
     MovResume = jit_aarch64_asm:mov(r0, Resume),
@@ -2081,7 +2095,10 @@ call_ext_with_cp_direct_far_import_test() ->
 
 %% The register of the argument that gives the offset is used.
 call_ext_with_cp_direct_used_register_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:set_constants_counts(
+        ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+        ?CONSTANTS_COUNTS
+    ),
     {State1, Regs} = lists:foldl(
         fun(Value, {AccState0, AccRegs}) ->
             {AccState1, Reg} = ?BACKEND:move_to_native_register(AccState0, Value),
@@ -3042,23 +3059,23 @@ call_ext_last_test_() ->
             ]),
             Dump = <<
                 "   0:	f9400267 	ldr	x7, [x19]\n"
-                "   4:	f94048e7 	ldr	x7, [x7, #144]\n"
-                "   8:	f9400ce8 	ldr	x8, [x7, #24]\n"
-                "   c:	88dffd09 	ldar	w9, [x8]\n"
-                "  10:	71001d3f 	cmp	w9, #0x7\n"
+                "   4:	f94040e7 	ldr	x7, [x7, #128]\n"
+                "   8:	f94038e7 	ldr	x7, [x7, #112]\n"
+                "   c:	88dffce8 	ldar	w8, [x7]\n"
+                "  10:	71001d1f 	cmp	w8, #0x7\n"
                 "  14:	540001a1 	b.ne	0x48\n"
                 "  18:	b7f800be 	tbnz	x30, #63, 0x2c\n"
-                "  1c:	10ffff27 	adr	x7, 0x0\n"
-                "  20:	cb0703c7 	sub	x7, x30, x7\n"
-                "  24:	f9401669 	ldr	x9, [x19, #40]\n"
-                "  28:	8b07093e 	add	x30, x9, x7, lsl #2\n"
-                "  2c:	a940a10a 	ldp	x10, x8, [x8, #8]\n"
-                "  30:	f900026a 	str	x10, [x19]\n"
-                "  34:	b9400149 	ldr	w9, [x10]\n"
-                "  38:	d3689d29 	lsl	x9, x9, #24\n"
-                "  3c:	b2410129 	orr	x9, x9, #0x8000000000000000\n"
-                "  40:	f9001669 	str	x9, [x19, #40]\n"
-                "  44:	d61f0100 	br	x8\n"
+                "  1c:	10ffff29 	adr	x9, 0x0\n"
+                "  20:	cb0903c9 	sub	x9, x30, x9\n"
+                "  24:	f9401668 	ldr	x8, [x19, #40]\n"
+                "  28:	8b09091e 	add	x30, x8, x9, lsl #2\n"
+                "  2c:	a9409ce9 	ldp	x9, x7, [x7, #8]\n"
+                "  30:	f9000269 	str	x9, [x19]\n"
+                "  34:	b9400128 	ldr	w8, [x9]\n"
+                "  38:	d3689d08 	lsl	x8, x8, #24\n"
+                "  3c:	b2410108 	orr	x8, x8, #0x8000000000000000\n"
+                "  40:	f9001668 	str	x8, [x19, #40]\n"
+                "  44:	d61f00e0 	br	x7\n"
                 "  48:	b9001278 	str	w24, [x19, #16]\n"
                 "  4c:	f9418a90 	ldr	x16, [x20, #784]\n"
                 "  50:	d2800a20 	mov	x0, #0x51\n"
@@ -3089,25 +3106,25 @@ call_ext_last_test_() ->
             ]),
             Dump = <<
                 "   0:	f9400267 	ldr	x7, [x19]\n"
-                "   4:	f94048e7 	ldr	x7, [x7, #144]\n"
-                "   8:	f9400ce8 	ldr	x8, [x7, #24]\n"
-                "   c:	88dffd09 	ldar	w9, [x8]\n"
-                "  10:	71001d3f 	cmp	w9, #0x7\n"
+                "   4:	f94040e7 	ldr	x7, [x7, #128]\n"
+                "   8:	f94038e7 	ldr	x7, [x7, #112]\n"
+                "   c:	88dffce8 	ldar	w8, [x7]\n"
+                "  10:	71001d1f 	cmp	w8, #0x7\n"
                 "  14:	540001e1 	b.ne	0x50\n"
                 "  18:	f94006fe 	ldr	x30, [x23, #8]\n"
                 "  1c:	910042f7 	add	x23, x23, #0x10\n"
                 "  20:	b7f800be 	tbnz	x30, #63, 0x34\n"
-                "  24:	10fffee7 	adr	x7, 0x0\n"
-                "  28:	cb0703c7 	sub	x7, x30, x7\n"
-                "  2c:	f9401669 	ldr	x9, [x19, #40]\n"
-                "  30:	8b07093e 	add	x30, x9, x7, lsl #2\n"
-                "  34:	a940a10a 	ldp	x10, x8, [x8, #8]\n"
-                "  38:	f900026a 	str	x10, [x19]\n"
-                "  3c:	b9400149 	ldr	w9, [x10]\n"
-                "  40:	d3689d29 	lsl	x9, x9, #24\n"
-                "  44:	b2410129 	orr	x9, x9, #0x8000000000000000\n"
-                "  48:	f9001669 	str	x9, [x19, #40]\n"
-                "  4c:	d61f0100 	br	x8\n"
+                "  24:	10fffee9 	adr	x9, 0x0\n"
+                "  28:	cb0903c9 	sub	x9, x30, x9\n"
+                "  2c:	f9401668 	ldr	x8, [x19, #40]\n"
+                "  30:	8b09091e 	add	x30, x8, x9, lsl #2\n"
+                "  34:	a9409ce9 	ldp	x9, x7, [x7, #8]\n"
+                "  38:	f9000269 	str	x9, [x19]\n"
+                "  3c:	b9400128 	ldr	w8, [x9]\n"
+                "  40:	d3689d08 	lsl	x8, x8, #24\n"
+                "  44:	b2410108 	orr	x8, x8, #0x8000000000000000\n"
+                "  48:	f9001668 	str	x8, [x19, #40]\n"
+                "  4c:	d61f00e0 	br	x7\n"
                 "  50:	b9001278 	str	w24, [x19, #16]\n"
                 "  54:	f9418a90 	ldr	x16, [x20, #784]\n"
                 "  58:	d2800b00 	mov	x0, #0x58\n"
@@ -3143,21 +3160,21 @@ call_ext_last_test_() ->
             % The start is 1400028 bytes, or 16#155cdc, before the adr
             Dump = <<
                 "   0:	f9400267 	ldr	x7, [x19]\n"
-                "   4:	f94048e7 	ldr	x7, [x7, #144]\n"
-                "   8:	f9400ce8 	ldr	x8, [x7, #24]\n"
-                "   c:	88dffd09 	ldar	w9, [x8]\n"
-                "  10:	71001d3f 	cmp	w9, #0x7\n"
+                "   4:	f94040e7 	ldr	x7, [x7, #128]\n"
+                "   8:	f94038e7 	ldr	x7, [x7, #112]\n"
+                "   c:	88dffce8 	ldar	w8, [x7]\n"
+                "  10:	71001d1f 	cmp	w8, #0x7\n"
                 "  14:	540001e1 	b.ne	0x50\n"
                 "  18:	b7f800fe 	tbnz	x30, #63, 0x34\n"
-                "  1c:	10000007 	adr	x7, 0x1c\n"
-                "  20:	d14554e7 	sub	x7, x7, #0x155, lsl #12\n"
-                "  24:	d13370e7 	sub	x7, x7, #0xcdc\n"
-                "  28:	cb0703c7 	sub	x7, x30, x7\n"
-                "  2c:	f9401669 	ldr	x9, [x19, #40]\n"
-                "  30:	8b07093e 	add	x30, x9, x7, lsl #2\n"
-                "  34:	a940a10a 	ldp	x10, x8, [x8, #8]\n"
-                "  38:	f900026a 	str	x10, [x19]\n"
-                "  3c:	b9400149 	ldr	w9, [x10]"
+                "  1c:	10000009 	adr	x9, 0x1c\n"
+                "  20:	d1455529 	sub	x9, x9, #0x155, lsl #12\n"
+                "  24:	d1337129 	sub	x9, x9, #0xcdc\n"
+                "  28:	cb0903c9 	sub	x9, x30, x9\n"
+                "  2c:	f9401668 	ldr	x8, [x19, #40]\n"
+                "  30:	8b09091e 	add	x30, x8, x9, lsl #2\n"
+                "  34:	a9409ce9 	ldp	x9, x7, [x7, #8]\n"
+                "  38:	f9000269 	str	x9, [x19]\n"
+                "  3c:	b9400128 	ldr	w8, [x9]"
             >>,
             ?assertStream(aarch64, Dump, Code)
         end}
@@ -3226,7 +3243,10 @@ site_offset_test() ->
     ?assertMatch({Frameless, frameless}, ?BACKEND:enter_site(Framed, 5)).
 
 new_state() ->
-    ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)).
+    ?BACKEND:set_constants_counts(
+        ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+        ?CONSTANTS_COUNTS
+    ).
 
 count(Instr1, Instr2, State) ->
     Code = [Instr || <<Instr:4/binary>> <= ?BACKEND:stream(State)],
@@ -4014,13 +4034,13 @@ load_literal_test_() ->
             Stream = jit_tests_common:compile_opcodes(?BACKEND, ?LOAD_LITERALS_OPCODES),
             Dump = <<
                 "   0:	f9400267 	ldr	x7, [x19]\n"
-                "   4:	f94058e7 	ldr	x7, [x7, #176]\n"
-                "   8:	f94014e7 	ldr	x7, [x7, #40]\n"
+                "   4:	f94040e7 	ldr	x7, [x7, #128]\n"
+                "   8:	f940a8e7 	ldr	x7, [x7, #336]\n"
                 "   c:	b40004e7 	cbz	x7, 0xa8\n"
                 "  10:	f90002e7 	str	x7, [x23]\n"
                 "  14:	f9400267 	ldr	x7, [x19]\n"
-                "  18:	f94058e7 	ldr	x7, [x7, #176]\n"
-                "  1c:	f94020e7 	ldr	x7, [x7, #64]\n"
+                "  18:	f94040e7 	ldr	x7, [x7, #128]\n"
+                "  1c:	f940ace7 	ldr	x7, [x7, #344]\n"
                 "  20:	b40004e7 	cbz	x7, 0xbc\n"
                 "  24:	f90006e7 	str	x7, [x23, #8]\n"
                 "  28:	f9402a87 	ldr	x7, [x20, #80]\n"
@@ -4072,16 +4092,16 @@ load_literal_test_() ->
             Stream = jit_tests_common:compile_opcodes(?BACKEND, ?LOAD_LIVE_LITERALS_OPCODES),
             Dump = <<
                 "   0:	f9400267 	ldr	x7, [x19]\n"
-                "   4:	f94058e7 	ldr	x7, [x7, #176]\n"
-                "   8:	f94014e7 	ldr	x7, [x7, #40]\n"
+                "   4:	f94040e7 	ldr	x7, [x7, #128]\n"
+                "   8:	f940a8e7 	ldr	x7, [x7, #336]\n"
                 "   c:	b4000727 	cbz	x7, 0xf0\n"
                 "  10:	f9400268 	ldr	x8, [x19]\n"
-                "  14:	f9405908 	ldr	x8, [x8, #176]\n"
-                "  18:	f9402108 	ldr	x8, [x8, #64]\n"
+                "  14:	f9404108 	ldr	x8, [x8, #128]\n"
+                "  18:	f940ad08 	ldr	x8, [x8, #344]\n"
                 "  1c:	b4000a68 	cbz	x8, 0x168\n"
                 "  20:	f9400269 	ldr	x9, [x19]\n"
-                "  24:	f9405929 	ldr	x9, [x9, #176]\n"
-                "  28:	f9402d29 	ldr	x9, [x9, #88]\n"
+                "  24:	f9404129 	ldr	x9, [x9, #128]\n"
+                "  28:	f940b129 	ldr	x9, [x9, #352]\n"
                 "  2c:	b4000da9 	cbz	x9, 0x1e0\n"
                 "  30:	f941ba90 	ldr	x16, [x20, #880]\n"
                 "  34:	aa0703e0 	mov	x0, x7\n"
@@ -4212,9 +4232,9 @@ load_literal_test_() ->
             Stream = jit_tests_common:compile_opcodes(?BACKEND, ?LOAD_FAR_LITERAL_OPCODES),
             Dump = <<
                 "   0:	f9400267 	ldr	x7, [x19]\n"
-                "   4:	f94058e7 	ldr	x7, [x7, #176]\n"
-                "   8:	91402ce7 	add	x7, x7, #0xb, lsl #12\n"
-                "   c:	f945c8e7 	ldr	x7, [x7, #2960]\n"
+                "   4:	f94040e7 	ldr	x7, [x7, #128]\n"
+                "   8:	914024e7 	add	x7, x7, #0x9, lsl #12\n"
+                "   c:	f946c4e7 	ldr	x7, [x7, #3464]\n"
                 "  10:	b4000447 	cbz	x7, 0x98\n"
                 "  14:	f90002e7 	str	x7, [x23]\n"
                 "  18:	f9402a87 	ldr	x7, [x20, #80]\n"
@@ -4249,7 +4269,7 @@ load_literal_test_() ->
                 "  8c:	f9402ab7 	ldr	x23, [x21, #80]\n"
                 "  90:	a8c17bef 	ldp	x15, x30, [sp], #16\n"
                 "  94:	d65f03c0 	ret\n"
-                "  98:	d280fa07 	mov	x7, #0x7d0\n"
+                "  98:	d2827107 	mov	x7, #0x1388\n"
                 "  9c:	f90072be 	str	x30, [x21, #224]\n"
                 "  a0:	97ffffe5 	bl	0x34\n"
                 "  a4:	f94072be 	ldr	x30, [x21, #224]\n"

@@ -403,6 +403,43 @@ move_to_vm_register_y_test() ->
     >>,
     ?assertStream(wasm32, Dump, Stream).
 
+%% Constants of the module: the term of an atom, a literal that may not be loaded,
+%% the function of a BIF.
+module_constants_test() ->
+    State0 = ?BACKEND:set_constants_counts(
+        ?BACKEND:new(0, jit_stream_binary, jit_stream_binary:new(0)), ?CONSTANTS_COUNTS
+    ),
+    State1 = ?BACKEND:jump_table(State0, 1),
+    State2 = ?BACKEND:add_label(State1, 0),
+    {State3, local3} = ?BACKEND:get_module_atom_term(State2, 3),
+    {State4, local4} = ?BACKEND:get_module_literal_if_loaded(State3, 2),
+    {State5, local5} = ?BACKEND:move_imported_bif_to_native_register(State4, 3),
+    State6 = ?BACKEND:return_labels_and_lines(State5, []),
+    Stream = ?BACKEND:stream(State6),
+    Dump = <<
+        " 0000b3:	08 7f                     	local[3..10] type=i32\n"
+        " 0000b5:	20 01                     	local.get 1\n"
+        " 0000b7:	28 02 18                  	i32.load 2 24\n"
+        " 0000ba:	28 02 0c                  	i32.load 2 12\n"
+        " 0000bd:	21 03                     	local.set 3\n"
+        " 0000bf:	20 01                     	local.get 1\n"
+        " 0000c1:	28 02 18                  	i32.load 2 24\n"
+        " 0000c4:	28 02 d4 01               	i32.load 2 212\n"
+        " 0000c8:	21 04                     	local.set 4\n"
+        " 0000ca:	20 01                     	local.get 1\n"
+        " 0000cc:	28 02 18                  	i32.load 2 24\n"
+        " 0000cf:	28 02 60                  	i32.load 2 96\n"
+        " 0000d2:	28 02 04                  	i32.load 2 4\n"
+        " 0000d5:	21 05                     	local.set 5\n"
+        " 0000d7:	20 00                     	local.get 0\n"
+        " 0000d9:	0f                        	return\n"
+        " 0000da:	0b                        	end\n"
+        " 0000dd:	08 7f                     	local[3..10] type=i32\n"
+        " 0000df:	20 00                     	local.get 0\n"
+        " 0000e1:	0b                        	end"
+    >>,
+    ?assertStream(wasm32, Dump, Stream).
+
 move_to_native_register_test() ->
     State0 = ?BACKEND:new(0, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:jump_table(State0, 1),

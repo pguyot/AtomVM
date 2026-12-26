@@ -76,7 +76,10 @@
     continuation_entry_point/1,
     get_module_index/1,
     get_module_catch_labels_base/1,
-    get_module_atom_index/2,
+    set_constants_counts/2,
+    get_module_atom_term/2,
+    get_module_literal_if_loaded/2,
+    move_imported_bif_to_native_register/2,
     and_/3,
     or_/3,
     add/3,
@@ -236,7 +239,10 @@
     preset_labels = undefined :: undefined | #{integer() => non_neg_integer()},
     %% Blocks deferred to the module tail (jit:flush_deferred_stubs/2):
     %% the cold arms outlined out of the fast paths.
-    deferred_stubs = [] :: [{reference(), fun((state()) -> state())}]
+    deferred_stubs = [] :: [{reference(), fun((state()) -> state())}],
+    %% Numbers of atoms, imported functions and literals of the module, that give
+    %% the offsets of its constants (see jit_constants.erl).
+    constants_counts = undefined :: undefined | jit_constants:counts()
 }).
 
 -type state() :: #state{}.
@@ -306,9 +312,9 @@
 -define(PRIMITIVE(N), {?NATIVE_INTERFACE_REG, N * 8}).
 -define(MODULE_INDEX(ModuleReg), {ModuleReg, 0}).
 -define(MODULE_CATCH_LABELS_BASE_OFFSET, 4).
--define(MODULE_LOCAL_ATOMS_TABLE_OFFSET, 16#D8).
+%% module->constants (asserted in jit.c, see jit_constants.erl).
+-define(MODULE_CONSTANTS_OFFSET, 16#80).
 %% Offsets for the inline resolved call_ext fast path (asserted in jit.c).
--define(MODULE_IMPORTED_FUNCS_OFFSET, 16#90).
 -define(MODULE_FUNCTION_TYPE_OFFSET, 0).
 -define(MODULE_FUNCTION_TARGET_OFFSET, 16#8).
 -define(MODULE_FUNCTION_ENTRY_POINT_OFFSET, 16#10).
@@ -381,6 +387,10 @@
     is_integer(X) andalso X >= -16#8000000000000000 andalso X < 16#10000000000000000
 ).
 -define(LOAD_WORD(Dst, Base, Off), jit_riscv64_asm:ld(Dst, Base, Off)).
+%% The term of an atom in the constants of the module: 32 bits, without a sign
+-define(LOAD_ATOM(Dst, Base, Off), jit_riscv64_asm:lwu(Dst, Base, Off)).
+%% struct Bif: base, then the function
+-define(BIF_BIF0_PTR_OFFSET, 8).
 -define(STORE_WORD(Base, Src, Off), jit_riscv64_asm:sd(Base, Src, Off)).
 -define(DWARF_CTX_REG, ?DWARF_A0_REG_RISCV).
 -define(ARRAY_OFFSET_FOLD_GUARD(Offset), is_integer(Offset)).
@@ -454,63 +464,6 @@ supports_div(_State) -> true.
 %% calling the float primitives. False until the inline fp ops are implemented.
 -spec supports_fp(state()) -> boolean().
 supports_fp(_State) -> false.
-
-%% @doc Load the 32-bit global atom index for a module-local atom id, i.e.
-%% jit_state->module->local_atoms_to_global_table[AtomIndex], into a fresh
-%% register. The shared jit caller applies the term tag; this only loads the raw
-%% 32-bit index. Inlining these loads avoids the primitive-call overhead per
-%% access (this is hot: every non-default atom literal access).
--spec get_module_atom_index(state(), non_neg_integer()) -> {state(), riscv64_register()}.
-get_module_atom_index(
-    #state{
-        stream_module = StreamModule,
-        stream = Stream0,
-        regs = Regs0
-    } = State,
-    AtomIndex
-) ->
-    Avail = jit_regs:available_regs(Regs0),
-    Reg = first_avail(Avail),
-    RegBit = reg_bit(Reg),
-    %% Reg = jit_state->module (64-bit load, jit_state is in a1)
-    I1 = ?LOAD_WORD(Reg, ?JITSTATE_REG, ?JITSTATE_MODULE_OFFSET),
-    %% Reg = module->local_atoms_to_global_table (64-bit load)
-    I2 = jit_riscv64_asm:ld(Reg, Reg, ?MODULE_LOCAL_ATOMS_TABLE_OFFSET),
-    %% Reg = local_atoms_to_global_table[AtomIndex] (uint32_t[], 4 bytes wide).
-    %% Use lwu to zero-extend the 32-bit index into the 64-bit register (lw would
-    %% sign-extend). RISC-V load offsets are 12-bit signed (-2048..2047), so for
-    %% AtomIndex * 4 > 2047 the byte offset is added to the base first (the offset
-    %% can exceed the 12-bit addi range, so it is materialized in a scratch
-    %% register via li, then added).
-    Offset = AtomIndex * 4,
-    {LoadGid, Regs1} =
-        case Offset =< 2047 of
-            true ->
-                {jit_riscv64_asm:lwu(Reg, Reg, Offset), Regs0};
-            false ->
-                %% Reserve a scratch register to hold the byte offset.
-                AvailScratch = jit_regs:available_regs(jit_regs:alloc_reg(Regs0, RegBit)),
-                Temp = first_avail(AvailScratch),
-                LoadCode =
-                    <<
-                        (jit_riscv64_asm:li(Temp, Offset))/binary,
-                        (jit_riscv64_asm:add(Reg, Reg, Temp))/binary,
-                        (jit_riscv64_asm:lwu(Reg, Reg, 0))/binary
-                    >>,
-                %% Temp is consumed within this sequence; keep Regs unchanged so
-                %% it stays available for later use.
-                {LoadCode, Regs0}
-        end,
-    Code = <<I1/binary, I2/binary, LoadGid/binary>>,
-    Stream1 = StreamModule:append(Stream0, Code),
-    Regs2 = jit_regs:set_contents(Regs1, Reg, {atom_index, AtomIndex}),
-    {
-        State#state{
-            stream = Stream1,
-            regs = jit_regs:alloc_reg(Regs2, RegBit)
-        },
-        Reg
-    }.
 
 % LP64: all arguments (including 64-bit) fit in a single register
 parameter_regs0_avm_int64_t(T, [Reg | Rest], Acc) ->

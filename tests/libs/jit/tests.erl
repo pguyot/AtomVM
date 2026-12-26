@@ -28,6 +28,7 @@ start() ->
     "BEAM" = erlang:system_info(machine),
     Result = etest:test([
         jit_tests,
+        jit_constants_tests,
         jit_liveness_tests,
         jit_regs_tests,
         jit_dwarf_tests,

@@ -24,6 +24,7 @@ include(BuildErlang)
 
 set(ERLANG_MODULES
     jit
+    jit_constants
     jit_stream_size
     jit_liveness
     jit_precompile
@@ -61,6 +62,7 @@ file(GLOB JIT_HRL_HEADERS CONFIGURE_DEPENDS
 
 set(JIT_PRECOMPILED_MODULES
     jit
+    jit_constants
     jit_stream_size
     jit_liveness
     jit_regs

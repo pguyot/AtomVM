@@ -33,6 +33,7 @@ start() ->
                     ok = test_atom_resolver(),
                     ok = test_literal_resolver(),
                     ok = test_type_resolver(),
+                    ok = test_constants_counts(),
                     ok = test_error_cases();
                 emu ->
                     ok
@@ -87,6 +88,41 @@ test_type_resolver0(N) ->
         % We know N >= 2
         {t_integer, {2, '+inf'}} -> true;
         _Other -> test_type_resolver0(N + 1)
+    end.
+
+%% Test code_server:constants_counts/1, and that code_server:set_native_code/4 fails if
+%% native code was compiled for other numbers of constants
+test_constants_counts() ->
+    {Atoms, Imports, Literals} = Counts = code_server:constants_counts(?MODULE),
+    true = is_atom(code_server:atom_resolver(?MODULE, Atoms)),
+    {Module, Function, Arity} = code_server:import_resolver(?MODULE, Imports - 1),
+    true = is_atom(Module) andalso is_atom(Function) andalso is_integer(Arity),
+    _ = code_server:literal_resolver(?MODULE, Literals - 1),
+    ok = assert_badarg(fun() -> code_server:constants_counts(non_existent_module) end),
+    ok = assert_badarg(fun() -> code_server:constants_counts("not an atom") end),
+
+    [
+        ok = assert_badarg(fun() -> code_server:set_native_code(?MODULE, 1, stream, Invalid) end)
+     || Invalid <- [
+            {Atoms + 1, Imports, Literals},
+            {Atoms, Imports + 1, Literals},
+            {Atoms, Imports, Literals + 1},
+            {0, 0, 0},
+            {Atoms, Imports},
+            {Atoms, Imports, literals},
+            []
+        ]
+    ],
+    % Our own native code is still the right one
+    Counts = code_server:constants_counts(?MODULE),
+    ok.
+
+assert_badarg(Fun) ->
+    try
+        Fun(),
+        {error, should_have_failed}
+    catch
+        error:badarg -> ok
     end.
 
 %% Test error cases

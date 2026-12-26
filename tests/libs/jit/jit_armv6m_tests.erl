@@ -4800,17 +4800,17 @@ no_scratch_register_test_() ->
                 >>
             )
         end},
-        %% Same shape one register earlier: get_module_atom_index needs a
+        %% Same shape one register earlier: get_module_atom_term needs a
         %% second register for the jit_state pointer, and the last free one is
         %% already the result.
-        {"get_module_atom_index with a single register left", fun() ->
+        {"get_module_atom_term with a single register left", fun() ->
             {State0, _Regs} = all_but_one_register_allocated_state(),
-            {State1, _Reg} = ?BACKEND:get_module_atom_index(State0, 3),
+            {State1, _Reg} = ?BACKEND:get_module_atom_term(State0, 3),
             ?assert(byte_size(?BACKEND:stream(?BACKEND:flush(State1))) > 0)
         end},
-        {"get_module_atom_index of a far atom with a single register left", fun() ->
+        {"get_module_atom_term of a far atom with a single register left", fun() ->
             {State0, _Regs} = all_but_one_register_allocated_state(),
-            {State1, _Reg} = ?BACKEND:get_module_atom_index(State0, 1000),
+            {State1, _Reg} = ?BACKEND:get_module_atom_term(State0, 1000),
             ?assert(byte_size(?BACKEND:stream(?BACKEND:flush(State1))) > 0)
         end}
     ].
@@ -4935,7 +4935,7 @@ put_map_one_test_() ->
                 "  20:	2f00      	cmp	r7, #0\n"
                 "  22:	d105      	bne.n	0x30\n"
                 "  24:	6997      	ldr	r7, [r2, #24]\n"
-                "  26:	225e      	movs	r2, #94	@ 0x5e\n"
+                "  26:	226a      	movs	r2, #106	@ 0x6a\n"
                 "  28:	9e05      	ldr	r6, [sp, #20]\n"
                 "  2a:	9705      	str	r7, [sp, #20]\n"
                 "  2c:	46b6      	mov	lr, r6\n"
@@ -4976,7 +4976,7 @@ put_map_one_test_() ->
                 "  26:	2f03      	cmp	r7, #3\n"
                 "  28:	d107      	bne.n	0x3a\n"
                 "  2a:	6817      	ldr	r7, [r2, #0]\n"
-                "  2c:	2264      	movs	r2, #100	@ 0x64\n"
+                "  2c:	2270      	movs	r2, #112	@ 0x70\n"
                 "  2e:	23ff      	movs	r3, #255	@ 0xff\n"
                 "  30:	330c      	adds	r3, #12\n"
                 "  32:	9e05      	ldr	r6, [sp, #20]\n"
@@ -4984,7 +4984,7 @@ put_map_one_test_() ->
                 "  36:	46b6      	mov	lr, r6\n"
                 "  38:	bdf2      	pop	{r1, r4, r5, r6, r7, pc}\n"
                 "  3a:	6997      	ldr	r7, [r2, #24]\n"
-                "  3c:	2274      	movs	r2, #116	@ 0x74\n"
+                "  3c:	2280      	movs	r2, #128	@ 0x80\n"
                 "  3e:	9e05      	ldr	r6, [sp, #20]\n"
                 "  40:	9705      	str	r7, [sp, #20]\n"
                 "  42:	46b6      	mov	lr, r6\n"
@@ -5029,7 +5029,7 @@ put_map_one_test_() ->
                 "  28:	d100      	bne.n	0x2c\n"
                 "  2a:	e7e9      	b.n	0x0\n"
                 "  2c:	6997      	ldr	r7, [r2, #24]\n"
-                "  2e:	2266      	movs	r2, #102	@ 0x66\n"
+                "  2e:	2272      	movs	r2, #114	@ 0x72\n"
                 "  30:	9e05      	ldr	r6, [sp, #20]\n"
                 "  32:	9705      	str	r7, [sp, #20]\n"
                 "  34:	46b6      	mov	lr, r6\n"
@@ -5046,3 +5046,74 @@ put_map_one_test_() ->
             ?assertStream(arm, Dump, Stream)
         end}
     ].
+
+% Constants of the module, near and far from the start of the block that has them:
+% the term of an atom, a literal that may not be loaded, the function of a BIF.
+module_constants_test_() ->
+    [
+        {"atom", fun() ->
+            Dump = <<
+                "   0:	9f00      	ldr	r7, [sp, #0]\n"
+                "   2:	69bf      	ldr	r7, [r7, #24]\n"
+                "   4:	68ff      	ldr	r7, [r7, #12]"
+            >>,
+            ?assertStream(arm, Dump, constant_code(get_module_atom_term, 3))
+        end},
+        {"far atom", fun() ->
+            Dump = <<
+                "   0:	9f00      	ldr	r7, [sp, #0]\n"
+                "   2:	69bf      	ldr	r7, [r7, #24]\n"
+                "   4:	3774      	adds	r7, #116	@ 0x74\n"
+                "   6:	6fff      	ldr	r7, [r7, #124]	@ 0x7c"
+            >>,
+            ?assertStream(arm, Dump, constant_code(get_module_atom_term, 60))
+        end},
+        {"very far atom", fun() ->
+            Dump = <<
+                "   0:	9f00      	ldr	r7, [sp, #0]\n"
+                "   2:	69bf      	ldr	r7, [r7, #24]\n"
+                "   4:	4e00      	ldr	r6, [pc, #0]	@ (0x8)\n"
+                "   6:	59bf      	ldr	r7, [r7, r6]\n"
+                "   8:	4e20      	ldr	r6, [pc, #128]	@ (0x8c)\n"
+                "   a:	0000      	movs	r0, r0"
+            >>,
+            ?assertStream(arm, Dump, constant_code(get_module_atom_term, 5000))
+        end},
+        {"literal", fun() ->
+            Dump = <<
+                "   0:	9f00      	ldr	r7, [sp, #0]\n"
+                "   2:	69bf      	ldr	r7, [r7, #24]\n"
+                "   4:	3758      	adds	r7, #88	@ 0x58\n"
+                "   6:	6fff      	ldr	r7, [r7, #124]	@ 0x7c"
+            >>,
+            ?assertStream(arm, Dump, constant_code(get_module_literal_if_loaded, 2))
+        end},
+        {"far literal", fun() ->
+            Dump = <<
+                "   0:	9f00      	ldr	r7, [sp, #0]\n"
+                "   2:	69bf      	ldr	r7, [r7, #24]\n"
+                "   4:	4e00      	ldr	r6, [pc, #0]	@ (0x8)\n"
+                "   6:	59bf      	ldr	r7, [r7, r6]\n"
+                "   8:	4eec      	ldr	r6, [pc, #944]	@ (0x3bc)\n"
+                "   a:	0000      	movs	r0, r0"
+            >>,
+            ?assertStream(arm, Dump, constant_code(get_module_literal_if_loaded, 5000))
+        end},
+        {"imported BIF", fun() ->
+            Dump = <<
+                "   0:	9f00      	ldr	r7, [sp, #0]\n"
+                "   2:	69bf      	ldr	r7, [r7, #24]\n"
+                "   4:	6e3f      	ldr	r7, [r7, #96]	@ 0x60\n"
+                "   6:	687f      	ldr	r7, [r7, #4]"
+            >>,
+            ?assertStream(arm, Dump, constant_code(move_imported_bif_to_native_register, 3))
+        end}
+    ].
+
+constant_code(Function, Index) ->
+    State0 = ?BACKEND:set_constants_counts(
+        ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+        ?CONSTANTS_COUNTS
+    ),
+    {State1, _Reg} = ?BACKEND:Function(State0, Index),
+    ?BACKEND:stream(?BACKEND:flush(State1)).

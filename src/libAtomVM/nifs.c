@@ -299,6 +299,7 @@ static term nif_code_server_is_loaded(Context *ctx, int argc, term argv[]);
 static term nif_code_server_resume(Context *ctx, int argc, term argv[]);
 #ifndef AVM_NO_JIT
 static term nif_code_server_code_chunk(Context *ctx, int argc, term argv[]);
+static term nif_code_server_constants_counts(Context *ctx, int argc, term argv[]);
 static term nif_code_server_atom_resolver(Context *ctx, int argc, term argv[]);
 static term nif_code_server_literal_resolver(Context *ctx, int argc, term argv[]);
 static term nif_code_server_type_resolver(Context *ctx, int argc, term argv[]);
@@ -1025,6 +1026,10 @@ static const struct Nif code_server_resume_nif = {
 static const struct Nif code_server_code_chunk_nif = {
     .base.type = NIFFunctionType,
     .nif_ptr = nif_code_server_code_chunk
+};
+static const struct Nif code_server_constants_counts_nif = {
+    .base.type = NIFFunctionType,
+    .nif_ptr = nif_code_server_constants_counts
 };
 static const struct Nif code_server_atom_resolver_nif = {
     .base.type = NIFFunctionType,
@@ -7788,6 +7793,28 @@ static term nif_code_server_code_chunk(Context *ctx, int argc, term argv[])
     return term_from_const_binary(code, code_size, &ctx->heap, ctx->global);
 }
 
+static term nif_code_server_constants_counts(Context *ctx, int argc, term argv[])
+{
+    UNUSED(argc);
+    VALIDATE_VALUE(argv[0], term_is_atom);
+
+    Module *mod = globalcontext_get_module(ctx->global, term_to_atom_index(argv[0]));
+    if (IS_NULL_PTR(mod)) {
+        RAISE_ERROR(BADARG_ATOM);
+    }
+    if (UNLIKELY(memory_ensure_free(ctx, TUPLE_SIZE(3)) != MEMORY_GC_OK)) {
+        RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+    }
+
+    struct ModuleConstantsCounts counts = module_get_constants_counts(mod);
+    term result = term_alloc_tuple(3, &ctx->heap);
+    term_put_tuple_element(result, 0, term_from_int(counts.atoms));
+    term_put_tuple_element(result, 1, term_from_int(counts.imports));
+    term_put_tuple_element(result, 2, term_from_int(counts.literals));
+
+    return result;
+}
+
 static term nif_code_server_atom_resolver(Context *ctx, int argc, term argv[])
 {
     UNUSED(argc);
@@ -7940,12 +7967,29 @@ static term nif_code_server_set_native_code(Context *ctx, int argc, term argv[])
 
     VALIDATE_VALUE(argv[0], term_is_atom);
     VALIDATE_VALUE(argv[1], term_is_integer);
+    VALIDATE_VALUE(argv[3], term_is_tuple);
+    if (UNLIKELY(term_get_tuple_arity(argv[3]) != 3)) {
+        RAISE_ERROR(BADARG_ATOM);
+    }
+    for (int i = 0; i < 3; i++) {
+        VALIDATE_VALUE(term_get_tuple_element(argv[3], i), term_is_integer);
+    }
 
     avm_int_t labels_count = term_to_int(argv[1]);
+    struct ModuleConstantsCounts counts = {
+        .atoms = term_to_int(term_get_tuple_element(argv[3], 0)),
+        .imports = term_to_int(term_get_tuple_element(argv[3], 1)),
+        .literals = term_to_int(term_get_tuple_element(argv[3], 2))
+    };
 
     term module_name = argv[0];
     Module *mod = globalcontext_get_module(ctx->global, term_to_atom_index(module_name));
     if (IS_NULL_PTR(mod)) {
+        RAISE_ERROR(BADARG_ATOM);
+    }
+    // Native code has the offsets of the constants of the module it was compiled
+    // for. Another one can have been loaded with this name meanwhile.
+    if (UNLIKELY(!module_constants_counts_equal(counts, module_get_constants_counts(mod)))) {
         RAISE_ERROR(BADARG_ATOM);
     }
 

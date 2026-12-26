@@ -51,7 +51,24 @@ struct JITEntry
     uint32_t code;
     uint32_t labels;
     uint32_t size;
+    uint32_t atoms_count;
+    uint32_t imports_count;
+    uint32_t literals_count;
 };
+
+// Chunks that have the numbers of constants of fake modules: 8 bytes of header
+// then the number of atoms or imported functions
+static const uint8_t fake_atoms[] = { 'A', 't', 'U', '8', 0, 0, 0, 4, 0, 0, 0, 5 };
+static const uint8_t fake_imports[] = { 'I', 'm', 'p', 'T', 0, 0, 0, 4, 0, 0, 0, 6 };
+static const uint8_t fake_literals[] = { 0, 0, 0, 7 };
+
+#define FAKE_MODULE(code_address)               \
+    {                                           \
+        .code = (CodeChunk *) code_address,     \
+        .atom_table = (void *) fake_atoms,      \
+        .import_table = (void *) fake_imports,  \
+        .literals_data = (void *) fake_literals \
+    }
 
 // CRC32 for verification (copied from jit_stream_flash.c)
 static uint32_t crc32(const uint8_t *data, size_t len)
@@ -458,8 +475,7 @@ void test_second_module_bug(void)
 
     // Finalize the first module to mark it as valid and prepare for the second
     ModuleNativeEntryPoint entry1 = jit_stream_flash_entry_point(ctx, stream1);
-    Module fake_mod1;
-    fake_mod1.code = (CodeChunk *) 0x12345678; // Fake code pointer for testing
+    Module fake_mod1 = FAKE_MODULE(0x12345678); // Fake code pointer for testing
 
     globalcontext_set_cache_native_code(glb, &fake_mod1, JIT_FORMAT_VERSION, entry1, 100);
 
@@ -486,8 +502,7 @@ void test_second_module_bug(void)
 
     // Finalize the second module
     ModuleNativeEntryPoint entry2 = jit_stream_flash_entry_point(ctx, stream2);
-    Module fake_mod2;
-    fake_mod2.code = (CodeChunk *) 0x87654321; // Fake code pointer for testing
+    Module fake_mod2 = FAKE_MODULE(0x87654321); // Fake code pointer for testing
     globalcontext_set_cache_native_code(glb, &fake_mod2, JIT_FORMAT_VERSION, entry2, 50);
 
     scheduler_terminate(ctx);
@@ -588,8 +603,7 @@ void test_garbage_flash_bug(void)
     fprintf(stderr, "First module compiled and flushed\n");
 
     ModuleNativeEntryPoint entry1 = jit_stream_flash_entry_point(ctx, stream1);
-    Module fake_mod1;
-    fake_mod1.code = (CodeChunk *) 0x12345678;
+    Module fake_mod1 = FAKE_MODULE(0x12345678);
     globalcontext_set_cache_native_code(glb, &fake_mod1, JIT_FORMAT_VERSION, entry1, 100);
 
     scheduler_terminate(ctx);
@@ -637,8 +651,7 @@ void test_esp32_crash_bug(void)
     fprintf(stderr, "First module flushed\n");
 
     ModuleNativeEntryPoint entry1 = jit_stream_flash_entry_point(ctx, stream1);
-    Module fake_mod1;
-    fake_mod1.code = (CodeChunk *) 0x12345678;
+    Module fake_mod1 = FAKE_MODULE(0x12345678);
     globalcontext_set_cache_native_code(glb, &fake_mod1, JIT_FORMAT_VERSION, entry1, 100);
 
     // Second module like ESP32 pingpong: ~6690 bytes
@@ -661,8 +674,7 @@ void test_esp32_crash_bug(void)
     fprintf(stderr, "Second module flushed\n");
 
     ModuleNativeEntryPoint entry2 = jit_stream_flash_entry_point(ctx, stream2);
-    Module fake_mod2;
-    fake_mod2.code = (CodeChunk *) 0x87654321;
+    Module fake_mod2 = FAKE_MODULE(0x87654321);
     globalcontext_set_cache_native_code(glb, &fake_mod2, JIT_FORMAT_VERSION, entry2, 50);
 
     scheduler_terminate(ctx);
@@ -715,8 +727,7 @@ static void test_tail_corruption_bug(void)
     term stream1_flushed = flush_nif(ctx, 1, argv);
     ModuleNativeEntryPoint entry1 = jit_stream_flash_entry_point(ctx, stream1_flushed);
 
-    Module fake_mod1;
-    fake_mod1.code = (CodeChunk *) 0x12345678;
+    Module fake_mod1 = FAKE_MODULE(0x12345678);
     globalcontext_set_cache_native_code(glb, &fake_mod1, JIT_FORMAT_VERSION, entry1, 30);
 
     // Compute CRC of first module for verification
@@ -754,8 +765,7 @@ static void test_tail_corruption_bug(void)
     term stream2_flushed = flush_nif(ctx, 1, argv);
     ModuleNativeEntryPoint entry2 = jit_stream_flash_entry_point(ctx, stream2_flushed);
 
-    Module fake_mod2;
-    fake_mod2.code = (CodeChunk *) 0x87654321;
+    Module fake_mod2 = FAKE_MODULE(0x87654321);
     globalcontext_set_cache_native_code(glb, &fake_mod2, JIT_FORMAT_VERSION, entry2, 20);
 
     // Verify first module's CRC is still intact
@@ -812,8 +822,7 @@ static void test_stale_data_cleanup(void)
     term stream1_flushed = flush_nif(ctx, 1, argv);
     ModuleNativeEntryPoint entry1 = jit_stream_flash_entry_point(ctx, stream1_flushed);
 
-    Module fake_mod1;
-    fake_mod1.code = (CodeChunk *) 0x12345678;
+    Module fake_mod1 = FAKE_MODULE(0x12345678);
     globalcontext_set_cache_native_code(glb, &fake_mod1, JIT_FORMAT_VERSION, entry1, 30);
 
     // Compute CRC of first module
@@ -851,8 +860,7 @@ static void test_stale_data_cleanup(void)
     term stream2_flushed = flush_nif(ctx, 1, argv);
     ModuleNativeEntryPoint entry2 = jit_stream_flash_entry_point(ctx, stream2_flushed);
 
-    Module fake_mod2;
-    fake_mod2.code = (CodeChunk *) 0x87654321;
+    Module fake_mod2 = FAKE_MODULE(0x87654321);
     globalcontext_set_cache_native_code(glb, &fake_mod2, JIT_FORMAT_VERSION, entry2, 20);
 
     fprintf(stderr, "Second module successfully created after cleanup\n");
@@ -958,8 +966,7 @@ void test_cache_valid_ignores_foreign_packs(void)
     stream = flush_nif(ctx, 1, argv);
 
     ModuleNativeEntryPoint entry = jit_stream_flash_entry_point(ctx, stream);
-    Module fake_mod;
-    fake_mod.code = (CodeChunk *) 0x12345678;
+    Module fake_mod = FAKE_MODULE(0x12345678);
     globalcontext_set_cache_native_code(glb, &fake_mod, JIT_FORMAT_VERSION, entry, 10);
 
     // The in-region pack's marker must have been flipped to "END" (the cache
@@ -1017,8 +1024,8 @@ static void test_header_spans_pages(void)
         register_test_avmpack(glb);
         jit_stream_flash_init(glb);
 
-        Module fake_mod1 = { .code = (CodeChunk *) 0x12345678 };
-        Module fake_mod2 = { .code = (CodeChunk *) 0x87654321 };
+        Module fake_mod1 = FAKE_MODULE(0x12345678);
+        Module fake_mod2 = FAKE_MODULE(0x87654321);
 
         // Only header_bytes of the second header are in the page where it starts
         size_t size1 = 2 * FLASH_PAGE_SIZE - header_bytes - sizeof(struct JITEntry);
@@ -1052,8 +1059,8 @@ static void test_cache_of_another_version(void)
     register_test_avmpack(glb);
     jit_stream_flash_init(glb);
 
-    Module fake_mod1 = { .code = (CodeChunk *) 0x12345678 };
-    Module fake_mod2 = { .code = (CodeChunk *) 0x87654321 };
+    Module fake_mod1 = FAKE_MODULE(0x12345678);
+    Module fake_mod2 = FAKE_MODULE(0x87654321);
 
     ModuleNativeEntryPoint old_entry1 = cache_module(ctx, &fake_mod1, JIT_FORMAT_VERSION - 1, 5000, 0xAA, 30);
     cache_module(ctx, &fake_mod2, JIT_FORMAT_VERSION - 1, 300, 0xAB, 20);
@@ -1070,6 +1077,56 @@ static void test_cache_of_another_version(void)
     globalcontext_destroy(glb);
 
     fprintf(stderr, "PASS: Cache of another version test\n");
+}
+
+// Native code has the offsets of the constants of its module: it is not used for
+// another module that would be at the same address
+static void test_cache_of_other_constants(void)
+{
+    fprintf(stderr, "\n=== Test: Cache Of Other Constants ===\n");
+
+    static const uint8_t other_atoms[] = { 'A', 't', 'U', '8', 0, 0, 0, 4, 0, 0, 0, 8 };
+    // The number of atoms is negative if their length has the long encoding
+    static const uint8_t long_encoding_atoms[] = { 'A', 't', 'U', '8', 0, 0, 0, 4, 0xFF, 0xFF, 0xFF, 0xFB };
+    static const uint8_t other_imports[] = { 'I', 'm', 'p', 'T', 0, 0, 0, 4, 0, 0, 0, 8 };
+    static const uint8_t other_literals[] = { 0, 0, 0, 8 };
+
+    memset(mock_flash, 0xFF, MOCK_FLASH_SIZE);
+    create_minimal_avmpack();
+
+    GlobalContext *glb = globalcontext_new();
+    Context *ctx = context_new(glb);
+    register_test_avmpack(glb);
+    jit_stream_flash_init(glb);
+
+    Module fake_mod = FAKE_MODULE(0x12345678);
+    ModuleNativeEntryPoint entry = cache_module(ctx, &fake_mod, JIT_FORMAT_VERSION, 300, 0xAA, 30);
+    assert_cached(glb, &fake_mod, entry, 30);
+
+    Module same_mod = FAKE_MODULE(0x12345678);
+    same_mod.atom_table = (void *) long_encoding_atoms;
+    assert_cached(glb, &same_mod, entry, 30);
+
+    Module other_mods[] = { FAKE_MODULE(0x12345678), FAKE_MODULE(0x12345678), FAKE_MODULE(0x12345678), FAKE_MODULE(0x12345678) };
+    other_mods[0].atom_table = (void *) other_atoms;
+    other_mods[1].import_table = (void *) other_imports;
+    other_mods[2].literals_data = (void *) other_literals;
+    other_mods[3].literals_data = NULL;
+    for (size_t i = 0; i < sizeof(other_mods) / sizeof(other_mods[0]); i++) {
+        uint16_t version;
+        ModuleNativeEntryPoint entry_point;
+        uint32_t labels;
+        assert(!globalcontext_get_cache_native_code(glb, &other_mods[i], &version, &entry_point, &labels));
+    }
+
+    // Once compiled, the other module is found
+    ModuleNativeEntryPoint other_entry = cache_module(ctx, &other_mods[0], JIT_FORMAT_VERSION, 400, 0xBB, 40);
+    assert_cached(glb, &other_mods[0], other_entry, 40);
+
+    scheduler_terminate(ctx);
+    globalcontext_destroy(glb);
+
+    fprintf(stderr, "PASS: Cache of other constants test\n");
 }
 
 // --- Held-buffer stream tests -----------------------------------------------
@@ -1198,8 +1255,7 @@ void test_held_buffer_flush_upto(void)
     assert(mock_flash[TEST_CODE_OFFSET + 599] == 0xAA);
 
     ModuleNativeEntryPoint entry = jit_stream_flash_entry_point(ctx, stream);
-    Module fake_mod;
-    fake_mod.code = (CodeChunk *) 0x12345678;
+    Module fake_mod = FAKE_MODULE(0x12345678);
     globalcontext_set_cache_native_code(glb, &fake_mod, JIT_FORMAT_VERSION, entry, 10);
     struct JITEntry *jit_entry = (struct JITEntry *) (mock_flash + TEST_ENTRY_OFFSET);
     assert(jit_entry->size == 600);
@@ -1321,8 +1377,7 @@ void test_held_buffer_reset(void)
     assert(mock_flash[TEST_CODE_OFFSET + 749] == 0x77);
 
     ModuleNativeEntryPoint entry = jit_stream_flash_entry_point(ctx, stream);
-    Module fake_mod;
-    fake_mod.code = (CodeChunk *) 0x12345678;
+    Module fake_mod = FAKE_MODULE(0x12345678);
     globalcontext_set_cache_native_code(glb, &fake_mod, JIT_FORMAT_VERSION, entry, 10);
     struct JITEntry *jit_entry = (struct JITEntry *) (mock_flash + TEST_ENTRY_OFFSET);
     assert(jit_entry->size == 750);
@@ -1352,6 +1407,7 @@ int main(int argc, char **argv)
     test_cache_valid_ignores_foreign_packs();
     test_header_spans_pages();
     test_cache_of_another_version();
+    test_cache_of_other_constants();
     test_held_buffer_no_autoflush();
     test_held_buffer_flush_upto();
     test_held_buffer_replace_above_horizon();

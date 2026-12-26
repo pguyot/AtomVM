@@ -27,6 +27,7 @@ set(ERLANG_MODULES
     jit_stream_flash_mock
     jit_tests
     jit_tests_common
+    jit_constants_tests
     jit_liveness_tests
     jit_regs_tests
     jit_aarch64_tests

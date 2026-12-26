@@ -22,8 +22,8 @@
 
 -export([
     stream/1,
-    backend/2,
-    beam_chunk_header/3,
+    backend/3,
+    beam_chunk_header/4,
     compile/9,
     compile_sizing/9,
     compile_emit/10,
@@ -189,13 +189,25 @@ tail_cache_store(Key, Value, TC) -> TC#{Key => Value}.
 %% @param   LabelsCount number of labels
 %% @param   Arch code for the architecture
 %% @param   Variant code for the JIT variant
+%% @param   ConstantsCounts numbers of atoms, imported functions and literals of
+%%          the module, that the loader checks
 %% @returns Beam chunk header
 %% @doc     Create the beam chunk header for a single architecture/variant
 %% @end
 %%-----------------------------------------------------------------------------
--spec beam_chunk_header(non_neg_integer(), non_neg_integer(), non_neg_integer()) -> binary().
-beam_chunk_header(LabelsCount, Arch, Variant) ->
-    Info = <<LabelsCount:32, ?JIT_FORMAT_VERSION:16, 1:16, Arch:16, Variant:16, 0:32>>,
+-spec beam_chunk_header(
+    non_neg_integer(), non_neg_integer(), non_neg_integer(), jit_constants:counts()
+) -> binary().
+beam_chunk_header(LabelsCount, Arch, Variant, ConstantsCounts) ->
+    Info = <<
+        LabelsCount:32,
+        ?JIT_FORMAT_VERSION:16,
+        1:16,
+        Arch:16,
+        Variant:16,
+        0:32,
+        (jit_constants:encode_counts(ConstantsCounts))/binary
+    >>,
     <<(byte_size(Info)):32, Info/binary>>.
 
 %% Current variant supposes any entry point (labels or continuation pointer)
@@ -748,7 +760,7 @@ emit_pass(<<?OP_CALL_EXT_LAST, Rest0/binary>>, MMod, MSt0, State0) ->
 emit_pass(<<?OP_BIF0, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
     {Bif, Rest1} = decode_literal(Rest0),
-    {MSt1, FuncPtr} = resolve_bif_func_ptr(MMod, MSt0, Bif),
+    {MSt1, FuncPtr} = MMod:move_imported_bif_to_native_register(MSt0, Bif),
     {MSt2, Dest, Rest2} = decode_dest(Rest1, MMod, MSt1),
     ?TRACE("OP_BIF0 ~p, ~p\n", [Bif, Dest]),
     {MSt3, ResultReg} = MMod:call_func_ptr(MSt2, {free, FuncPtr}, [
@@ -763,7 +775,7 @@ emit_pass(<<?OP_BIF1, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
     {FailLabel, Rest1} = decode_label(Rest0),
     {Bif, Rest2} = decode_literal(Rest1),
-    {MSt1, FuncPtr} = resolve_bif_func_ptr(MMod, MSt0, Bif),
+    {MSt1, FuncPtr} = MMod:move_imported_bif_to_native_register(MSt0, Bif),
     {MSt2, Arg, Rest3} = decode_compact_term(Rest2, MMod, MSt1, State0),
     {MSt3, Dest, Rest4} = decode_dest(Rest3, MMod, MSt2),
     ?TRACE("OP_BIF1 ~p, ~p, ~p, ~p\n", [FailLabel, Bif, Arg, Dest]),
@@ -2878,7 +2890,7 @@ emit_pass(
             {MSt11, AtomReg} =
                 case maps:find(AtomResolver(AtomIndex), ?DEFAULT_ATOMS) of
                     error ->
-                        get_module_atom_term(MMod, MSt10, AtomIndex);
+                        MMod:get_module_atom_term(MSt10, AtomIndex);
                     {ok, Val} ->
                         {MSt10, Val}
                 end,
@@ -3416,7 +3428,7 @@ emit_pass(<<?OP_BIF3, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
     {FailLabel, Rest1} = decode_label(Rest0),
     {Bif, Rest2} = decode_literal(Rest1),
-    {MSt1, FuncPtr} = resolve_bif_func_ptr(MMod, MSt0, Bif),
+    {MSt1, FuncPtr} = MMod:move_imported_bif_to_native_register(MSt0, Bif),
     {MSt2, Arg1, Rest3} = decode_compact_term(Rest2, MMod, MSt1, State0),
     {MSt3, Arg2, Rest4} = decode_compact_term(Rest3, MMod, MSt2, State0),
     {MSt4, Arg3, Rest5} = decode_compact_term(Rest4, MMod, MSt3, State0),
@@ -4706,7 +4718,7 @@ op_bif2_exact_eq_immediate(MMod, MSt0, Arg1, Arg2, Dest, EqAtom, NeAtom) ->
     MMod:free_native_registers(MSt4, [Dest]).
 
 op_bif2_default(MMod, MSt0, FailLabel, Bif, Arg1, Arg2, Dest) ->
-    {MSt1, FuncPtr} = resolve_bif_func_ptr(MMod, MSt0, Bif),
+    {MSt1, FuncPtr} = MMod:move_imported_bif_to_native_register(MSt0, Bif),
     {MSt2, ResultReg} = MMod:call_func_ptr(MSt1, {free, FuncPtr}, [
         ctx, FailLabel, {free, Arg1}, {free, Arg2}
     ]),
@@ -5936,17 +5948,6 @@ resolve_gcbif_func_ptr(MMod, MSt0, Live, Bif) ->
             MMod:move_imported_gcbif_to_native_register(MSt0, Live, Bif);
         false ->
             MMod:call_primitive(MSt0, ?PRIM_GET_IMPORTED_GCBIF, [ctx, jit_state, Live, Bif])
-    end.
-
-%% Plain-BIF function pointer for OP_BIF0/1/2: the pointer is a load-time
-%% constant reachable with an inline 4-load chain, so backends that export
-%% the loader skip the PRIM_GET_IMPORTED_BIF round trip per call site.
-resolve_bif_func_ptr(MMod, MSt0, Bif) ->
-    case erlang:function_exported(MMod, move_imported_bif_to_native_register, 2) of
-        true ->
-            MMod:move_imported_bif_to_native_register(MSt0, Bif);
-        false ->
-            MMod:call_primitive(MSt0, ?PRIM_GET_IMPORTED_BIF, [jit_state, Bif])
     end.
 
 %% OP_TEST_HEAP. The primitive is needed when there is not enough room, but also
@@ -8659,7 +8660,7 @@ emit_fused_tagged_tuple_ops(
     {MSt1, AtomReg} =
         case maps:find(AtomResolver(AtomIndex), ?DEFAULT_ATOMS) of
             error ->
-                get_module_atom_term(MMod, MSt0, AtomIndex);
+                MMod:get_module_atom_term(MSt0, AtomIndex);
             {ok, Val} ->
                 {MSt0, Val}
         end,
@@ -10209,28 +10210,12 @@ decode_compact_term_atom(AtomIndex, MMod, MSt0, Rest, #state{atom_resolver = Res
     Atom = Resolver(AtomIndex),
     case maps:find(Atom, ?DEFAULT_ATOMS) of
         error ->
-            {MSt1, Reg} = get_module_atom_term(MMod, MSt0, AtomIndex),
+            {MSt1, Reg} = MMod:get_module_atom_term(MSt0, AtomIndex),
             ?TRACE("(get_atom_term_by_id(~p) => ~p)", [AtomIndex, Reg]),
             {MSt1, Reg, Rest};
         {ok, DefaultAtomIndex} ->
             {MSt0, DefaultAtomIndex, Rest}
     end.
-
-%% Resolve a module-local atom id to its global atom term, returning {State, Reg}.
-%% This is extremely hot -- every non-default atom literal access, hundreds of
-%% millions of times when running the Erlang compiler -- so it is inlined rather
-%% than emitted as a primitive call. The arch-specific part (loading the 32-bit
-%% global atom index from jit_state->module->local_atoms_to_global_table[Index],
-%% which needs the backend's jit_state register and a 32-bit load) is the
-%% per-backend get_module_atom_index/2; the term encoding it shares with every
-%% backend -- TERM_FROM_ATOM_INDEX, i.e. (index << ?TERM_IMMED2_TAG_SIZE) bor
-%% ?TERM_IMMED2_ATOM -- is applied here. The low tag bits are zero after the
-%% shift, so a plain add sets the atom tag without an extra register.
-get_module_atom_term(MMod, MSt0, AtomIndex) ->
-    {MSt1, Reg} = MMod:get_module_atom_index(MSt0, AtomIndex),
-    MSt2 = MMod:shift_left(MSt1, Reg, ?TERM_IMMED2_TAG_SIZE),
-    MSt3 = MMod:add(MSt2, Reg, ?TERM_IMMED2_ATOM),
-    {MSt3, Reg}.
 
 decode_compact_term_module_literal(LiteralIndex, MMod, MSt0, Rest) ->
     {MSt1, Reg} = get_module_literal(MMod, MSt0, LiteralIndex),
@@ -10238,16 +10223,30 @@ decode_compact_term_module_literal(LiteralIndex, MMod, MSt0, Rest) ->
     {MSt1, Reg, Rest}.
 
 %% Load a literal of the module, returning {State, Reg}. A literal is built once
-%% per module and only read from then on, so a backend can export
-%% get_module_literal/2 to do this without calling the primitive.
+%% per module and only read from then on. A backend exports either
+%% get_module_literal/2, that does it all, or get_module_literal_if_loaded/2, that
+%% gets 0 for one that is not built yet.
 get_module_literal(MMod, MSt0, LiteralIndex) ->
     case erlang:function_exported(MMod, get_module_literal, 2) of
         true ->
             MMod:get_module_literal(MSt0, LiteralIndex);
         false ->
-            MMod:call_primitive(MSt0, ?PRIM_MODULE_LOAD_LITERAL, [
-                ctx, jit_state, LiteralIndex
-            ])
+            {MSt1, Reg} = MMod:get_module_literal_if_loaded(MSt0, LiteralIndex),
+            MSt2 = MMod:if_block(MSt1, {Reg, '==', 0}, fun(BSt0) ->
+                BSt1 = MMod:free_native_registers(BSt0, [Reg]),
+                case
+                    MMod:call_primitive(BSt1, ?PRIM_MODULE_LOAD_LITERAL, [
+                        ctx, jit_state, LiteralIndex
+                    ])
+                of
+                    {BSt2, Reg} ->
+                        BSt2;
+                    {BSt2, LiteralReg} ->
+                        BSt3 = MMod:move_to_native_register(BSt2, LiteralReg, Reg),
+                        MMod:free_native_registers(BSt3, [LiteralReg])
+                end
+            end),
+            {MSt2, Reg}
     end.
 
 decode_compact_term_integer(Value, _MMod, MSt, Rest) when
@@ -10879,9 +10878,10 @@ variant() ->
 
 %% @doc Instantiate backend for this platform
 %% @return A tuple with the backend module and the backend state for this platform
--spec backend(module(), stream()) -> {module(), term()}.
-backend(StreamModule, Stream) ->
+-spec backend(module(), stream(), jit_constants:counts()) -> {module(), term()}.
+backend(StreamModule, Stream, ConstantsCounts) ->
     BackendModule = ?MODULE:backend_module(),
     Variant = ?MODULE:variant(),
-    BackendState = BackendModule:new(Variant, StreamModule, Stream),
+    BackendState0 = BackendModule:new(Variant, StreamModule, Stream),
+    BackendState = BackendModule:set_constants_counts(BackendState0, ConstantsCounts),
     {BackendModule, BackendState}.

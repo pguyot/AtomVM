@@ -2924,7 +2924,7 @@ put_map_one_test_() ->
                 "  20:	0624f2        	l32i	a15, a4, 24\n"
                 "  23:	02ad      	mov.n	a10, a2\n"
                 "  25:	03bd      	mov.n	a11, a3\n"
-                "  27:	73a0c2        	movi	a12, 115\n"
+                "  27:	7fa0c2        	movi	a12, 127\n"
                 "  2a:	000fe0        	callx8	a15\n"
                 "  2d:	0a2d      	mov.n	a2, a10\n"
                 "  2f:	000090        	retw\n"
@@ -2961,7 +2961,7 @@ put_map_one_test_() ->
                 "  2c:	0024f2        	l32i	a15, a4, 0\n"
                 "  2f:	02ad      	mov.n	a10, a2\n"
                 "  31:	03bd      	mov.n	a11, a3\n"
-                "  33:	7fa0c2        	movi	a12, 127\n"
+                "  33:	8ba0c2        	movi	a12, 139\n"
                 "  36:	0ba1d2        	movi	a13, 0x10b\n"
                 "  39:	000fe0        	callx8	a15\n"
                 "  3c:	0a2d      	mov.n	a2, a10\n"
@@ -2969,7 +2969,7 @@ put_map_one_test_() ->
                 "  41:	0624f2        	l32i	a15, a4, 24\n"
                 "  44:	02ad      	mov.n	a10, a2\n"
                 "  46:	03bd      	mov.n	a11, a3\n"
-                "  48:	94a0c2        	movi	a12, 148\n"
+                "  48:	a0a0c2        	movi	a12, 160\n"
                 "  4b:	000fe0        	callx8	a15\n"
                 "  4e:	0a2d      	mov.n	a2, a10\n"
                 "  50:	000090        	retw\n"
@@ -3009,7 +3009,7 @@ put_map_one_test_() ->
                 "  2f:	0624f2        	l32i	a15, a4, 24\n"
                 "  32:	02ad      	mov.n	a10, a2\n"
                 "  34:	03bd      	mov.n	a11, a3\n"
-                "  36:	82a0c2        	movi	a12, 130\n"
+                "  36:	8ea0c2        	movi	a12, 142\n"
                 "  39:	000fe0        	callx8	a15\n"
                 "  3c:	0a2d      	mov.n	a2, a10\n"
                 "  3e:	000090        	retw\n"
@@ -3025,3 +3025,59 @@ put_map_one_test_() ->
             ?assertStream(xtensa, Dump, Stream)
         end}
     ].
+
+% Constants of the module, near and far from the start of the block that has them:
+% the term of an atom, a literal that may not be loaded, the function of a BIF.
+module_constants_test_() ->
+    [
+        {"atom", fun() ->
+            Dump = <<
+                "   0:	0723f2        	l32i	a15, a3, 28\n"
+                "   3:	032ff2        	l32i	a15, a15, 12"
+            >>,
+            ?assertStream(xtensa, Dump, constant_code(get_module_atom_term, 3))
+        end},
+        {"far atom", fun() ->
+            Dump = <<
+                "   0:	0723f2        	l32i	a15, a3, 28\n"
+                "   3:	a0af82        	movi	a8, -96\n"
+                "   6:	10d882        	addmi	a8, a8, 0x1000\n"
+                "   9:	80ff80        	add	a15, a15, a8\n"
+                "   c:	002ff2        	l32i	a15, a15, 0"
+            >>,
+            ?assertStream(xtensa, Dump, constant_code(get_module_atom_term, 1000))
+        end},
+        {"literal", fun() ->
+            Dump = <<
+                "   0:	0723f2        	l32i	a15, a3, 28\n"
+                "   3:	352ff2        	l32i	a15, a15, 212"
+            >>,
+            ?assertStream(xtensa, Dump, constant_code(get_module_literal_if_loaded, 2))
+        end},
+        {"far literal", fun() ->
+            Dump = <<
+                "   0:	0723f2        	l32i	a15, a3, 28\n"
+                "   3:	ecaf82        	movi	a8, -20\n"
+                "   6:	4fd882        	addmi	a8, a8, 0x4f00\n"
+                "   9:	80ff80        	add	a15, a15, a8\n"
+                "   c:	002ff2        	l32i	a15, a15, 0"
+            >>,
+            ?assertStream(xtensa, Dump, constant_code(get_module_literal_if_loaded, 5000))
+        end},
+        {"imported BIF", fun() ->
+            Dump = <<
+                "   0:	0723f2        	l32i	a15, a3, 28\n"
+                "   3:	182ff2        	l32i	a15, a15, 96\n"
+                "   6:	012ff2        	l32i	a15, a15, 4"
+            >>,
+            ?assertStream(xtensa, Dump, constant_code(move_imported_bif_to_native_register, 3))
+        end}
+    ].
+
+constant_code(Function, Index) ->
+    State0 = ?BACKEND:set_constants_counts(
+        ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+        ?CONSTANTS_COUNTS
+    ),
+    {State1, _Reg} = ?BACKEND:Function(State0, Index),
+    ?BACKEND:stream(?BACKEND:flush(State1)).

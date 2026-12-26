@@ -189,6 +189,13 @@ typedef struct Module Module;
 #ifndef JIT_ARCH_TARGET
 #error Unknown JIT target
 #endif
+
+// Generated code of these backends reads the constants of its module (see
+// struct Module) from jit_state->constants
+#if JIT_ARCH_TARGET == JIT_ARCH_ARM32 || JIT_ARCH_TARGET == JIT_ARCH_ARMV6M \
+    || JIT_ARCH_TARGET == JIT_ARCH_WASM32 || JIT_ARCH_TARGET == JIT_ARCH_XTENSA
+#define JIT_STATE_HAS_CONSTANTS 1
+#endif
 #endif
 
 // Interface to native code:
@@ -244,6 +251,11 @@ struct JITState
     // the module->index dereference chain; its offset is part of the native
     // code ABI (JITSTATE_CPBASE in jit_aarch64.erl).
     uintptr_t cp_base;
+#ifdef JIT_STATE_HAS_CONSTANTS
+    // module->constants, in sync with the module field like cp_base. Its offset
+    // is part of the native code ABI.
+    const uint32_t *constants;
+#endif
     // Return address into the scheduler loop's native-entry asm block,
     // stored once per C->native crossing. Backends whose generated code
     // does not preserve the link register across primitive calls (aarch64)
@@ -485,7 +497,7 @@ const uint8_t *jit_wasm_get_lines_metadata(const void *native_code);
  * @brief Return the entry point from a given jit stream
  *
  * @details Platform implementing JIT must provide this function which
- * is called by code_server:set_native_code/2
+ * is called by code_server:set_native_code/4
  * @param ctx the current context (code_server)
  * @param jit_stream the jit stream term
  * @returns the pointer to the first function

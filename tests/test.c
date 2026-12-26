@@ -642,6 +642,7 @@ struct Test tests[] = {
     TEST_CASE_EXPECTED(test_code_load_binary, 24),
     TEST_CASE_ATOMVM_ONLY(test_code_load_running, 0),
     TEST_CASE(test_many_modules),
+    TEST_CASE(test_module_constants),
     TEST_CASE_EXPECTED(test_code_load_abs, 24),
     TEST_CASE(test_code_ensure_loaded),
     TEST_CASE_ATOMVM_ONLY(test_add_avm_pack_binary, 24),

@@ -99,7 +99,8 @@ static bool module_are_literals_compressed(const uint8_t *litT);
 #ifdef WITH_ZLIB
 static void *module_uncompress_literals(const uint8_t *litT, int size);
 #endif
-static struct LiteralEntry *module_build_literals_table(const void *literalsBuf);
+static enum ModuleLoadResult module_alloc_constants(Module *mod);
+static enum ModuleLoadResult module_populate_literals_offsets(Module *mod);
 #ifndef AVM_NO_EMU
 static void module_add_label(Module *mod, int index, const uint8_t *ptr);
 #endif
@@ -878,6 +879,46 @@ static int parse_core_chunk(Module *mod, struct ListHead *line_refs)
 
 #endif /* AVM_NO_EMU */
 
+struct ModuleConstantsCounts module_get_constants_counts(const Module *mod)
+{
+    // The number of atoms is negative if their length has the long encoding
+    int32_t atoms_count = READ_32_UNALIGNED((const uint8_t *) mod->atom_table + IFF_SECTION_HEADER_SIZE);
+
+    return (struct ModuleConstantsCounts){
+        .atoms = atoms_count < 0 ? -(uint32_t) atoms_count : (uint32_t) atoms_count,
+        .imports = READ_32_UNALIGNED((const uint8_t *) mod->import_table + IFF_SECTION_HEADER_SIZE),
+        .literals = mod->literals_data != NULL ? READ_32_UNALIGNED(mod->literals_data) : 0
+    };
+}
+
+// Offset of the imported functions in the constants of a module, also in
+// libs/jit/src/jit_constants.erl. The literals are just after them.
+static uint64_t module_constants_imports_offset(const struct ModuleConstantsCounts *counts)
+{
+    uint64_t atoms_size = ((uint64_t) counts->atoms + 1) * sizeof(uint32_t);
+    return (atoms_size + sizeof(term) - 1) & ~(uint64_t) (sizeof(term) - 1);
+}
+
+static enum ModuleLoadResult module_alloc_constants(Module *mod)
+{
+    _Static_assert(sizeof(const struct ExportedFunction *) == sizeof(term),
+        "imported functions and literals have the same size in the constants of a module");
+
+    struct ModuleConstantsCounts counts = module_get_constants_counts(mod);
+    uint64_t imports_offset = module_constants_imports_offset(&counts);
+    uint64_t size = imports_offset + ((uint64_t) counts.imports + counts.literals) * sizeof(term);
+
+    mod->constants = (size_t) size == size ? calloc(1, (size_t) size) : NULL;
+    if (IS_NULL_PTR(mod->constants)) {
+        fprintf(stderr, "Cannot allocate memory while loading module (line: %i).\n", __LINE__);
+        return MODULE_ERROR_FAILED_ALLOCATION;
+    }
+    mod->imported_funcs = (const struct ExportedFunction **) ((uint8_t *) mod->constants + imports_offset);
+    mod->literals = (term *) (mod->imported_funcs + counts.imports);
+
+    return MODULE_LOAD_OK;
+}
+
 static enum ModuleLoadResult module_populate_atoms_table(Module *this_module, uint8_t *table_data, GlobalContext *glb)
 {
     int atoms_count = READ_32_UNALIGNED(table_data + 8);
@@ -890,14 +931,11 @@ static enum ModuleLoadResult module_populate_atoms_table(Module *this_module, ui
 
     const char *current_atom = (const char *) table_data + 12;
 
-    this_module->local_atoms_to_global_table = calloc(atoms_count + 1, sizeof(int));
-    if (IS_NULL_PTR(this_module->local_atoms_to_global_table)) {
-        fprintf(stderr, "Cannot allocate memory while loading module (line: %i).\n", __LINE__);
-        return MODULE_ERROR_FAILED_ALLOCATION;
-    }
-
+    // Get the indexes of the atoms, that are then replaced with their terms
+    _Static_assert(sizeof(atom_index_t) == sizeof(uint32_t), "constants have the size of an atom index");
+    uint32_t *atoms = this_module->constants + 1;
     enum AtomTableEnsureAtomResult ensure_result = atom_table_ensure_atoms(
-        glb->atom_table, current_atom, atoms_count, this_module->local_atoms_to_global_table + 1, ensure_opts);
+        glb->atom_table, current_atom, atoms_count, atoms, ensure_opts);
     switch (ensure_result) {
         case AtomTableEnsureAtomAllocFail: {
             fprintf(stderr, "Cannot allocate memory while loading module (line: %i).\n", __LINE__);
@@ -908,11 +946,19 @@ static enum ModuleLoadResult module_populate_atoms_table(Module *this_module, ui
             return MODULE_ERROR_INVALID;
         }
         case AtomTableEnsureAtomOk: {
-            return MODULE_LOAD_OK;
+            break;
         }
         default:
             UNREACHABLE();
     }
+
+    for (int i = 0; i < atoms_count; i++) {
+        term atom = term_from_atom_index(atoms[i]);
+        assert((uint32_t) atom == atom);
+        atoms[i] = (uint32_t) atom;
+    }
+
+    return MODULE_LOAD_OK;
 }
 
 static inline size_t record_value32_byte_len(uint8_t first_byte)
@@ -1354,17 +1400,11 @@ static enum ModuleLoadResult module_build_imported_functions_table(Module *this_
 {
     int functions_count = READ_32_UNALIGNED(table_data + 8);
 
-    this_module->imported_funcs = calloc(functions_count, sizeof(struct ExportedFunction *));
-    if (IS_NULL_PTR(this_module->imported_funcs)) {
-        fprintf(stderr, "Cannot allocate memory while loading module (line: %i).\n", __LINE__);
-        return MODULE_ERROR_FAILED_ALLOCATION;
-    }
-
     for (int i = 0; i < functions_count; i++) {
         int local_module_atom_index = READ_32_UNALIGNED(table_data + i * 12 + 12);
         int local_function_atom_index = READ_32_UNALIGNED(table_data + i * 12 + 4 + 12);
-        atom_index_t module_atom = this_module->local_atoms_to_global_table[local_module_atom_index];
-        atom_index_t function_atom = this_module->local_atoms_to_global_table[local_function_atom_index];
+        atom_index_t module_atom = module_get_atom_index_by_id(this_module, local_module_atom_index);
+        atom_index_t function_atom = module_get_atom_index_by_id(this_module, local_function_atom_index);
         uint32_t arity = READ_32_UNALIGNED(table_data + i * 12 + 8 + 12);
         char mfa[MAX_MFA_NAME_LEN];
         atom_table_write_mfa(glb->atom_table, mfa, sizeof(mfa), module_atom, function_atom, arity);
@@ -1384,8 +1424,8 @@ static enum ModuleLoadResult module_build_imported_functions_table(Module *this_
                 return MODULE_ERROR_FAILED_ALLOCATION;
             }
             unresolved->base.type = UnresolvedFunctionCall;
-            unresolved->module_atom_index = this_module->local_atoms_to_global_table[local_module_atom_index];
-            unresolved->function_atom_index = this_module->local_atoms_to_global_table[local_function_atom_index];
+            unresolved->module_atom_index = module_atom;
+            unresolved->function_atom_index = function_atom;
             unresolved->arity = arity;
 
             this_module->imported_funcs[i] = &unresolved->base;
@@ -1423,10 +1463,8 @@ void module_get_imported_function_module_and_name_atoms(
     int local_module_atom_index = READ_32_UNALIGNED(table_data + index * 12 + 12);
     int local_function_atom_index = READ_32_UNALIGNED(table_data + index * 12 + 4 + 12);
 
-    *module_atom
-        = term_from_atom_index(this_module->local_atoms_to_global_table[local_module_atom_index]);
-    *function_atom
-        = term_from_atom_index(this_module->local_atoms_to_global_table[local_function_atom_index]);
+    *module_atom = module_get_atom_term_by_id(this_module, local_module_atom_index);
+    *function_atom = module_get_atom_term_by_id(this_module, local_function_atom_index);
 }
 
 bool module_get_function_from_label(Module *this_module, int label, atom_index_t *function_name, int *arity)
@@ -1465,7 +1503,7 @@ bool module_get_function_from_label(Module *this_module, int label, atom_index_t
         if (fun_label <= label && best_label < fun_label) {
             best_label = fun_label;
             *arity = fun_arity;
-            *function_name = this_module->local_atoms_to_global_table[fun_atom_index];
+            *function_name = module_get_atom_index_by_id(this_module, fun_atom_index);
         }
     }
 
@@ -1478,7 +1516,7 @@ bool module_get_function_from_label(Module *this_module, int label, atom_index_t
         if (fun_label <= label && best_label < fun_label) {
             best_label = fun_label;
             *arity = fun_arity;
-            *function_name = this_module->local_atoms_to_global_table[fun_atom_index];
+            *function_name = module_get_atom_index_by_id(this_module, fun_atom_index);
         }
     }
     if (UNLIKELY(best_label == -1)) {
@@ -1504,7 +1542,7 @@ uint32_t module_search_exported_function(Module *this_module, atom_index_t func_
         int local_atom_id = READ_32_UNALIGNED(table_data + i * 12 + 12);
         int32_t arity = READ_32_UNALIGNED(table_data + i * 12 + 4 + 12);
         if (func_arity == arity) {
-            atom_index_t function_atom_ix = this_module->local_atoms_to_global_table[local_atom_id];
+            atom_index_t function_atom_ix = module_get_atom_index_by_id(this_module, local_atom_id);
             if (func_name == function_atom_ix) {
                 uint32_t label = READ_32_UNALIGNED(table_data + i * 12 + 8 + 12);
                 return label;
@@ -1523,10 +1561,9 @@ term module_get_exported_functions(Module *this_module, Heap *heap)
     const uint8_t *table_data = (const uint8_t *) this_module->export_table;
     for (unsigned int i = 0; i < functions_count; i++) {
         int local_atom_id = READ_32_UNALIGNED(table_data + i * 12 + 12);
-        atom_index_t function_atom_ix = this_module->local_atoms_to_global_table[local_atom_id];
         int32_t arity = READ_32_UNALIGNED(table_data + i * 12 + 4 + 12);
         term function_tuple = term_alloc_tuple(2, heap);
-        term_put_tuple_element(function_tuple, 0, term_from_atom_index(function_atom_ix));
+        term_put_tuple_element(function_tuple, 0, module_get_atom_term_by_id(this_module, local_atom_id));
         term_put_tuple_element(function_tuple, 1, term_from_int(arity));
         result_list = term_list_prepend(function_tuple, result_list, heap);
     }
@@ -1600,6 +1637,34 @@ static void module_apply_native_relocs(uint8_t *mapped_code, void *arg)
 }
 #endif
 
+#ifndef AVM_NO_JIT
+// Check that native code was compiled for the numbers of constants of this
+// module. They are the last three integers of the header of the chunk.
+static bool module_check_native_code_counts(const Module *mod, const NativeCodeChunk *native_code, GlobalContext *global)
+{
+    const uint8_t *info = (const uint8_t *) &native_code->labels;
+    uint32_t info_size = ENDIAN_SWAP_32(native_code->info_size);
+    struct ModuleConstantsCounts expected = module_get_constants_counts(mod);
+    struct ModuleConstantsCounts counts = { 0, 0, 0 };
+    if (LIKELY(info_size >= NATIVE_CODE_COUNTS_SIZE)) {
+        const uint8_t *info_counts = info + info_size - NATIVE_CODE_COUNTS_SIZE;
+        counts.atoms = READ_32_UNALIGNED(info_counts);
+        counts.imports = READ_32_UNALIGNED(info_counts + 4);
+        counts.literals = READ_32_UNALIGNED(info_counts + 8);
+    }
+    if (UNLIKELY(!module_constants_counts_equal(counts, expected))) {
+        size_t name_len;
+        const uint8_t *name = atom_table_get_atom_string(global->atom_table, term_to_atom_index(module_get_name(mod)), &name_len);
+        fprintf(stderr, "Native code of module %.*s is for %" PRIu32 " atoms, %" PRIu32 " imported functions and %" PRIu32 " literals"
+                        " instead of %" PRIu32 ", %" PRIu32 " and %" PRIu32 ", not using it\n",
+            (int) name_len, (const char *) name, counts.atoms, counts.imports, counts.literals,
+            expected.atoms, expected.imports, expected.literals);
+        return false;
+    }
+    return true;
+}
+#endif
+
 Module *module_new_from_iff_binary(GlobalContext *global, const void *iff_binary, unsigned long size)
 {
     uint8_t *beam_file = (void *) iff_binary;
@@ -1625,6 +1690,52 @@ Module *module_new_from_iff_binary(GlobalContext *global, const void *iff_binary
     mod->mutex = smp_mutex_create();
 #endif
 
+    mod->import_table = beam_file + offsets[IMPT];
+    mod->export_table = beam_file + offsets[EXPT];
+    mod->local_table = beam_file + offsets[LOCT];
+    mod->atom_table = beam_file + offsets[AT8U];
+    mod->fun_table = offsets[FUNT] ? beam_file + offsets[FUNT] : NULL;
+    mod->str_table = beam_file + offsets[STRT];
+    mod->str_table_len = sizes[STRT];
+    mod->binary = beam_file;
+    mod->binary_size = size;
+
+    if (offsets[LITT]) {
+        if (!module_are_literals_compressed(beam_file + offsets[LITT])) {
+            mod->literals_data = beam_file + offsets[LITT] + LITT_HEADER_SIZE;
+            mod->free_literals_data = 0;
+
+        } else {
+#ifdef WITH_ZLIB
+            mod->literals_data = module_uncompress_literals(beam_file + offsets[LITT], sizes[LITT]);
+            if (IS_NULL_PTR(mod->literals_data)) {
+                module_destroy(mod);
+                return NULL;
+            }
+            mod->free_literals_data = 1;
+#else
+            fprintf(stderr, "Error: zlib required to uncompress literals.\n");
+            module_destroy(mod);
+            return NULL;
+#endif
+        }
+
+    } else if (offsets[LITU]) {
+        mod->literals_data = beam_file + offsets[LITU] + IFF_SECTION_HEADER_SIZE;
+        mod->free_literals_data = 0;
+
+    } else {
+        mod->literals_data = NULL;
+        mod->free_literals_data = 0;
+    }
+
+    if (UNLIKELY(module_alloc_constants(mod) != MODULE_LOAD_OK
+            || module_populate_literals_offsets(mod) != MODULE_LOAD_OK)) {
+        fprintf(stderr, "Error: Failed to allocate the constants of a module: %s:%i.\n", __FILE__, __LINE__);
+        module_destroy(mod);
+        return NULL;
+    }
+
     if (UNLIKELY(module_populate_atoms_table(mod, beam_file + offsets[AT8U], global) != MODULE_LOAD_OK)) {
         fprintf(stderr, "Error: Failed to populate atoms table: %s:%i.\n", __FILE__, __LINE__);
         module_destroy(mod);
@@ -1641,21 +1752,14 @@ Module *module_new_from_iff_binary(GlobalContext *global, const void *iff_binary
         mod->code = (CodeChunk *) (beam_file + offsets[CODE]);
         mod->labels_count = ENDIAN_SWAP_32(mod->code->labels);
     }
-    mod->import_table = beam_file + offsets[IMPT];
-    mod->export_table = beam_file + offsets[EXPT];
-    mod->local_table = beam_file + offsets[LOCT];
-    mod->atom_table = beam_file + offsets[AT8U];
-    mod->fun_table = offsets[FUNT] ? beam_file + offsets[FUNT] : NULL;
-    mod->str_table = beam_file + offsets[STRT];
-    mod->str_table_len = sizes[STRT];
-    mod->binary = beam_file;
-    mod->binary_size = size;
 #ifndef AVM_NO_JIT
     if (offsets[AVMN]) {
         NativeCodeChunk *native_code = (NativeCodeChunk *) (beam_file + offsets[AVMN]);
         // Check compatibility
         if (ENDIAN_SWAP_16(native_code->version) != JIT_FORMAT_VERSION) {
             fprintf(stderr, "Unknown native code chunk version (%d)\n", ENDIAN_SWAP_16(native_code->version));
+        } else if (UNLIKELY(!module_check_native_code_counts(mod, native_code, global))) {
+            // Native code would read other constants than the ones it needs
         } else {
             for (int arch_index = 0; arch_index < ENDIAN_SWAP_16(native_code->architectures_count); arch_index++) {
                 uint16_t runtime_variant = JIT_VARIANT_PIC;
@@ -1757,39 +1861,6 @@ Module *module_new_from_iff_binary(GlobalContext *global, const void *iff_binary
 
     module_parse_line_table(mod, beam_file + offsets[LINT] + 8, sizes[LINT]);
 
-    if (offsets[LITT]) {
-        if (!module_are_literals_compressed(beam_file + offsets[LITT])) {
-            mod->literals_data = beam_file + offsets[LITT] + LITT_HEADER_SIZE;
-            mod->free_literals_data = 0;
-
-        } else {
-#ifdef WITH_ZLIB
-            mod->literals_data = module_uncompress_literals(beam_file + offsets[LITT], sizes[LITT]);
-            if (IS_NULL_PTR(mod->literals_data)) {
-                module_destroy(mod);
-                return NULL;
-            }
-            mod->free_literals_data = 1;
-#else
-            fprintf(stderr, "Error: zlib required to uncompress literals.\n");
-            module_destroy(mod);
-            return NULL;
-#endif
-        }
-
-        mod->literals_table = module_build_literals_table(mod->literals_data);
-
-    } else if (offsets[LITU]) {
-        mod->literals_data = beam_file + offsets[LITU] + IFF_SECTION_HEADER_SIZE;
-        mod->literals_table = module_build_literals_table(mod->literals_data);
-        mod->free_literals_data = 0;
-
-    } else {
-        mod->literals_data = NULL;
-        mod->literals_table = NULL;
-        mod->free_literals_data = 0;
-    }
-
     if (offsets[TYPE]) {
         mod->types_data = beam_file + offsets[TYPE] + IFF_SECTION_HEADER_SIZE;
     } else {
@@ -1866,14 +1937,13 @@ COLD_FUNC void module_destroy(Module *module)
         free(resolved_import);
         resolved_import = next_resolved;
     }
-    free(module->imported_funcs);
     // Free the shared literal pool. Literal binaries are const, so the
     // fragments hold no refc binaries -- no mso sweep is needed.
     if (module->literal_fragments != NULL) {
         memory_destroy_heap_fragment(module->literal_fragments);
     }
-    free(module->literals_table);
-    free(module->local_atoms_to_global_table);
+    free(module->literals_offsets);
+    free(module->constants);
     free(module->line_refs_offsets);
     for (size_t i = 0; i < module->records_count; i++) {
         free((struct RecordFieldDef *) module->records_table[i].fields);
@@ -1935,31 +2005,34 @@ static void *module_uncompress_literals(const uint8_t *litT, int size)
 }
 #endif
 
-static struct LiteralEntry *module_build_literals_table(const void *literalsBuf)
+static enum ModuleLoadResult module_populate_literals_offsets(Module *mod)
 {
-    uint32_t terms_count = READ_32_UNALIGNED(literalsBuf);
-
-    const uint8_t *pos = (const uint8_t *) literalsBuf + sizeof(uint32_t);
-
-    struct LiteralEntry *literals_table = calloc(terms_count, sizeof(struct LiteralEntry));
-    if (IS_NULL_PTR(literals_table)) {
-        fprintf(stderr, "Failed to allocate memory: %s:%i.\n", __FILE__, __LINE__);
-        return NULL;
-    }
-    for (uint32_t i = 0; i < terms_count; i++) {
-        uint32_t term_size = READ_32_UNALIGNED(pos);
-        literals_table[i].size = term_size;
-        literals_table[i].data = pos + sizeof(uint32_t);
-
-        pos += term_size + sizeof(uint32_t);
+    uint32_t literals_count = module_get_constants_counts(mod).literals;
+    if (literals_count == 0) {
+        return MODULE_LOAD_OK;
     }
 
-    return literals_table;
+    mod->literals_offsets = calloc(literals_count, sizeof(uint32_t));
+    if (IS_NULL_PTR(mod->literals_offsets)) {
+        fprintf(stderr, "Cannot allocate memory while loading module (line: %i).\n", __LINE__);
+        return MODULE_ERROR_FAILED_ALLOCATION;
+    }
+
+    const uint8_t *literals_data = mod->literals_data;
+    uint32_t offset = sizeof(uint32_t);
+    for (uint32_t i = 0; i < literals_count; i++) {
+        uint32_t term_size = READ_32_UNALIGNED(literals_data + offset);
+        offset += sizeof(uint32_t);
+        mod->literals_offsets[i] = offset;
+        offset += term_size;
+    }
+
+    return MODULE_LOAD_OK;
 }
 
 term module_load_literal(Module *mod, int index, Context *ctx)
 {
-    struct LiteralEntry *entry = &mod->literals_table[index];
+    term *literal = &mod->literals[index];
 
     // Fast path: the literal was already deserialized into the module's shared
     // pool. Each literal is deserialized exactly once, into a fragment that is
@@ -1968,9 +2041,9 @@ term module_load_literal(Module *mod, int index, Context *ctx)
     // and so no forced collection on the next allocation. The acquire load
     // pairs with the release store below.
 #if defined(HAVE_ATOMIC) && !defined(__cplusplus)
-    term cached = atomic_load_explicit((_Atomic term *) &entry->cached_term, memory_order_acquire);
+    term cached = atomic_load_explicit((_Atomic term *) literal, memory_order_acquire);
 #else
-    term cached = entry->cached_term;
+    term cached = *literal;
 #endif
     if (LIKELY(!term_is_invalid_term(cached))) {
         return cached;
@@ -1978,36 +2051,38 @@ term module_load_literal(Module *mod, int index, Context *ctx)
 
     SMP_MODULE_LOCK(mod);
     // Re-check under the lock: another scheduler may have filled it meanwhile.
-    if (!term_is_invalid_term(entry->cached_term)) {
-        term t = entry->cached_term;
+    if (!term_is_invalid_term(*literal)) {
+        term t = *literal;
         SMP_MODULE_UNLOCK(mod);
         return t;
     }
 
+    const uint8_t *data = (const uint8_t *) mod->literals_data + mod->literals_offsets[index];
+    uint32_t size = READ_32_UNALIGNED(data - sizeof(uint32_t));
     struct HeapFragment *fragment = NULL;
-    term t = externalterm_from_const_literal_to_fragment(entry->data, entry->size, ctx->global, &fragment);
+    term t = externalterm_from_const_literal_to_fragment(data, size, ctx->global, &fragment);
     if (UNLIKELY(term_is_invalid_term(t))) {
         SMP_MODULE_UNLOCK(mod);
         size_t module_name_len;
         const uint8_t *module_name = atom_table_get_atom_string(
             ctx->global->atom_table, term_to_atom_index(module_get_name(mod)), &module_name_len);
-        fprintf(stderr, "Either OOM or invalid term while reading literals_table[%i] from module %.*s (size %u):",
-            index, (int) module_name_len, (const char *) module_name, (unsigned) entry->size);
-        for (uint32_t i = 0; i < entry->size && i < 96; i++) {
-            fprintf(stderr, " %u", ((const uint8_t *) entry->data)[i]);
+        fprintf(stderr, "Either OOM or invalid term while reading literal %i from module %.*s (size %u):",
+            index, (int) module_name_len, (const char *) module_name, (unsigned) size);
+        for (uint32_t i = 0; i < size && i < 96; i++) {
+            fprintf(stderr, " %u", data[i]);
         }
         fprintf(stderr, "\n");
         return t;
     }
     // Link the fragment into the module pool, then publish the term with a
-    // release store so lock-free readers that observe a non-invalid cached_term
+    // release store so lock-free readers that observe a valid term
     // also observe the fully initialized fragment contents.
     fragment->next = mod->literal_fragments;
     mod->literal_fragments = fragment;
 #if defined(HAVE_ATOMIC) && !defined(__cplusplus)
-    atomic_store_explicit((_Atomic term *) &entry->cached_term, t, memory_order_release);
+    atomic_store_explicit((_Atomic term *) literal, t, memory_order_release);
 #else
-    entry->cached_term = t;
+    *literal = t;
 #endif
     SMP_MODULE_UNLOCK(mod);
     return t;

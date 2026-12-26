@@ -36,12 +36,13 @@
     is_loaded/1,
     resume/3,
     code_chunk/1,
+    constants_counts/1,
     atom_resolver/2,
     literal_resolver/2,
     type_resolver/2,
     import_resolver/2,
     record_resolver/2,
-    set_native_code/3
+    set_native_code/4
 ]).
 
 % gen_server
@@ -114,6 +115,14 @@ resume(_Pid, _Module, _LoadResult) ->
 code_chunk(_Module) ->
     erlang:nif_error(undefined).
 
+%% @doc Get the numbers of atoms, imported functions and literals of a module.
+%% Native code depends on them, see `jit_constants'.
+%% @return Numbers of atoms, imported functions and literals
+%% @param Module module to get the numbers of
+-spec constants_counts(Module :: module()) -> jit_constants:counts().
+constants_counts(_Module) ->
+    erlang:nif_error(undefined).
+
 %% @doc Get the atom from the atom module index
 %% @return The atom
 %% @param Module module get the atom of
@@ -163,13 +172,23 @@ record_resolver(_Module, _Name) ->
     erlang:nif_error(undefined).
 
 %% @doc Associate a native code stream with a module
+%%
+%% This fails with `badarg' if the numbers of atoms, imported functions and
+%% literals are not those of the module.
 %% @return ok
 %% @param Module module to set the native code of
 %% @param LabelsCount number of labels in the module
 %% @param Stream resource describing the stream containing native code
--spec set_native_code(Module :: module(), LabelsCount :: pos_integer(), Stream :: jit:stream()) ->
+%% @param ConstantsCounts what the native code was compiled for, from
+%% `constants_counts/1'
+-spec set_native_code(
+    Module :: module(),
+    LabelsCount :: pos_integer(),
+    Stream :: jit:stream(),
+    ConstantsCounts :: jit_constants:counts()
+) ->
     ok.
-set_native_code(_Module, _LabelsCount, _Stream) ->
+set_native_code(_Module, _LabelsCount, _Stream, _ConstantsCounts) ->
     erlang:nif_error(undefined).
 
 %% @doc Load a given module, performing jit compilation.
@@ -184,6 +203,7 @@ load(Module) ->
                 fun() ->
                     try
                         Code = code_server:code_chunk(Module),
+                        ConstantsCounts = code_server:constants_counts(Module),
                         AtomResolver = fun(Index) -> code_server:atom_resolver(Module, Index) end,
                         LiteralResolver = fun(Index) ->
                             code_server:literal_resolver(Module, Index)
@@ -197,7 +217,9 @@ load(Module) ->
                             code_server:record_resolver(Module, Name)
                         end,
                         {StreamModule, Stream0} = jit:stream(jit_mmap_size(byte_size(Code))),
-                        {BackendModule, BackendState0} = jit:backend(StreamModule, Stream0),
+                        {BackendModule, BackendState0} = jit:backend(
+                            StreamModule, Stream0, ConstantsCounts
+                        ),
                         {LabelsCount, BackendState1} =
                             case
                                 erlang:function_exported(StreamModule, flush_upto, 2) andalso
@@ -212,7 +234,7 @@ load(Module) ->
                                     % branches eagerly and flushes as it goes,
                                     % bounding the RAM held by the flash stream.
                                     {SizeBackend, SizeState} = jit:backend(
-                                        jit_stream_size, jit_stream_size:new(0)
+                                        jit_stream_size, jit_stream_size:new(0), ConstantsCounts
                                     ),
                                     {_LC, Plan} = jit:compile_sizing(
                                         Code,
@@ -252,7 +274,9 @@ load(Module) ->
                             end,
                         Stream1 = BackendModule:stream(BackendState1),
                         Stream2 = StreamModule:flush(Stream1),
-                        code_server:set_native_code(Module, LabelsCount, Stream2)
+                        code_server:set_native_code(
+                            Module, LabelsCount, Stream2, ConstantsCounts
+                        )
                     catch
                         T:V:S ->
                             io:format(

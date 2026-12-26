@@ -78,7 +78,10 @@
     get_module/1,
     get_cp_module/1,
     get_cp_offset/1,
-    get_module_atom_index/2,
+    set_constants_counts/2,
+    get_module_atom_term/2,
+    get_module_literal_if_loaded/2,
+    move_imported_bif_to_native_register/2,
     and_/3,
     or_/3,
     add/3,
@@ -219,7 +222,10 @@
     overflows = #{} :: #{non_neg_integer() => pos_integer()},
     %% Blocks deferred to the module tail (jit:flush_deferred_stubs/2):
     %% the cold arms outlined out of the fast paths.
-    deferred_stubs = [] :: [{reference(), fun((state()) -> state())}]
+    deferred_stubs = [] :: [{reference(), fun((state()) -> state())}],
+    %% Numbers of atoms, imported functions and literals of the module, that give
+    %% the offsets of its constants (see jit_constants.erl).
+    constants_counts = undefined :: undefined | jit_constants:counts()
 }).
 
 -type state() :: #state{}.
@@ -267,8 +273,10 @@
 -define(PRIMITIVE(N), {?NATIVE_INTERFACE_REG, N * 4}).
 -define(MODULE_INDEX(ModuleReg), {ModuleReg, 0}).
 -define(MODULE_CATCH_LABELS_BASE(ModuleReg), {ModuleReg, 4}).
-% module->local_atoms_to_global_table (see _Static_assert in jit.c).
--define(MODULE_LOCAL_ATOMS_TABLE(ModuleReg), {ModuleReg, 16#70}).
+% jit_state->constants (see _Static_assert in jit.c, and jit_constants.erl).
+-define(JITSTATE_CONSTANTS(Reg), {Reg, 16#18}).
+% struct Bif: base, then the function.
+-define(BIF_BIF0_PTR(BifReg), {BifReg, 4}).
 
 -define(JUMP_TABLE_ENTRY_SIZE, 12).
 -define(JUMP_TABLE_ENTRY_SIZE_THUMB2, 6).
@@ -4074,94 +4082,79 @@ get_cp_offset(
     Regs2 = jit_regs:alloc_reg(Regs1, RegBit),
     {State#state{stream = Stream1, regs = Regs2}, Reg}.
 
-%% @doc Load the 32-bit global atom index for a module-local atom id, i.e.
-%% jit_state->module->local_atoms_to_global_table[AtomIndex], into a fresh
-%% register. The shared jit:get_module_atom_term/3 applies the term tag
-%% afterwards (shift_left 6, add 0xB); we return the raw 32-bit global atom
-%% index. Inlining these loads avoids the primitive-call overhead per access.
--spec get_module_atom_index(state(), non_neg_integer()) -> {state(), armv6m_register()}.
-get_module_atom_index(
-    #state{
-        stream_module = StreamModule,
-        stream = Stream0,
-        regs = Regs0
-    } = State,
-    AtomIndex
+%% @private Load a constant of the module, at Offset, into a fresh register, that
+%% is all that the loads need as each one gives the address of the next one.
+load_constant(
+    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State0, Offset
 ) ->
     Avail = jit_regs:available_regs(Regs0),
     Reg = first_avail(Avail),
-    RegBit = reg_bit(Reg),
-    Avail1 = Avail band (bnot RegBit),
-    % Reg = table[AtomIndex]: each entry is a 4-byte uint32. The Thumb
-    % LDR Rt,[Rn,#imm5*4] immediate reaches only 0..124, so for larger
-    % indexes we materialize the byte offset in a scratch register and use
-    % the register-offset LDR Rt,[Rn,Rm] form.
-    Offset = AtomIndex * 4,
-    State1 =
-        case Avail1 of
-            0 ->
-                % Only one register is free: a put_map with dozens of pairs
-                % can leave the array pointer and one key holding the rest
-                % while the next key is decoded. The three loads that walk
-                % jit_state -> module -> table are a dependent chain, so they
-                % all go through Reg; for a far entry, park the table pointer
-                % in ip, which mov reaches and ldr does not, build the offset
-                % in Reg and add it back, as ldr_y_reg does in this situation.
-                Head = <<
-                    (jit_armv6m_asm:ldr(Reg, {sp, ?STACK_OFFSET_JITSTATE}))/binary,
-                    (jit_armv6m_asm:ldr(Reg, ?JITSTATE_MODULE(Reg)))/binary,
-                    (jit_armv6m_asm:ldr(Reg, ?MODULE_LOCAL_ATOMS_TABLE(Reg)))/binary
-                >>,
-                Tail =
-                    case Offset =< 124 of
-                        true ->
-                            jit_armv6m_asm:ldr(Reg, {Reg, Offset});
-                        false ->
-                            <<
-                                (jit_armv6m_asm:mov(?IP_REG, Reg))/binary,
-                                (mov_offset_code(Reg, Offset))/binary,
-                                (jit_armv6m_asm:add(Reg, ?IP_REG))/binary,
-                                (jit_armv6m_asm:ldr(Reg, {Reg, 0}))/binary
-                            >>
-                    end,
-                Stream1 = StreamModule:append(Stream0, <<Head/binary, Tail/binary>>),
-                State#state{stream = Stream1, regs = Regs0};
-            _ ->
-                TempJitState = first_avail(Avail1),
-                % Load jit_state pointer from stack, then module, then the
-                % local_atoms_to_global_table pointer (Module byte offset
-                % 0x6C = 108, which fits the 5-bit word-scaled LDR immediate:
-                % 108 =< 124, 108/4 = 27).
-                I1a = jit_armv6m_asm:ldr(TempJitState, {sp, ?STACK_OFFSET_JITSTATE}),
-                I1b = jit_armv6m_asm:ldr(Reg, ?JITSTATE_MODULE(TempJitState)),
-                I2 = jit_armv6m_asm:ldr(Reg, ?MODULE_LOCAL_ATOMS_TABLE(Reg)),
-                Stream1 = StreamModule:append(Stream0, <<I1a/binary, I1b/binary, I2/binary>>),
-                Regs1 = jit_regs:invalidate_reg(Regs0, TempJitState),
-                case Offset =< 124 of
-                    true ->
-                        I3 = jit_armv6m_asm:ldr(Reg, {Reg, Offset}),
-                        Stream2 = StreamModule:append(Stream1, I3),
-                        State#state{stream = Stream2, regs = Regs1};
-                    false ->
-                        % Materialize AtomIndex*4 into TempJitState (any
-                        % 32-bit value, falls back to the literal pool as
-                        % needed), then use the register-offset load
-                        % LDR Reg, [Reg, TempJitState].
-                        StateA = mov_immediate(
-                            State#state{stream = Stream1, regs = Regs1}, TempJitState, Offset
-                        ),
-                        I3 = jit_armv6m_asm:ldr(Reg, {Reg, TempJitState}),
-                        Stream2 = StreamModule:append(StateA#state.stream, I3),
-                        StateA#state{stream = Stream2}
-                end
-        end,
-    Regs2 = jit_regs:set_contents(State1#state.regs, Reg, {atom_index, AtomIndex}),
-    {
-        State1#state{
-            regs = jit_regs:alloc_reg(Regs2, RegBit)
-        },
-        Reg
-    }.
+    Avail1 = Avail band (bnot reg_bit(Reg)),
+    Head = <<
+        (jit_armv6m_asm:ldr(Reg, {sp, ?STACK_OFFSET_JITSTATE}))/binary,
+        (jit_armv6m_asm:ldr(Reg, ?JITSTATE_CONSTANTS(Reg)))/binary
+    >>,
+    Stream1 = StreamModule:append(Stream0, Head),
+    Regs1 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs0, Reg), reg_bit(Reg)),
+    State1 = State0#state{stream = Stream1, regs = Regs1},
+    %% The immediate of ldr reaches 124 and that of adds 252, for a multiple of 4
+    if
+        Offset =< 124 ->
+            Tail = jit_armv6m_asm:ldr(Reg, {Reg, Offset}),
+            {State1#state{stream = StreamModule:append(Stream1, Tail)}, Reg};
+        Offset =< 124 + 252 ->
+            Tail = <<
+                (jit_armv6m_asm:adds(Reg, Offset - 124))/binary,
+                (jit_armv6m_asm:ldr(Reg, {Reg, 124}))/binary
+            >>,
+            {State1#state{stream = StreamModule:append(Stream1, Tail)}, Reg};
+        Avail1 =/= 0 ->
+            %% mov_immediate/3 can use the literal pool
+            Temp = first_avail(Avail1),
+            #state{stream = Stream2} = State2 = mov_immediate(State1, Temp, Offset),
+            Tail = jit_armv6m_asm:ldr(Reg, {Reg, Temp}),
+            {
+                State2#state{
+                    stream = StreamModule:append(Stream2, Tail),
+                    regs = jit_regs:invalidate_reg(State2#state.regs, Temp)
+                },
+                Reg
+            };
+        true ->
+            %% A put_map with dozens of pairs can leave the array pointer and one
+            %% key holding the other registers while the next key is decoded.
+            %% Park the pointer in ip, which mov reaches and ldr does not, build
+            %% the offset in Reg and add it back, as ldr_y_reg does then.
+            Tail = <<
+                (jit_armv6m_asm:mov(?IP_REG, Reg))/binary,
+                (mov_offset_code(Reg, Offset))/binary,
+                (jit_armv6m_asm:add(Reg, ?IP_REG))/binary,
+                (jit_armv6m_asm:ldr(Reg, {Reg, 0}))/binary
+            >>,
+            {State1#state{stream = StreamModule:append(Stream1, Tail)}, Reg}
+    end.
+
+%% @doc Load the term of an atom of the module into a fresh register. This is hot
+%% (every use of an atom that is not a default one).
+-spec get_module_atom_term(state(), non_neg_integer()) -> {state(), armv6m_register()}.
+get_module_atom_term(State, AtomIndex) ->
+    load_constant(State, jit_constants:atom_offset(AtomIndex)).
+
+%% @doc Load a literal of the module into a fresh register, 0 if it is not loaded
+%% yet.
+-spec get_module_literal_if_loaded(state(), non_neg_integer()) -> {state(), armv6m_register()}.
+get_module_literal_if_loaded(#state{constants_counts = Counts} = State, Index) ->
+    load_constant(State, jit_constants:literal_offset(Counts, word_size(), Index)).
+
+%% @doc Load the pointer to the function of an imported BIF into a fresh
+%% register.
+-spec move_imported_bif_to_native_register(state(), non_neg_integer()) ->
+    {state(), armv6m_register()}.
+move_imported_bif_to_native_register(#state{constants_counts = Counts} = State0, Index) ->
+    {#state{stream_module = StreamModule, stream = Stream0} = State1, Reg} =
+        load_constant(State0, jit_constants:import_offset(Counts, word_size(), Index)),
+    Stream1 = StreamModule:append(Stream0, jit_armv6m_asm:ldr(Reg, ?BIF_BIF0_PTR(Reg))),
+    {State1#state{stream = Stream1}, Reg}.
 
 %% @doc Perform an AND of a register with an immediate.
 %% JIT currentl calls this with two values: ?TERM_PRIMARY_CLEAR_MASK (-4) to

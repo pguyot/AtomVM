@@ -94,7 +94,8 @@
     get_cp_base/1,
     get_module_index/1,
     get_module_catch_labels_base/1,
-    get_module_atom_index/2,
+    set_constants_counts/2,
+    get_module_atom_term/2,
     get_module_literal/2,
     get_list_head_tail/4,
     and_/3,
@@ -218,7 +219,10 @@
     %% Per-module callable stubs: Key -> label reference (so every site shares
     %% one body), plus the bodies still to emit at the module tail.
     stubs = #{} :: #{term() => reference()},
-    deferred_stubs = [] :: [{reference(), fun((state()) -> state())}]
+    deferred_stubs = [] :: [{reference(), fun((state()) -> state())}],
+    %% Numbers of atoms, imported functions and literals of the module, that give
+    %% the offsets of its constants (see jit_constants.erl).
+    constants_counts = undefined :: undefined | jit_constants:counts()
 }).
 
 -type state() :: #state{}.
@@ -320,15 +324,10 @@
 -define(GLOBAL_ATOM_TABLE, 16#8).
 -define(ATOM_TABLE_INDEX_TO_NODE, 16#20).
 -define(HNODE_SORT_KEY, 16#10).
--define(MODULE_LOCAL_ATOMS_TABLE(ModuleReg), {16#D8, ModuleReg}).
-% module->literals_table, sizeof(struct LiteralEntry) and
-% literal_entry->cached_term (see _Static_assert in jit.c).
--define(MODULE_LITERALS_TABLE(ModuleReg), {16#B0, ModuleReg}).
--define(LITERAL_ENTRY_SIZE, 24).
--define(LITERAL_ENTRY_CACHED_TERM, 16).
+% module->constants (see _Static_assert in jit.c, and jit_constants.erl).
+-define(MODULE_CONSTANTS, 16#80).
 % Offsets for inlining the imported-BIF pointer resolution at gc_bif call sites.
 % Kept in sync with src/libAtomVM/jit.c via _Static_assert.
--define(MODULE_IMPORTED_FUNCS, 16#90).
 -define(CTX_EXTENDED_X_REGS, 16#F8).
 % struct Bif { struct ExportedFunction base; union { BifImpl0 bif0_ptr; ... }; }
 % base is at offset 0, so EXPORTED_FUNCTION_TO_BIF(f) == f and bif0_ptr is here.
@@ -3879,16 +3878,13 @@ move_imported_gcbif_to_native_register(
         {BSt1, R} = call_primitive(BSt0, ?PRIM_TRIM_LIVE_REGS, [ctx, Live]),
         free_native_registers(BSt1, [R])
     end),
-    %% Now load the BIF pointer: module = [jit_state+0]; funcs = [module+IMP];
-    %% exported = [funcs + Bif*8]; bif0_ptr = [exported + BIF0].
+    %% Now load the BIF pointer: bif0_ptr = [exported + BIF0].
     Stream2 = State2#state.stream,
     Avail2 = jit_regs:available_regs(State2#state.regs),
     PtrReg = first_avail(Avail2),
-    J1 = jit_x86_64_asm:movq(?JITSTATE_MODULE, PtrReg),
-    J2 = jit_x86_64_asm:movq({?MODULE_IMPORTED_FUNCS, PtrReg}, PtrReg),
-    J3 = jit_x86_64_asm:movq({Bif * ?WORD_SIZE, PtrReg}, PtrReg),
-    J4 = jit_x86_64_asm:movq({?BIF_BIF0_PTR, PtrReg}, PtrReg),
-    Stream3 = StreamModule:append(Stream2, <<J1/binary, J2/binary, J3/binary, J4/binary>>),
+    J1 = load_imported_function_code(State0, PtrReg, Bif),
+    J2 = jit_x86_64_asm:movq({?BIF_BIF0_PTR, PtrReg}, PtrReg),
+    Stream3 = StreamModule:append(Stream2, <<J1/binary, J2/binary>>),
     Bit = reg_bit(PtrReg),
     Regs2 = jit_regs:alloc_reg(jit_regs:invalidate_reg(State2#state.regs, PtrReg), Bit),
     {
@@ -3908,11 +3904,9 @@ move_imported_bif_to_native_register(
 ) ->
     Avail = jit_regs:available_regs(Regs0),
     PtrReg = first_avail(Avail),
-    J1 = jit_x86_64_asm:movq(?JITSTATE_MODULE, PtrReg),
-    J2 = jit_x86_64_asm:movq({?MODULE_IMPORTED_FUNCS, PtrReg}, PtrReg),
-    J3 = jit_x86_64_asm:movq({Bif * ?WORD_SIZE, PtrReg}, PtrReg),
-    J4 = jit_x86_64_asm:movq({?BIF_BIF0_PTR, PtrReg}, PtrReg),
-    Stream1 = StreamModule:append(Stream0, <<J1/binary, J2/binary, J3/binary, J4/binary>>),
+    J1 = load_imported_function_code(State0, PtrReg, Bif),
+    J2 = jit_x86_64_asm:movq({?BIF_BIF0_PTR, PtrReg}, PtrReg),
+    Stream1 = StreamModule:append(Stream0, <<J1/binary, J2/binary>>),
     Bit = reg_bit(PtrReg),
     Regs1 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs0, PtrReg), Bit),
     {State0#state{stream = Stream1, regs = Regs1}, PtrReg}.
@@ -3979,75 +3973,51 @@ get_module_catch_labels_base(
         Reg
     }.
 
-%% @doc Load the 32-bit global atom index for a module-local atom id, i.e.
-%% jit_state->module->local_atoms_to_global_table[AtomIndex], into a fresh
-%% register. The shared jit:get_module_atom_term/3 applies the term tag (the
-%% shift_left/add in jit.erl), so this returns the raw, zero-extended 32-bit
-%% global atom index. This is hot (every non-default atom literal access), so
-%% inlining these loads avoids the primitive-call overhead per access.
-get_module_atom_index(
-    #state{
-        stream_module = StreamModule,
-        stream = Stream0,
-        regs = Regs0
-    } = State,
-    AtomIndex
-) ->
-    Avail = jit_regs:available_regs(Regs0),
-    Reg = first_avail(Avail),
-    Bit = reg_bit(Reg),
-    %% Reg = jit_state->module
-    I1 = jit_x86_64_asm:movq(?JITSTATE_MODULE, Reg),
-    %% Reg = module->local_atoms_to_global_table
-    I2 = jit_x86_64_asm:movq(?MODULE_LOCAL_ATOMS_TABLE(Reg), Reg),
-    %% Reg = local_atoms_to_global_table[AtomIndex] (a 32-bit global atom index,
-    %% zero-extended into the 64-bit register). The entries are uint32_t (4 bytes
-    %% wide). movl/2 only has a zero-displacement memory-source form in
-    %% jit_x86_64_asm, so fold the AtomIndex*4 displacement into the base pointer
-    %% first (the offset is a 32-bit immediate so any AtomIndex fits), then do
-    %% the 32-bit movl which zero-extends into the full 64-bit register.
-    Offset = AtomIndex * 4,
-    LoadGid =
-        case Offset of
-            0 ->
-                jit_x86_64_asm:movl({0, Reg}, Reg);
-            _ ->
-                <<
-                    (jit_x86_64_asm:addq(Offset, Reg))/binary,
-                    (jit_x86_64_asm:movl({0, Reg}, Reg))/binary
-                >>
-        end,
-    Code = <<I1/binary, I2/binary, LoadGid/binary>>,
-    Stream1 = StreamModule:append(Stream0, Code),
-    Regs1 = jit_regs:set_contents(Regs0, Reg, {atom_index, AtomIndex}),
-    {
-        State#state{
-            stream = Stream1,
-            regs = jit_regs:alloc_reg(Regs1, Bit)
-        },
-        Reg
-    }.
+%% @private Code that loads a constant of the module, at Offset, to Reg. Load is
+%% movq, or movl for the 32 bits of an atom.
+load_constant_code(Load, Reg, Offset) ->
+    <<
+        (jit_x86_64_asm:movq(?JITSTATE_MODULE, Reg))/binary,
+        (jit_x86_64_asm:movq({?MODULE_CONSTANTS, Reg}, Reg))/binary,
+        (jit_x86_64_asm:Load({Offset, Reg}, Reg))/binary
+    >>.
 
-%% @doc Load a literal of the module into a fresh register, i.e.
-%% jit_state->module->literals_table[Index].cached_term. A literal is built the
-%% first time it is used and its entry is 0 until then: this is the cold arm, at
-%% the module tail, where the primitive is called. Neither arm changes any other
-%% register, so what is cached in registers remains so.
+%% @private Code that loads the pointer to an imported function
+load_imported_function_code(#state{constants_counts = Counts}, Reg, Index) ->
+    load_constant_code(movq, Reg, jit_constants:import_offset(Counts, ?WORD_SIZE, Index)).
+
+%% @doc Load the term of an atom of the module into a fresh register. This is hot
+%% (every use of an atom that is not a default one).
+-spec get_module_atom_term(state(), non_neg_integer()) -> {state(), x86_64_register()}.
+get_module_atom_term(
+    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State, AtomIndex
+) ->
+    Reg = first_avail(jit_regs:available_regs(Regs0)),
+    Code = load_constant_code(movl, Reg, jit_constants:atom_offset(AtomIndex)),
+    Regs1 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs0, Reg), reg_bit(Reg)),
+    {State#state{stream = StreamModule:append(Stream0, Code), regs = Regs1}, Reg}.
+
+%% @doc Load a literal of the module into a fresh register. It is one of its
+%% constants, that is built the first time it is used and is 0 until then: this
+%% is the cold arm, at the module tail, where the primitive is called. Neither
+%% arm changes any other register, so what is cached in registers remains so.
 %%
-%% module_load_literal reads cached_term with an acquire load, which is what any
+%% module_load_literal reads it with an acquire load, which is what any
 %% load is on this architecture. The term is published with a release store, once
 %% the literal it points to is written, never to be changed nor moved. A load
 %% that misses the store reads 0, and the primitive takes a lock.
 -spec get_module_literal(state(), non_neg_integer()) -> {state(), x86_64_register()}.
 get_module_literal(#state{} = StateP, Index) ->
-    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} =
-        State0 = pending_clear_all(StateP),
+    #state{
+        stream_module = StreamModule,
+        stream = Stream0,
+        regs = Regs0,
+        constants_counts = Counts
+    } = State0 = pending_clear_all(StateP),
     Reg = first_avail(jit_regs:available_regs(Regs0)),
-    Offset = Index * ?LITERAL_ENTRY_SIZE + ?LITERAL_ENTRY_CACHED_TERM,
+    Offset = jit_constants:literal_offset(Counts, ?WORD_SIZE, Index),
     Code = <<
-        (jit_x86_64_asm:movq(?JITSTATE_MODULE, Reg))/binary,
-        (jit_x86_64_asm:movq(?MODULE_LITERALS_TABLE(Reg), Reg))/binary,
-        (jit_x86_64_asm:movq({Offset, Reg}, Reg))/binary,
+        (load_constant_code(movq, Reg, Offset))/binary,
         (jit_x86_64_asm:testq(Reg, Reg))/binary
     >>,
     Regs1 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs0, Reg), reg_bit(Reg)),
@@ -5025,10 +4995,10 @@ call_ext_with_cp_direct(State0, Primitive, Index, Args) ->
     #state{regs = Regs1} = State2 = pending_clear_all(State1),
     Avail = mask_to_list(jit_regs:available_regs(Regs1)),
     State3 =
-        case length(Avail) >= 4 andalso ?IS_SINT32_T(Index * 8) of
+        case length(Avail) >= 3 of
             true ->
-                [T0, T1, T2, T3 | _] = Avail,
-                emit_call_ext_fast_path(State2, Index, T0, T1, T2, T3);
+                [T1, T2, T3 | _] = Avail,
+                emit_call_ext_fast_path(State2, Index, T1, T2, T3);
             false ->
                 State2
         end,
@@ -5039,9 +5009,9 @@ call_ext_with_cp_direct(State0, Primitive, Index, Args) ->
 %% @private
 %% The inline resolved call_ext; the type-check branch targets the first
 %% instruction after this block, i.e. the primitive call the caller emits.
-emit_call_ext_fast_path(State0, Index, T0, T1, T2, T3) ->
+emit_call_ext_fast_path(State0, Index, T1, T2, T3) ->
     #state{stream_module = StreamModule, stream = Stream0} = State0,
-    Code = call_ext_fast_path_code(Index, T0, T1, T2, T3, <<>>, true),
+    Code = call_ext_fast_path_code(State0, Index, T1, T2, T3, <<>>, true),
     State0#state{stream = StreamModule:append(Stream0, Code)}.
 
 %% @private
@@ -5049,12 +5019,10 @@ emit_call_ext_fast_path(State0, Index, T0, T1, T2, T3) ->
 %% between the type check and the module switch (the frame pop of
 %% CALL_EXT_LAST); `ClearCont' clears any stale continuation, as the *_direct
 %% C wrappers do, which only the non-tail form needs.
-call_ext_fast_path_code(Index, T0, T1, T2, T3, Extra, ClearCont) ->
-    %% func = jit_state->module->imported_funcs[Index]
+call_ext_fast_path_code(State, Index, T1, T2, T3, Extra, ClearCont) ->
     Head = <<
-        (jit_x86_64_asm:movq(?JITSTATE_MODULE, T0))/binary,
-        (jit_x86_64_asm:movq({?MODULE_IMPORTED_FUNCS, T0}, T0))/binary,
-        (jit_x86_64_asm:movq({Index * 8, T0}, T1))/binary,
+        %% func, a constant of the module
+        (load_imported_function_code(State, T1, Index))/binary,
         %% func->type must be ModuleNativeFunction (7).
         (jit_x86_64_asm:movl({0, T1}, T2))/binary,
         (jit_x86_64_asm:cmpl(7, T2))/binary
@@ -5094,20 +5062,17 @@ call_ext_last_direct(State0, Primitive, Index, NWords, Args) ->
     #state{regs = Regs1} = State1 = pending_clear_all(State0),
     Avail = mask_to_list(jit_regs:available_regs(Regs1)),
     State2 =
-        case
-            length(Avail) >= 4 andalso ?IS_SINT32_T(Index * 8) andalso
-                ?IS_SINT32_T(NWords * 8)
-        of
+        case length(Avail) >= 3 andalso ?IS_SINT32_T(NWords * 8) of
             true ->
-                [T0, T1, T2, T3 | _] = Avail,
-                emit_call_ext_last_fast_path(State1, Index, NWords, T0, T1, T2, T3);
+                [T1, T2, T3 | _] = Avail,
+                emit_call_ext_last_fast_path(State1, Index, NWords, T1, T2, T3);
             false ->
                 State1
         end,
     call_primitive_direct(State2, Primitive, Args).
 
 %% @private
-emit_call_ext_last_fast_path(State0, Index, NWords, T0, T1, T2, T3) ->
+emit_call_ext_last_fast_path(State0, Index, NWords, T1, T2, T3) ->
     #state{stream_module = StreamModule, stream = Stream0} = State0,
     FramePop =
         case NWords >= 0 of
@@ -5121,7 +5086,7 @@ emit_call_ext_last_fast_path(State0, Index, NWords, T0, T1, T2, T3) ->
             false ->
                 <<>>
         end,
-    Code = call_ext_fast_path_code(Index, T0, T1, T2, T3, FramePop, false),
+    Code = call_ext_fast_path_code(State0, Index, T1, T2, T3, FramePop, false),
     State0#state{stream = StreamModule:append(Stream0, Code)}.
 
 %% Tail-position variant: no cp is set (the callee returns to the caller's
