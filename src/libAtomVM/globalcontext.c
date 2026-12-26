@@ -137,6 +137,12 @@ GlobalContext *globalcontext_new(void)
     list_init(&glb->modules_by_index_retired);
     glb->loaded_modules_count = 0;
     glb->catch_labels_count = 0;
+#ifdef NATIVE_MODULES_LEVELS
+    for (int i = 0; i < NATIVE_MODULES_LEVELS; i++) {
+        glb->native_modules[i] = NULL;
+    }
+    glb->native_modules_count = 0;
+#endif
     glb->modules_table = valueshashtable_new();
     if (IS_NULL_PTR(glb->modules_table)) {
         atom_table_destroy(glb->atom_table);
@@ -893,6 +899,60 @@ term globalcontext_existing_term_from_atom_string(GlobalContext *glb, AtomString
         glb, atom_string_data(atom_string), atom_string_len(atom_string));
 }
 
+#ifdef NATIVE_MODULES_LEVELS
+// To be called with modules_lock
+static void insert_native_module(GlobalContext *global, Module *module)
+{
+    Module *ATOMIC *previous[NATIVE_MODULES_LEVELS];
+    Module *ATOMIC *links = global->native_modules;
+    for (int level = NATIVE_MODULES_LEVELS - 1; level >= 0; level--) {
+        Module *next;
+        while ((next = links[level]) != NULL && next->native_code_start < module->native_code_start) {
+            assert(next->native_code_end <= module->native_code_start);
+            links = next->next_native_modules;
+        }
+        assert(next == NULL || module->native_code_end <= next->native_code_start);
+        previous[level] = &links[level];
+    }
+
+    // Number of links from the number of modules and not at random: addresses
+    // usually are in the order modules are loaded, or in the opposite one
+    unsigned int n = ++global->native_modules_count;
+    // From the lowest level: a thread that finds the module at a level then
+    // uses its links at the levels below
+    for (int level = 0; level < NATIVE_MODULES_LEVELS; level++) {
+        Module *next = *previous[level];
+        module->next_native_modules[level] = next;
+        *previous[level] = module;
+        if (n % 4 != 0) {
+            break;
+        }
+        n /= 4;
+    }
+}
+
+void globalcontext_insert_native_module(GlobalContext *global, Module *module)
+{
+    SMP_RWLOCK_WRLOCK(global->modules_lock);
+    insert_native_module(global, module);
+    SMP_RWLOCK_UNLOCK(global->modules_lock);
+}
+
+Module *globalcontext_get_module_by_native_cp(GlobalContext *global, cp_t cp)
+{
+    Module *result = NULL;
+    Module *ATOMIC *links = global->native_modules;
+    for (int level = NATIVE_MODULES_LEVELS - 1; level >= 0; level--) {
+        Module *next;
+        while ((next = links[level]) != NULL && next->native_code_start <= cp) {
+            result = next;
+            links = next->next_native_modules;
+        }
+    }
+    return result != NULL && module_contains_native_cp(result, cp) ? result : NULL;
+}
+#endif
+
 int globalcontext_insert_module(GlobalContext *global, Module *module)
 {
     term module_name = module_get_name(module);
@@ -942,6 +1002,11 @@ int globalcontext_insert_module(GlobalContext *global, Module *module)
     module->module_index = module_index;
     module->catch_labels_base = global->catch_labels_count;
     global->catch_labels_count += module->labels_count;
+#ifdef NATIVE_MODULES_LEVELS
+    if (module->native_code != NULL) {
+        insert_native_module(global, module);
+    }
+#endif
 
     global->modules_by_index[module_index] = module;
     global->loaded_modules_count++;

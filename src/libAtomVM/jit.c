@@ -613,7 +613,7 @@ static Context *jit_handle_error(Context *ctx, JITState *jit_state, int offset)
     // classes are reported.
 #ifdef AVM_PRINT_PROCESS_CRASH_DUMPS
     if (ctx->x[0] != LOWERCASE_EXIT_ATOM) {
-        context_dump(ctx, jit_state->module);
+        context_dump(ctx);
     }
 #endif
 

@@ -767,6 +767,119 @@ static void test_catch_encoding(void)
     assert(term_to_catch_id(max_catch) == TERM_MAX_CATCH_ID);
 }
 
+#ifdef JIT_NATIVE_CP
+enum
+{
+    NATIVE_MODULES = 2000, // 2 ^ 4 * 5 ^ 3
+    NATIVE_MODULES_START = 0x10000,
+    NATIVE_MODULES_SPACING = 0x100,
+    NATIVE_MODULES_SIZE = 0x80
+};
+
+struct NativeModulesCtx
+{
+    GlobalContext *global;
+    Module *modules;
+    // Position in memory of the n-th module that is loaded: n * step
+    unsigned int step;
+    int ATOMIC inserted;
+};
+
+static unsigned int native_module_position(const struct NativeModulesCtx *ctx, int n)
+{
+    return (unsigned int) (((uint64_t) n * ctx->step) % NATIVE_MODULES);
+}
+
+static cp_t native_module_start(const struct NativeModulesCtx *ctx, int n)
+{
+    return NATIVE_MODULES_START + (cp_t) native_module_position(ctx, n) * NATIVE_MODULES_SPACING;
+}
+
+static void insert_native_modules(struct NativeModulesCtx *ctx)
+{
+    for (int n = 0; n < NATIVE_MODULES; n++) {
+        Module *mod = &ctx->modules[n];
+        mod->native_code_start = native_module_start(ctx, n);
+        mod->native_code_end = mod->native_code_start + NATIVE_MODULES_SIZE;
+        globalcontext_insert_native_module(ctx->global, mod);
+        ctx->inserted = n + 1;
+    }
+}
+
+static void check_native_module(const struct NativeModulesCtx *ctx, int n)
+{
+    cp_t start = native_module_start(ctx, n);
+    Module *mod = &ctx->modules[n];
+    assert(globalcontext_get_module_by_native_cp(ctx->global, start) == mod);
+    assert(globalcontext_get_module_by_native_cp(ctx->global, start + NATIVE_MODULES_SIZE - 4) == mod);
+    assert(globalcontext_get_module_by_native_cp(ctx->global, start + NATIVE_MODULES_SIZE) == NULL);
+    assert(globalcontext_get_module_by_native_cp(ctx->global, start - 4) == NULL);
+}
+
+#ifndef AVM_NO_SMP
+static void *native_modules_reader(void *arg)
+{
+    const struct NativeModulesCtx *ctx = arg;
+    unsigned int seed = (unsigned int) (uintptr_t) &arg;
+    int inserted;
+    do {
+        inserted = ctx->inserted;
+        if (inserted > 0) {
+            seed = seed * 1103515245 + 12345;
+            check_native_module(ctx, (int) ((seed >> 8) % (unsigned int) inserted));
+            // The last one that was inserted
+            check_native_module(ctx, inserted - 1);
+        }
+    } while (inserted < NATIVE_MODULES);
+    return NULL;
+}
+#endif
+
+static void test_native_modules_step(unsigned int step)
+{
+    struct NativeModulesCtx ctx = { .step = step, .inserted = 0 };
+    ctx.global = globalcontext_new();
+    assert(ctx.global != NULL);
+    ctx.modules = calloc(NATIVE_MODULES, sizeof(Module));
+    assert(ctx.modules != NULL);
+
+    assert(globalcontext_get_module_by_native_cp(ctx.global, NATIVE_MODULES_START) == NULL);
+
+#ifndef AVM_NO_SMP
+    // Modules are found while others are inserted
+    pthread_t readers[3];
+    for (int i = 0; i < 3; i++) {
+        int r = pthread_create(&readers[i], NULL, native_modules_reader, &ctx);
+        assert(r == 0);
+    }
+#endif
+    insert_native_modules(&ctx);
+#ifndef AVM_NO_SMP
+    for (int i = 0; i < 3; i++) {
+        pthread_join(readers[i], NULL);
+    }
+#endif
+
+    for (int n = 0; n < NATIVE_MODULES; n++) {
+        check_native_module(&ctx, n);
+    }
+    assert(globalcontext_get_module_by_native_cp(ctx.global, 0) == NULL);
+    assert(globalcontext_get_module_by_native_cp(ctx.global, NATIVE_MODULES_START + (cp_t) NATIVE_MODULES * NATIVE_MODULES_SPACING) == NULL);
+
+    globalcontext_destroy(ctx.global);
+    free(ctx.modules);
+}
+
+static void test_native_modules(void)
+{
+    // By increasing address, by decreasing one and in no order. Steps have no
+    // common divisor with the number of modules.
+    test_native_modules_step(1);
+    test_native_modules_step(NATIVE_MODULES - 1);
+    test_native_modules_step(1237);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     UNUSED(argc);
@@ -782,6 +895,9 @@ int main(int argc, char **argv)
 #endif
     test_cp_encoding();
     test_catch_encoding();
+#ifdef JIT_NATIVE_CP
+    test_native_modules();
+#endif
 
     return EXIT_SUCCESS;
 }

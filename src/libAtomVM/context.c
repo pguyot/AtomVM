@@ -1861,24 +1861,23 @@ int context_get_catch_label(Context *ctx, Module **mod)
     return 0;
 }
 
-static COLD_FUNC void context_dump_cp(cp_t cp, Module **mod, GlobalContext *global)
+static COLD_FUNC void context_dump_cp(cp_t cp, GlobalContext *global)
 {
     Module *cp_mod;
     int label;
     size_t offset;
-    module_cp_to_label_offset(cp, *mod, &cp_mod, &label, &offset, NULL, global);
+    module_cp_to_label_offset(cp, NULL, &cp_mod, &label, &offset, NULL, global);
     if (cp_mod == NULL) {
         // Not CP_X_FMT: whether newlib defines PRIX64 depends on the order of includes with
         // toolchains where gcc has its own stdint.h
         fprintf(stderr, "#CP<0x%08" PRIX32 "%08" PRIX32 ">\n", (uint32_t) (cp >> 32), (uint32_t) cp);
         return;
     }
-    *mod = cp_mod;
     // Cast offset to unsigned as some embedded libc implementations do not support %zu
     fprintf(stderr, "#CP<module: %i, label: %i, offset: %u>\n", cp_mod->module_index, label, (unsigned) offset);
 }
 
-COLD_FUNC void context_dump(Context *ctx, Module *mod)
+COLD_FUNC void context_dump(Context *ctx)
 {
     GlobalContext *glb = ctx->global;
 
@@ -1892,12 +1891,9 @@ COLD_FUNC void context_dump(Context *ctx, Module *mod)
     term_display(stderr, stacktrace_build(ctx, &ctx->x[2], 3), ctx);
     fprintf(stderr, "\n\n");
 
-    {
-        Module *cp_mod = mod;
-        fprintf(stderr, "cp: ");
-        context_dump_cp(ctx->cp, &cp_mod, ctx->global);
-        fprintf(stderr, "\n");
-    }
+    fprintf(stderr, "cp: ");
+    context_dump_cp(ctx->cp, ctx->global);
+    fprintf(stderr, "\n");
 
     fprintf(stderr, "x[0]: ");
     term_display(stderr, ctx->x[0], ctx);
@@ -1914,12 +1910,11 @@ COLD_FUNC void context_dump(Context *ctx, Module *mod)
             int target_label;
             Module *target_module = globalcontext_get_module_by_catch_id(ctx->global, term_to_catch_id(*ct), &target_label);
             fprintf(stderr, "catch: %i:%i\n", target_label, target_module->module_index);
-            mod = target_module;
 
         } else if (term_is_cp(*ct)) {
             // A saved cp spans CP_SIZE_IN_TERMS slots (2 on 32-bit: offset then
             // Module*). Reconstruct it from all its slots and skip the extra one.
-            context_dump_cp(load_cp(ct), &mod, ctx->global);
+            context_dump_cp(load_cp(ct), ctx->global);
             ct += CP_SIZE_IN_TERMS - 1;
 
         } else {

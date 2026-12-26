@@ -220,8 +220,11 @@ struct Module
     unsigned int free_literals_data : 1;
 
 #ifdef JIT_NATIVE_CP
-    // End of the native code, that a native continuation pointer is before
+    // Where native code starts and ends, for native continuation pointers
+    uintptr_t native_code_start;
     uintptr_t native_code_end;
+    // See globalcontext_get_module_by_native_cp
+    Module *ATOMIC next_native_modules[NATIVE_MODULES_LEVELS];
 #endif
 
 #ifdef JIT_CONSTANTS_BEFORE_CODE
@@ -540,9 +543,9 @@ static inline const struct ExportedFunction *module_resolve_function(Module *mod
  * A native one does not tell which module it is in. It is always the module of
  * the code that returns to it: a call to a function of another module that is
  * not a tail call builds an encoded one, and a tail call encodes the one it
- * leaves to the called function (see cp_encode()). When a stack is walked, the
- * module is known from the frame before, and it can be searched for with the
- * address otherwise (see module_from_native_cp()).
+ * leaves to the called function (see cp_encode()). Where this module is not
+ * known, it is found from the address (see
+ * globalcontext_get_module_by_native_cp()).
  *
  * Both kinds have the TERM_PRIMARY_CP tag, as instructions are 4 bytes long.
  */
@@ -558,7 +561,7 @@ static inline const struct ExportedFunction *module_resolve_function(Module *mod
  */
 static inline bool module_contains_native_cp(const Module *mod, cp_t cp)
 {
-    return cp >= (uintptr_t) mod->native_code && cp < mod->native_code_end;
+    return cp >= mod->native_code_start && cp < mod->native_code_end;
 }
 #endif
 
@@ -912,8 +915,8 @@ static inline bool module_has_line_chunk(Module *mod)
  * @brief Get the module, offset, label and label offset from module start from a continuation pointer.
  *
  * @param cp continuation pointer to parse
- * @param current module of the code that returns to cp, or a guess of it. Only
- * used for native continuation pointers, NULL is fine when cp is encoded.
+ * @param current module where a native cp is likely to be, to find it faster.
+ * Can be any module or NULL.
  * @param cp_mod if not null, set to found module, or to NULL if cp is not in any
  * module, in which case nothing else is set. This is not possible for an encoded
  * one.
@@ -939,8 +942,9 @@ uint32_t module_label_code_offset(Module *mod, int label);
  * @param mod the module to set native code for
  * @param labels_count number of labels
  * @param entry_point the native entry point
+ * @param global the global context
  */
-void module_set_native_code(Module *mod, uint32_t labels_count, ModuleNativeEntryPoint entry_point);
+void module_set_native_code(Module *mod, uint32_t labels_count, ModuleNativeEntryPoint entry_point, GlobalContext *global);
 
 #ifdef JIT_CONSTANTS_BEFORE_CODE
 /**

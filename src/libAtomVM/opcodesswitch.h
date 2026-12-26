@@ -7465,7 +7465,7 @@ schedule_in:
         // a plain process is silent whatever the reason; only error (and
         // nocatch) classes are reported.
         if (x_regs[0] != LOWERCASE_EXIT_ATOM) {
-            context_dump(ctx, mod);
+            context_dump(ctx);
         }
 #endif
 
