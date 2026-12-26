@@ -3360,9 +3360,20 @@ increment_sp(
     Offset
 ) ->
     %% e is pinned: bump the register directly.
-    Code = ?ASM:addi(?E_REG, ?E_REG, Offset * ?WORD_SIZE_BYTES),
+    {Code, Regs1} =
+        case Offset * ?WORD_SIZE_BYTES of
+            Bytes when Bytes =< 2047 ->
+                {?ASM:addi(?E_REG, ?E_REG, Bytes), Regs0};
+            Bytes ->
+                %% More than the immediate of addi has
+                Temp = first_avail(jit_regs:available_regs(Regs0)),
+                {
+                    <<(?ASM:li(Temp, Bytes))/binary, (?ASM:add(?E_REG, ?E_REG, Temp))/binary>>,
+                    jit_regs:invalidate_reg(Regs0, Temp)
+                }
+        end,
     Stream1 = StreamModule:append(Stream0, Code),
-    State#state{stream = Stream1, regs = jit_regs:invalidate_y_regs(Regs0)}.
+    State#state{stream = Stream1, regs = jit_regs:invalidate_y_regs(Regs1)}.
 
 set_continuation_to_label(
     StateP,

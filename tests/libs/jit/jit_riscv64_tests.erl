@@ -452,6 +452,30 @@ increment_sp_test() ->
         >>,
     ?assertStream(riscv64, Dump, Stream).
 
+%% The immediate of addi goes up to 2047
+increment_sp_large_test_() ->
+    [
+        {integer_to_list(Words), fun() ->
+            State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+            State1 = ?BACKEND:increment_sp(State0, Words),
+            ?assertStream(riscv64, Dump, ?BACKEND:stream(State1))
+        end}
+     || {Words, Dump} <- [
+            {255, <<"   0:	7f8a0a13          	addi	s4,s4,2040">>},
+            {256, <<
+                "   0:	6f85                	lui	t6,0x1\n"
+                "   2:	800f8f9b          	addiw	t6,t6,-2048 # 0x800\n"
+                "   6:	9a7e                	add	s4,s4,t6"
+            >>},
+            % 1024 y registers and the continuation pointer
+            {1025, <<
+                "   0:	6f89                	lui	t6,0x2\n"
+                "   2:	008f8f9b          	addiw	t6,t6,8 # 0x2008\n"
+                "   6:	9a7e                	add	s4,s4,t6"
+            >>}
+        ]
+    ].
+
 call_primitive_direct_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:call_primitive_direct(State0, 7, [ctx, jit_state, 3]),
