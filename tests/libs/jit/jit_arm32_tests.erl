@@ -519,6 +519,61 @@ increment_sp_test() ->
         >>,
     ?assertStream(arm32, Dump, Stream).
 
+%% Not every multiple of 4 is a rotated byte: from 255 y registers on, the size of a
+%% frame may need two instructions. There are 1024 y registers at most.
+frame_size_test_() ->
+    Sizes = [0, 1, 253, 254, 255, 256, 257, 258, 300, 499, 500, 1000, 1023, 1024],
+    New = fun() ->
+        ?BACKEND:set_constants_counts(
+            ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)), {3, 3, 3}
+        )
+    end,
+    [
+        {
+            lists:flatten(io_lib:format("~s, ~p y registers", [Name, N])),
+            ?_assertEqual(Bytes, change_of_e(?BACKEND:stream(Emit(New(), N))))
+        }
+     || N <- Sizes,
+        {Name, Bytes, Emit} <-
+            [
+                {"deallocate", (N + 2) * 4, fun(State, _) ->
+                    ?BACKEND:increment_sp(State, N + 2)
+                end},
+                {"trim", N * 4, fun(State, _) -> ?BACKEND:increment_sp(State, N) end}
+            ] ++
+                % jit:op_allocate/5 calls the primitive for larger ones
+                [
+                    {"allocate", -(N + 2) * 4, fun ?BACKEND:allocate_frame_fast/2}
+                 || N < 500
+                ] ++
+                % the primitive pops larger ones
+                [
+                    {"call_ext_last", (N + 2) * 4, fun(State, _) ->
+                        ?BACKEND:call_ext_last_direct(State, ?PRIM_CALL_EXT_DIRECT, 1, N, [
+                            ctx, jit_state, offset, 1, 1, N
+                        ])
+                    end}
+                 || N < 1023
+                ]
+    ].
+
+%% What the add r8, r8, #imm and sub r8, r8, #imm of a code add to r8
+change_of_e(Code) ->
+    lists:sum([
+        case Op of
+            16#E288 -> rotated_byte(Imm);
+            16#E248 -> -rotated_byte(Imm)
+        end
+     || <<Instruction:32/little>> <= Code,
+        <<Op:16, 8:4, Imm:12>> <- [<<Instruction:32>>],
+        Op =:= 16#E288 orelse Op =:= 16#E248
+    ]).
+
+rotated_byte(Imm) ->
+    Rotate = 2 * (Imm bsr 8),
+    Byte = Imm band 255,
+    ((Byte bsr Rotate) bor (Byte bsl (32 - Rotate))) band 16#FFFFFFFF.
+
 if_block_test_() ->
     {setup,
         fun() ->

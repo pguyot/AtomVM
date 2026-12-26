@@ -3305,9 +3305,24 @@ increment_sp(
     Offset
 ) ->
     %% e is pinned: bump the register directly.
-    Code = jit_arm32_asm:add(al, ?E_REG, ?E_REG, Offset * 4),
+    Code = move_e_code(add, Offset * 4),
     Stream1 = StreamModule:append(Stream0, Code),
     State#state{stream = Stream1, regs = jit_regs:invalidate_y_regs(Regs0)}.
+
+%% @private
+%% Add Bytes to e, or subtract them. An instruction can only do it with a rotated
+%% byte, which the size of a frame of 255 words or more may not be: it is the sum of
+%% two of them, as there are 1024 y registers at most.
+move_e_code(Op, Bytes) ->
+    case jit_arm32_asm:encode_imm(Bytes) of
+        false ->
+            <<
+                (jit_arm32_asm:Op(al, ?E_REG, ?E_REG, Bytes band 16#3FC))/binary,
+                (jit_arm32_asm:Op(al, ?E_REG, ?E_REG, Bytes band (bnot 16#3FC)))/binary
+            >>;
+        _ ->
+            jit_arm32_asm:Op(al, ?E_REG, ?E_REG, Bytes)
+    end.
 
 set_continuation_to_label(
     StateP,
@@ -4514,7 +4529,7 @@ allocate_frame_fast(
     #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State, StackNeed
 ) ->
     Avail = jit_regs:available_regs(Regs0),
-    Bump = jit_arm32_asm:sub(al, ?E_REG, ?E_REG, (StackNeed + ?CP_SIZE_IN_TERMS) * 4),
+    Bump = move_e_code(sub, (StackNeed + ?CP_SIZE_IN_TERMS) * 4),
     %% ?CP and ?CP_MODULE are adjacent and doubleword-aligned, and so is the
     %% pair of stack slots, so one ldrd/strd moves the whole cp_t.
     ?ASSERT(element(2, ?CP) + 4 =:= element(2, ?CP_MODULE)),
@@ -4654,9 +4669,7 @@ emit_call_ext_fast_path(StateP, Index, NWords) ->
             FramePop =
                 case is_integer(NWords) andalso NWords >= 0 of
                     true ->
-                        Bump = jit_arm32_asm:add(
-                            al, ?E_REG, ?E_REG, (NWords + ?CP_SIZE_IN_TERMS) * 4
-                        ),
+                        Bump = move_e_code(add, (NWords + ?CP_SIZE_IN_TERMS) * 4),
                         %% T0/T1 still hold the resolved ModuleFunction here
                         %% (T2 is dead, which is why the fallback reuses it):
                         %% the pair must avoid them.
