@@ -111,10 +111,12 @@ typedef struct Module Module;
 // Generated code can use the return addresses of its call instructions as
 // continuation pointers. See CP_ENCODED in module.h.
 #define JIT_NATIVE_CP 1
-// The offsets it gives to primitives, for errors, have this bit set where the
-// function has no stack frame. ctx->cp is then the continuation pointer of this
-// function; it can be anything when there is a frame, that has it.
-#define JIT_OFFSET_FRAMELESS 1
+// A site (see jit_site_t) has this bit set where the function has no stack frame.
+// ctx->cp is then the continuation pointer of this function; it can be anything
+// when there is a frame, that has it.
+#define JIT_SITE_FRAMELESS 1
+// Only the module of the site is known. Generated code does not set this bit.
+#define JIT_SITE_MODULE_ONLY 2
 // Pinned-register convention: generated code keeps jit_state in x19, the
 // primitives table in x20 and ctx in x21 (callee-saved; seeded once per
 // C->native crossing by the dispatch loop). Primitives take neither a
@@ -237,9 +239,29 @@ typedef ModuleNativeEntryPoint NativeContinuation;
 
 struct SchedulerCaches;
 
+// Where generated code calls a primitive that can raise an error, for the stack
+// trace. 0 if this is not known, or if there is a stack trace already.
+#ifdef JIT_NATIVE_CP
+// The address of an instruction, which also tells the module, and the
+// JIT_SITE_... bits
+typedef uintptr_t jit_site_t;
+#else
+// An offset in the code of jit_state->module
+typedef int jit_site_t;
+#endif
+
 struct JITState
 {
+#ifdef JIT_NATIVE_CP
+    // Generated code goes from a module to another without a word to anyone:
+    // there is no current module. It is the one of the address of the code, see
+    // globalcontext_get_module_by_native_cp, and generated code gives it to the
+    // primitives that need it. This is only set for a continuation in a module
+    // that is emulated, continuation_pc; it is NULL if the continuation is native.
+    Module *emulated_module;
+#else
     Module *module;
+#endif
     union
     {
         NativeContinuation continuation;
@@ -335,42 +357,56 @@ struct JITState
 #define CTX_JS_PARAMS Context *ctx, JITState *jit_state
 #endif
 
+// Module of the code that calls, for the primitives that need it: a parameter
+// where there is no current module. MODP_ sits where the parameter followed by a
+// comma would be, and CTX_JS_MOD_PARAMS covers the primitives that have no other.
+#ifdef JIT_NATIVE_CP
+#if !defined(JIT_PINNED_CTX) || !defined(JIT_PINNED_JIT_STATE)
+#error "JIT_NATIVE_CP requires JIT_PINNED_CTX and JIT_PINNED_JIT_STATE"
+#endif
+#define MODP_ Module *current_module,
+#define CTX_JS_MOD_PARAMS Module *current_module
+#else
+#define MODP_
+#define CTX_JS_MOD_PARAMS CTX_JS_PARAMS
+#endif
+
 struct ModuleNativeInterface
 {
     // Helpers
-    Context *(*raise_error)(CTXP_ JSP_ int offset, term error_term);
+    Context *(*raise_error)(CTXP_ JSP_ jit_site_t site, term error_term);
     Context *(*do_return)(CTX_JS_PARAMS);
     Context *(*schedule_next_cp)(CTXP_ JSP_ uint32_t live_mask);
-    term (*module_get_atom_term_by_id)(JSP_ int atom_index);
-    Context *(*call_ext)(CTXP_ JSP_ int offset, int arity, int index, int n_words);
+    term (*module_get_atom_term_by_id)(JSP_ MODP_ int atom_index);
+    Context *(*call_ext)(CTXP_ JSP_ MODP_ jit_site_t site, int arity, int index, int n_words);
     bool (*allocate)(CTXP_ JSP_ uint32_t stack_need, uint32_t heap_need, uint32_t live);
-    Context *(*handle_error)(CTXP_ JSP_ int offset);
+    Context *(*handle_error)(CTXP_ JSP_ jit_site_t site);
     void (*jit_trim_live_regs)(CTXP_ uint32_t live);
-    BifImpl0 (*get_imported_bif)(JSP_ uint32_t bif);
+    BifImpl0 (*get_imported_bif)(JSP_ MODP_ uint32_t bif);
     void (*unused_9)(void); // PRIM_UNUSED_9, never called
     Context *(*terminate_context)(CTX_JS_PARAMS);
     TermCompareResult (*term_compare)(CTXP_ JSP_ term t, term other, TermCompareOpts opts);
     bool (*test_heap)(CTXP_ JSP_ uint32_t heap_need, uint32_t live);
     term (*put_list)(CTXP_ term head, term tail);
-    term (*module_load_literal)(CTXP_ JSP_ int index);
+    term (*module_load_literal)(CTXP_ JSP_ MODP_ int index);
     term (*alloc_boxed_integer_fragment)(CTXP_ avm_int64_t value);
     term (*term_alloc_tuple)(CTXP_ uint32_t size);
     bool (*send)(CTX_JS_PARAMS);
     term *(*extended_register_pointer)(CTXP_ unsigned int index);
-    Context *(*raise_error_tuple)(CTXP_ JSP_ int offset, term error_atom, term arg1);
-    term (*term_alloc_fun)(CTXP_ JSP_ uint32_t fun_index, uint32_t numfree);
-    Context *(*process_signal_messages)(CTX_JS_PARAMS);
+    Context *(*raise_error_tuple)(CTXP_ JSP_ jit_site_t site, term error_atom, term arg1);
+    term (*term_alloc_fun)(CTXP_ JSP_ MODP_ uint32_t fun_index, uint32_t numfree);
+    Context *(*process_signal_messages)(CTX_JS_MOD_PARAMS);
     term (*mailbox_peek)(CTXP_ONLY);
     void (*mailbox_remove_message)(CTXP_ONLY);
     void (*timeout)(CTXP_ONLY);
     void (*mailbox_next)(CTXP_ONLY);
     void (*cancel_timeout)(CTXP_ONLY);
     void (*clear_timeout_flag)(CTXP_ONLY);
-    Context *(*raise)(CTXP_ JSP_ term stacktrace, term exc_value);
+    Context *(*raise)(CTXP_ JSP_ MODP_ term stacktrace, term exc_value);
     Context *(*schedule_wait_cp)(CTX_JS_PARAMS);
-    Context *(*wait_timeout)(CTXP_ JSP_ term timeout, int label);
-    Context *(*wait_timeout_trap_handler)(CTXP_ JSP_ int label);
-    Context *(*call_fun)(CTXP_ JSP_ int offset, term fun, unsigned int args_count);
+    Context *(*wait_timeout)(CTXP_ JSP_ MODP_ term timeout, int label);
+    Context *(*wait_timeout_trap_handler)(CTXP_ JSP_ MODP_ int label);
+    Context *(*call_fun)(CTXP_ JSP_ jit_site_t site, term fun, unsigned int args_count);
     int (*context_get_flags)(CTXP_ int mask);
     void (*ensure_fpregs)(JSP_ONLY);
     term (*term_from_float)(CTXP_ JSP_ int fpreg);
@@ -396,15 +432,15 @@ struct ModuleNativeInterface
     int (*bitstring_insert_utf16)(term bin, size_t offset, avm_int_t c, enum BitstringFlags flags);
     bool (*bitstring_insert_utf32)(term bin, size_t offset, avm_int_t c, enum BitstringFlags flags);
     bool (*bitstring_insert_integer)(term bin, size_t offset, term value, size_t n, enum BitstringFlags flags);
-    void (*bitstring_copy_module_str)(CTXP_ JSP_ term bin, size_t offset, int str_id, size_t len);
+    void (*bitstring_copy_module_str)(CTXP_ JSP_ MODP_ term bin, size_t offset, int str_id, size_t len);
     size_t (*bitstring_copy_binary)(term t, size_t offset, term src, term size);
-    Context *(*apply)(CTXP_ JSP_ int offset, term module, term function, unsigned int arity);
+    Context *(*apply)(CTXP_ JSP_ jit_site_t site, term module, term function, unsigned int arity);
     void *(*malloc)(CTXP_ JSP_ size_t sz);
     void (*free)(void *ptr);
     term (*put_map_assoc)(CTXP_ JSP_ term src, size_t new_entries, size_t num_elements, term *kv);
     term (*bitstring_extract_float)(CTXP_ JSP_ term *match_state_ptr, size_t n, int bs_flags, int live);
     int (*module_get_fun_arity)(Module *fun_module, uint32_t fun_index);
-    bool (*bitstring_match_module_str)(CTXP_ JSP_ term bin, size_t offset, int str_id, size_t len);
+    bool (*bitstring_match_module_str)(CTXP_ JSP_ MODP_ term bin, size_t offset, int str_id, size_t len);
     term (*bitstring_get_utf8)(term src);
     term (*bitstring_get_utf16)(term src, int flags_value);
     term (*bitstring_get_utf32)(term src, int flags_value);
@@ -413,8 +449,8 @@ struct ModuleNativeInterface
     term (*term_reuse_binary)(CTXP_ term src, size_t len);
     term (*alloc_big_integer_fragment)(CTXP_ size_t digits_len, term_integer_sign_t sign);
     bool (*bitstring_insert_float)(term bin, size_t offset, term value, size_t n, enum BitstringFlags flags);
-    Context *(*raw_raise)(CTX_JS_PARAMS);
-    Context *(*raise_error_mfa)(CTXP_ JSP_ int offset, int function_atom_index, int arity);
+    Context *(*raw_raise)(CTX_JS_MOD_PARAMS);
+    Context *(*raise_error_mfa)(CTXP_ JSP_ jit_site_t site, int function_atom_index, int arity);
     void (*try_case)(CTXP_ONLY);
     size_t (*bitstring_get_tail_heap_size)(term *bs_bin_ptr, size_t bs_offset);
     term (*bitstring_create_tail)(CTXP_ term bs_bin, size_t bs_offset);
@@ -422,14 +458,14 @@ struct ModuleNativeInterface
     size_t (*bitstring_slice_heap_size)(term *bs_bin_ptr, size_t offset, size_t len_bits);
     term (*bitstring_slice)(CTXP_ term bs_bin, size_t offset, size_t len_bits);
     bool (*bitstring_is_multiple_of)(size_t bits, size_t unit);
-    uint32_t (*record_def_arity)(CTXP_ JSP_ term id, term src);
+    uint32_t (*record_def_arity)(CTXP_ JSP_ MODP_ term id, term src);
     uint32_t (*record_field_pos)(term src, term field_name);
-    term (*put_record)(CTXP_ JSP_ term id, term src, uint32_t num_pairs, term *kv);
+    term (*put_record)(CTXP_ JSP_ MODP_ term id, term src, uint32_t num_pairs, term *kv);
     uint32_t (*is_record_of)(term src, term mod_atom, term name_atom);
-    uint32_t (*is_record_accessible)(CTXP_ JSP_ term src, term scope);
+    uint32_t (*is_record_accessible)(CTXP_ JSP_ MODP_ term src, term scope);
     term (*get_record_field)(CTXP_ JSP_ uint32_t fail_label, term src, term id, term field);
-    term (*put_record_resolved)(CTXP_ JSP_ uint32_t record_index, term src, uint32_t num_pairs, term *kv);
-    BifImpl0 (*get_imported_gcbif)(CTXP_ JSP_ uint32_t live, uint32_t bif);
+    term (*put_record_resolved)(CTXP_ JSP_ MODP_ uint32_t record_index, term src, uint32_t num_pairs, term *kv);
+    BifImpl0 (*get_imported_gcbif)(CTXP_ JSP_ MODP_ uint32_t live, uint32_t bif);
     void (*set_tuple_element)(CTXP_ term tuple, uint32_t position, term value);
     size_t (*put_map_heap_need)(CTXP_ term src, size_t new_entries, size_t num_elements);
     term (*map_get_value)(CTXP_ term map, int pos);
@@ -438,8 +474,8 @@ struct ModuleNativeInterface
     // OP_CALL_FUN direct dispatch: returns the fun's native entry point with
     // bit 0 set (branch to it), or a Context * with bit 0 clear (return to
     // the scheduler loop with it).
-    uintptr_t (*call_fun_direct)(CTXP_ JSP_ int offset, term fun, unsigned int args_count);
-    uintptr_t (*call_ext_direct)(CTXP_ JSP_ int offset, int arity, int index, int n_words);
+    uintptr_t (*call_fun_direct)(CTXP_ JSP_ jit_site_t site, term fun, unsigned int args_count);
+    uintptr_t (*call_ext_direct)(CTXP_ JSP_ MODP_ jit_site_t site, int arity, int index, int n_words);
     uintptr_t (*return_direct)(CTX_JS_PARAMS);
 
     size_t (*put_map_one_heap_need)(CTXP_ term src);
@@ -456,7 +492,7 @@ struct ModuleNativeInterface
     term (*put_map_assoc_one_gc)(CTXP_ JSP_ term src, term key, term value, uint32_t live);
     term (*put_map_exact_one_gc)(CTXP_ JSP_ term src, term key, term value, uint32_t live);
 #ifdef JIT_CONSTANTS_BEFORE_CODE
-    uintptr_t (*call_import)(CTXP_ JSP_ const void *slot_field, const uint8_t *tail_site);
+    uintptr_t (*call_import)(CTXP_ JSP_ MODP_ const void *slot_field, const uint8_t *tail_site);
 #endif
 };
 

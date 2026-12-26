@@ -589,6 +589,15 @@ site_offset(MMod, MSt) ->
         false -> MMod:offset(MSt)
     end.
 
+%% What primitives expect for the offset of an opcode, for code that several
+%% opcodes share. It is not always the offset that site_offset/2 returns: some
+%% backends give the address.
+move_site_to_native_register(MMod, MSt, SiteOffset) ->
+    case erlang:function_exported(MMod, move_site_to_native_register, 2) of
+        true -> MMod:move_site_to_native_register(MSt, SiteOffset);
+        false -> MMod:move_to_native_register(MSt, SiteOffset)
+    end.
+
 enter_site(MMod, MSt, SiteOffset) ->
     case erlang:function_exported(MMod, enter_site, 2) of
         true -> MMod:enter_site(MSt, SiteOffset);
@@ -619,7 +628,7 @@ emit_pass(<<?OP_FUNC_INFO, Rest0/binary>>, MMod, MSt0, #state{tail_cache = TC} =
     {Arity, Rest3} = decode_literal(Rest2),
     ?TRACE("OP_FUNC_INFO ~p, ~p, ~p\n", [_ModuleAtomIndex, FunctionAtomIndex, Arity]),
     Offset = site_offset(MMod, MSt0),
-    {MSt1, OffsetReg} = MMod:move_to_native_register(MSt0, Offset),
+    {MSt1, OffsetReg} = move_site_to_native_register(MMod, MSt0, Offset),
     {MSt2, FunctionAtomIndexReg} = MMod:move_to_native_register(MSt1, FunctionAtomIndex),
     {MSt3, ArityReg} = MMod:move_to_native_register(MSt2, Arity),
     TailCacheKey =
@@ -8981,7 +8990,7 @@ flush_deferred_raises(MMod, MSt0) ->
                 fun({StubRef, SiteOffset, Prim, ExtraArgs}, {Cache, MStA}) ->
                     MStB = MMod:add_label(MStA, StubRef),
                     {MStC, Frame} = enter_site(MMod, MMod:reset_regs_fresh(MStB), SiteOffset),
-                    {MStD, OffsetReg} = MMod:move_to_native_register(MStC, SiteOffset),
+                    {MStD, OffsetReg} = move_site_to_native_register(MMod, MStC, SiteOffset),
                     Key = {Frame, Prim, ExtraArgs},
                     case Cache of
                         #{Key := SharedOffset} ->

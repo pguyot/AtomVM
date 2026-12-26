@@ -113,7 +113,7 @@ code_atom_offset(Counts, Index) ->
 
 %% @doc Offset from the start of the code of a field of the slot of an imported
 %% function, for the same backends: the addresses to branch to for a call and
-%% for a tail call, the module that becomes the current one, and the C function
+%% for a tail call, the module that becomes the current one (x86_64), and the C function
 %% of a BIF.
 -spec code_import_offset(
     counts(), Index :: non_neg_integer(), call | tail_call | module | function
@@ -134,11 +134,9 @@ code_literal_offset({AtomsCount, ImportsCount, LiteralsCount} = Counts, Index) w
 
 %% @doc Offset from the start of the code of what the loader knows of the module,
 %% for the same backends: its address, what continuation pointers to it start
-%% from, and the catch id of its label 0 and the size of its code, that have 32
-%% bits and are one after the other.
--spec code_module_offset(module | cp_base | code_size | catch_labels_base) -> neg_integer().
+%% from, and the catch id of its label 0, that has 32 bits.
+-spec code_module_offset(module | cp_base | catch_labels_base) -> neg_integer().
 code_module_offset(cp_base) -> -(?NATIVE_CODE_MAP_HEADER_SIZE + 8);
-code_module_offset(code_size) -> -(?NATIVE_CODE_MAP_HEADER_SIZE + 12);
 code_module_offset(catch_labels_base) -> -(?NATIVE_CODE_MAP_HEADER_SIZE + 16);
 code_module_offset(module) -> -(?NATIVE_CODE_MAP_HEADER_SIZE + 24).
 

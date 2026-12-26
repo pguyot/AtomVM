@@ -266,15 +266,15 @@ typedef struct Module Module;
  * @brief What native code reads to call a function that its module imports
  *
  * @details Native code reads one of the two addresses with acquire semantics,
- * then the module, makes it the current one, and branches to the address. This
- * is the code that import_stubs/1 of the backend emits in the module itself, that
- * calls jit_call_import, until the function is known to have native code. It is
- * the entry point of the function from then on.
+ * and branches to it. This is the code that import_stubs/1 of the backend emits in
+ * the module itself, that calls jit_call_import, until the function is known to
+ * have native code. It is the entry point of the function from then on.
  *
- * Another thread can be updating the slot: code that reads the address of the
- * function also reads its module, as the module is written first. Code that reads
- * the address of the stub reads any of the two modules, which is why the stub
- * makes its own module the current one again.
+ * On x86_64, native code also reads the module, after the address, and makes it
+ * the current one. Another thread can be updating the slot: code that reads the
+ * address of the function also reads its module, as the module is written first.
+ * Code that reads the address of the stub reads any of the two modules, which is
+ * why the stub makes its own module the current one again.
  *
  * libs/jit/src/jit_constants.erl has the same layout.
  */
@@ -300,8 +300,6 @@ struct ModuleCodeConstants
     Module *module;
     // The one of struct Module
     uint32_t catch_labels_base;
-    // Bytes of code. The tables that follow it are not included.
-    uint32_t code_size;
     // module_cp_base(module)
     uintptr_t cp_base;
 };
@@ -592,11 +590,8 @@ static inline const struct ExportedFunction *module_resolve_function(Module *mod
  *
  * A native one does not tell which module it is in, which is found from the
  * address (see globalcontext_get_module_by_native_cp()). The code that returns
- * to it does not have to: if it is in another module, the code there makes this
- * module the current one again, as it follows a call to a function of another
- * module. The code that follows a call to a function of the same module does
- * not: before such a function calls one of another module as its last call, it
- * encodes the continuation pointer it leaves to it (see cp_encode()).
+ * to it does not have to, whatever this module is: there is no current module to
+ * update (see struct JITState).
  *
  * Only call instructions make native ones, and only return instructions use
  * them, for the processor to predict the latter. A function that C code
@@ -720,28 +715,6 @@ static inline bool cp_is_native(cp_t cp)
     (void) cp;
     return false;
 #endif
-}
-
-/*
- * @brief Encodes a continuation pointer if it is in the code of the current
- * module, before another one becomes the current one: the code it points to does
- * not make its module the current one again.
- *
- * @param cp the continuation pointer, encoded or native
- * @param mod the current module
- * @return the continuation pointer for a function of another module, that has
- * native code
- */
-static inline cp_t cp_encode(cp_t cp, const Module *mod)
-{
-#ifdef JIT_NATIVE_CP
-    if (cp_is_native(cp) && module_contains_native_cp(mod, cp)) {
-        return make_cp(mod, (unsigned int) ((uintptr_t) cp - (uintptr_t) mod->native_code));
-    }
-#else
-    (void) mod;
-#endif
-    return cp;
 }
 
 /*

@@ -233,13 +233,31 @@ _Static_assert(offsetof(struct JITState, cp_base) == 0x28,
 #endif
 #endif
 
+// Module of the code that called a primitive. The functions that need it have
+// JIT_MODULE_PARAM after jit_state, and are given JIT_MODULE_ARG.
+#ifdef JIT_NATIVE_CP
+#define JIT_MODULE_PARAM , Module *current_module
+#define JIT_MODULE_ARG , current_module
+#define JIT_CURRENT_MODULE current_module
+#else
+#define JIT_MODULE_PARAM
+#define JIT_MODULE_ARG
+#define JIT_CURRENT_MODULE jit_state->module
+#endif
+
+// Set the module of the continuation.
+//
 // Keep jit_state->cp_base and jit_state->constants in sync with
 // jit_state->module wherever the executing module changes; generated code
 // builds cp values from the first one and reads the second one. With
 // JIT_CONSTANTS_BEFORE_CODE it has both at a constant distance.
 static inline void jit_state_set_module(JITState *jit_state, Module *mod)
 {
+#ifdef JIT_NATIVE_CP
+    jit_state->emulated_module = mod->native_code == NULL ? mod : NULL;
+#else
     jit_state->module = mod;
+#endif
 #ifndef JIT_CONSTANTS_BEFORE_CODE
     jit_state->cp_base = module_cp_base(mod);
 #endif
@@ -248,11 +266,32 @@ static inline void jit_state_set_module(JITState *jit_state, Module *mod)
 #endif
 }
 
-// Same, for a function of mod, which has native code, that is called.
-static inline void jit_state_call_module(Context *ctx, JITState *jit_state, Module *mod)
+#ifndef JIT_JUMPTABLE_IS_DATA
+// Whether the module of the continuation has native code
+static inline bool jit_continuation_is_native(const JITState *jit_state)
 {
-    ctx->cp = cp_encode(ctx->cp, jit_state->module);
-    jit_state_set_module(jit_state, mod);
+#ifdef JIT_NATIVE_CP
+    return jit_state->emulated_module == NULL;
+#else
+    return jit_state->module->native_code != NULL;
+#endif
+}
+#endif
+
+// Module of the continuation
+static inline Module *jit_continuation_module(Context *ctx, const JITState *jit_state)
+{
+#ifdef JIT_NATIVE_CP
+    if (UNLIKELY(jit_state->emulated_module != NULL)) {
+        return jit_state->emulated_module;
+    }
+    Module *mod = globalcontext_get_module_by_native_cp(ctx->global, (cp_t) (uintptr_t) jit_state->continuation);
+    assert(mod != NULL);
+    return mod;
+#else
+    UNUSED(ctx);
+    return jit_state->module;
+#endif
 }
 
 // Encode ctx->cp for a function that is emulated, or that may be: it has no
@@ -263,33 +302,88 @@ static void jit_encode_cp(Context *ctx)
     if (cp_is_native(ctx->cp)) {
         Module *mod = globalcontext_get_module_by_native_cp(ctx->global, ctx->cp);
         assert(mod != NULL);
-        ctx->cp = cp_encode(ctx->cp, mod);
+        ctx->cp = make_cp(mod, (unsigned int) ((uintptr_t) ctx->cp - (uintptr_t) mod->native_code));
     }
 #else
     UNUSED(ctx);
 #endif
 }
 
-#ifndef JIT_OFFSET_FRAMELESS
-#define JIT_OFFSET_FRAMELESS 0
+#ifdef JIT_NATIVE_CP
+// Site of an error of mod, if nothing else is known
+static inline jit_site_t jit_module_site(const Module *mod)
+{
+    return (uintptr_t) mod->native_code | JIT_SITE_MODULE_ONLY;
+}
+
+// Forget everything but the module of a site
+static inline jit_site_t jit_site_module_only(jit_site_t site)
+{
+    return site | JIT_SITE_MODULE_ONLY;
+}
+
+// Whether there is more than a module in a site
+static inline bool jit_site_is_known(jit_site_t site)
+{
+    return site != 0 && (site & JIT_SITE_MODULE_ONLY) == 0;
+}
+
+static inline Module *jit_site_module(Context *ctx, const JITState *jit_state, jit_site_t site)
+{
+    UNUSED(jit_state);
+    cp_t address = site & ~(jit_site_t) (JIT_SITE_FRAMELESS | JIT_SITE_MODULE_ONLY);
+    Module *mod = globalcontext_get_module_by_native_cp(ctx->global, address);
+    assert(mod != NULL);
+    return mod;
+}
+#else
+#define JIT_SITE_FRAMELESS 0
+
+static inline jit_site_t jit_module_site(const Module *mod)
+{
+    UNUSED(mod);
+    return 0;
+}
+
+static inline jit_site_t jit_site_module_only(jit_site_t site)
+{
+    UNUSED(site);
+    return 0;
+}
+
+static inline bool jit_site_is_known(jit_site_t site)
+{
+    return site != 0;
+}
+
+static inline Module *jit_site_module(Context *ctx, const JITState *jit_state, jit_site_t site)
+{
+    UNUSED(ctx);
+    UNUSED(site);
+    return jit_state->module;
+}
 #endif
 
-// Raw stack trace of an error at the offset given by generated code, which also
-// tells if the function has a stack frame. in_callee is true if the error is that
-// of a function that is called there, module_atom:function_atom/arity. Module and
-// function are UNDEFINED_ATOM for the ones of this offset.
-static term jit_create_stacktrace(Context *ctx, JITState *jit_state, int offset, bool in_callee, term module_atom, term function_atom, int arity)
+// Raw stack trace of an error at a site given by generated code, which also tells
+// if the function has a stack frame. in_callee is true if the error is that of a
+// function that is called there, module_atom:function_atom/arity. Module and
+// function are UNDEFINED_ATOM for the ones of the site.
+static term jit_create_stacktrace(Context *ctx, JITState *jit_state, jit_site_t site, bool in_callee, term module_atom, term function_atom, int arity)
 {
     enum StacktraceFrame frame = StacktraceFrameUnknown;
+    Module *mod = jit_site_module(ctx, jit_state, site);
+    size_t offset;
 #ifdef JIT_NATIVE_CP
-    if ((offset & JIT_OFFSET_FRAMELESS) != 0) {
-        frame = StacktraceFrameNone;
-    } else if (offset != 0) {
-        frame = StacktraceFramePresent;
+    if (!jit_site_is_known(site)) {
+        offset = 0;
+    } else {
+        offset = (site & ~(jit_site_t) JIT_SITE_FRAMELESS) - (uintptr_t) mod->native_code;
+        frame = (site & JIT_SITE_FRAMELESS) != 0 ? StacktraceFrameNone : StacktraceFramePresent;
     }
+#else
+    offset = site;
 #endif
-    return stacktrace_create_raw_native(ctx, jit_state->module, offset & ~JIT_OFFSET_FRAMELESS,
-        frame, in_callee, module_atom, function_atom, arity);
+    return stacktrace_create_raw_native(ctx, mod, offset, frame, in_callee, module_atom, function_atom, arity);
 }
 
 _Static_assert(offsetof(Module, module_index) == 0, "module->module_index is 0x0 in jit backends");
@@ -348,7 +442,9 @@ _Static_assert(offsetof(Context, cp) == 0xE0, "ctx->cp is 0xE0 in jit/src/jit_{a
 _Static_assert(offsetof(Context, bs) == 0xE8, "ctx->bs is 0xE8 in jit/src/jit_{aarch64,x86_64,riscv64}.erl");
 _Static_assert(offsetof(Context, bs_offset) == 0xF0, "ctx->bs_offset is 0xF0 in jit/src/jit_{aarch64,x86_64,riscv64}.erl");
 
-_Static_assert(offsetof(JITState, module) == 0x0, "jit_state->module is 0x0 in jit/src/jit_{aarch64,x86_64,riscv64}.erl");
+#ifndef JIT_NATIVE_CP
+_Static_assert(offsetof(JITState, module) == 0x0, "jit_state->module is 0x0 in jit/src/jit_{x86_64,riscv64}.erl");
+#endif
 _Static_assert(offsetof(JITState, continuation) == 0x8, "jit_state->continuation is 0x8 in jit/src/jit_{aarch64,x86_64,riscv64}.erl");
 _Static_assert(offsetof(JITState, remaining_reductions) == 0x10, "jit_state->remaining_reductions is 0x10 in jit/src/jit_{aarch64,x86_64,riscv64}.erl");
 _Static_assert(offsetof(JITState, fr) == 0x18, "jit_state->fr is 0x18 in jit/src/jit_{aarch64,x86_64,riscv64}.erl");
@@ -370,7 +466,6 @@ _Static_assert(sizeof(struct NativeCodeMapHeader) == 16, "NATIVE_CODE_MAP_HEADER
 _Static_assert(sizeof(struct ModuleCodeConstants) == 24, "MODULE_CODE_CONSTANTS_SIZE is 24 in jit/src/jit_constants.erl");
 _Static_assert(offsetof(struct ModuleCodeConstants, module) == 0, "module is the first one in jit/src/jit_constants.erl");
 _Static_assert(offsetof(struct ModuleCodeConstants, catch_labels_base) == 8, "catch_labels_base is the second one in jit/src/jit_constants.erl");
-_Static_assert(offsetof(struct ModuleCodeConstants, code_size) == 12, "code_size is after catch_labels_base in jit/src/jit_constants.erl");
 _Static_assert(offsetof(struct ModuleCodeConstants, cp_base) == 16, "cp_base is the last one in jit/src/jit_constants.erl");
 #endif
 #ifdef JIT_CONSTANTS_BEFORE_CODE
@@ -489,19 +584,19 @@ _Static_assert(sizeof(avm_float_t) == 0x8, "sizeof(avm_float_t) is 0x8 for doubl
         }                                                                       \
     }
 
-#define PROCESS_MAYBE_TRAP_RETURN_VALUE_LAST_MFA(return_value, offset, m, i, a) \
-    if (term_is_invalid_term(return_value)) {                                   \
-        if (UNLIKELY(!context_get_flags(ctx, Trap))) {                          \
-            term module_atom;                                                   \
-            term function_atom;                                                 \
-            module_get_imported_function_module_and_name_atoms(                 \
-                (m), (i), &module_atom, &function_atom);                        \
-            ctx->exception_stacktrace = jit_create_stacktrace(ctx, jit_state,   \
-                (offset), true, module_atom, function_atom, (a));               \
-            return jit_handle_error(ctx, jit_state, 0);                         \
-        } else {                                                                \
-            return jit_schedule_wait_cp(jit_return(ctx, jit_state), jit_state); \
-        }                                                                       \
+#define PROCESS_MAYBE_TRAP_RETURN_VALUE_LAST_MFA(return_value, offset, m, i, a)    \
+    if (term_is_invalid_term(return_value)) {                                      \
+        if (UNLIKELY(!context_get_flags(ctx, Trap))) {                             \
+            term module_atom;                                                      \
+            term function_atom;                                                    \
+            module_get_imported_function_module_and_name_atoms(                    \
+                (m), (i), &module_atom, &function_atom);                           \
+            ctx->exception_stacktrace = jit_create_stacktrace(ctx, jit_state,      \
+                (offset), true, module_atom, function_atom, (a));                  \
+            return jit_handle_error(ctx, jit_state, jit_site_module_only(offset)); \
+        } else {                                                                   \
+            return jit_schedule_wait_cp(jit_return(ctx, jit_state), jit_state);    \
+        }                                                                          \
     }
 
 #ifndef MIN
@@ -535,18 +630,12 @@ static void jit_trim_live_regs(Context *ctx, uint32_t live)
         live_regs_no = MAX_REG;             \
     }
 
-// Update jit_state->module and jit_state->continuation
+// Update jit_state->continuation, and its module
 static Context *jit_return(Context *ctx, JITState *jit_state)
 {
 #ifdef JIT_NATIVE_CP
     if (cp_is_native(ctx->cp)) {
-        if (!module_contains_native_cp(jit_state->module, ctx->cp)) {
-            // The code there makes its module the current one, but the process
-            // may be scheduled out first
-            Module *caller = globalcontext_get_module_by_native_cp(ctx->global, ctx->cp);
-            assert(caller != NULL);
-            jit_state_set_module(jit_state, caller);
-        }
+        jit_state->emulated_module = NULL;
         jit_state->continuation = (NativeContinuation) (uintptr_t) ctx->cp;
         return ctx;
     }
@@ -601,13 +690,13 @@ static Context *jit_terminate_context(Context *ctx, JITState *jit_state)
     return next;
 }
 
-static Context *jit_handle_error(Context *ctx, JITState *jit_state, int offset)
+static Context *jit_handle_error(Context *ctx, JITState *jit_state, jit_site_t site)
 {
-    TRACE("jit_handle_error: ctx->process_id = %" PRId32 ", offset = %d\n", ctx->process_id, offset);
-    if (offset || term_is_invalid_term(ctx->exception_stacktrace)
+    TRACE("jit_handle_error: ctx->process_id = %" PRId32 ", site = %p\n", ctx->process_id, (void *) (uintptr_t) site);
+    if (jit_site_is_known(site) || term_is_invalid_term(ctx->exception_stacktrace)
         || term_is_list(ctx->exception_stacktrace)) {
         ctx->exception_stacktrace = jit_create_stacktrace(
-            ctx, jit_state, offset, false, UNDEFINED_ATOM, UNDEFINED_ATOM, 0);
+            ctx, jit_state, site, false, UNDEFINED_ATOM, UNDEFINED_ATOM, 0);
     }
 
     // Copy exception fields to x registers
@@ -615,28 +704,28 @@ static Context *jit_handle_error(Context *ctx, JITState *jit_state, int offset)
     ctx->x[1] = ctx->exception_reason;
     ctx->x[2] = ctx->exception_stacktrace;
 
-    int target_label = context_get_catch_label(ctx, &jit_state->module);
+    Module *catch_module = NULL;
+    int target_label = context_get_catch_label(ctx, &catch_module);
     if (target_label) {
-        // context_get_catch_label writes the module pointer directly and the
-        // catch may be in another module; resync cp_base, as the catch
+        // The catch may be in another module; resync cp_base, as the catch
         // continuation can be entered through a direct branch that skips the
         // dispatcher's jit_state rebuild. A stale cp_base makes every
         // subsequent call in the handler push a cp whose module index and
         // offset belong to different modules, and the eventual return takes
         // a wild jump.
-        jit_state_set_module(jit_state, jit_state->module);
-        if (jit_state->module->native_code) {
+        jit_state_set_module(jit_state, catch_module);
+        if (catch_module->native_code) {
             // catch label is in native code. Route it through the dispatcher
             // (see continuation_via_dispatcher in jit.h): the handler reads
             // x0-x2, written to ctx->x memory above, and the dispatcher
             // crossing re-seeds the home registers from there.
-            jit_state->continuation = JIT_CONTINUATION_FOR_LABEL(jit_state->module, target_label);
+            jit_state->continuation = JIT_CONTINUATION_FOR_LABEL(catch_module, target_label);
             jit_state->continuation_via_dispatcher = true;
         } else {
 #ifndef AVM_NO_EMU
             // The catch handler is in an emulator-pinned module (its catch
             // was created by emulated execution): hand off to the emulator.
-            jit_state->continuation_pc = jit_state->module->labels[target_label];
+            jit_state->continuation_pc = catch_module->labels[target_label];
 #else
             // (catch label necessarily is native in a JIT-only build)
             assert(false);
@@ -683,56 +772,58 @@ static Context *jit_handle_error(Context *ctx, JITState *jit_state, int offset)
     return jit_terminate_context(ctx, jit_state);
 }
 
-static void set_error(Context *ctx, JITState *jit_state, int offset, term error_term)
+static void set_error(Context *ctx, JITState *jit_state, jit_site_t site, term error_term)
 {
     context_set_exception_class(ctx, ERROR_ATOM);
     ctx->exception_reason = error_term;
-    if (offset) {
+    if (jit_site_is_known(site)) {
         ctx->exception_stacktrace = jit_create_stacktrace(
-            ctx, jit_state, offset, false, UNDEFINED_ATOM, UNDEFINED_ATOM, 0);
+            ctx, jit_state, site, false, UNDEFINED_ATOM, UNDEFINED_ATOM, 0);
     } else {
         ctx->exception_stacktrace = term_invalid_term();
     }
 }
 
-static Context *jit_raise_error(Context *ctx, JITState *jit_state, int offset, term error_type_atom)
+static Context *jit_raise_error(Context *ctx, JITState *jit_state, jit_site_t site, term error_type_atom)
 {
-    TRACE("jit_raise_error: ctx->process_id = %" PRId32 ", offset = %d\n", ctx->process_id, offset);
-    set_error(ctx, jit_state, offset, error_type_atom);
-    return jit_handle_error(ctx, jit_state, 0);
+    TRACE("jit_raise_error: ctx->process_id = %" PRId32 ", site = %p\n", ctx->process_id, (void *) (uintptr_t) site);
+    set_error(ctx, jit_state, site, error_type_atom);
+    return jit_handle_error(ctx, jit_state, jit_site_module_only(site));
 }
 
 static Context *jit_raise_error_mfa(
-    Context *ctx, JITState *jit_state, int offset, int function_atom_index, int arity)
+    Context *ctx, JITState *jit_state, jit_site_t site, int function_atom_index, int arity)
 {
-    TRACE("jit_raise_error_mfa: ctx->process_id = %" PRId32 ", offset = %d\n", ctx->process_id,
-        offset);
-    term module_atom = module_get_name(jit_state->module);
-    term function_atom = module_get_atom_term_by_id(jit_state->module, function_atom_index);
+    TRACE("jit_raise_error_mfa: ctx->process_id = %" PRId32 ", site = %p\n", ctx->process_id,
+        (void *) (uintptr_t) site);
+    Module *mod = jit_site_module(ctx, jit_state, site);
+    term module_atom = module_get_name(mod);
+    term function_atom = module_get_atom_term_by_id(mod, function_atom_index);
     context_set_exception_class_use_live_flag(ctx, ERROR_ATOM);
     ctx->exception_reason = FUNCTION_CLAUSE_ATOM;
     ctx->exception_stacktrace = jit_create_stacktrace(
-        ctx, jit_state, offset, false, module_atom, function_atom, arity);
-    return jit_handle_error(ctx, jit_state, 0);
+        ctx, jit_state, site, false, module_atom, function_atom, arity);
+    return jit_handle_error(ctx, jit_state, jit_site_module_only(site));
 }
 
 // Raise undef for an unresolved external call, naming the real imported
 // Module:Function/Arity rather than the caller's module with undefined/0.
 static Context *jit_raise_undef_import(
-    Context *ctx, JITState *jit_state, int offset, int index, int arity)
+    Context *ctx, JITState *jit_state JIT_MODULE_PARAM, jit_site_t site, int index, int arity)
 {
     term module_atom, function_atom;
     module_get_imported_function_module_and_name_atoms(
-        jit_state->module, index, &module_atom, &function_atom);
+        JIT_CURRENT_MODULE, index, &module_atom, &function_atom);
     context_set_exception_class_use_live_flag(ctx, ERROR_ATOM);
     ctx->exception_reason = UNDEF_ATOM;
     ctx->exception_stacktrace = jit_create_stacktrace(
-        ctx, jit_state, offset, true, module_atom, function_atom, arity);
-    return jit_handle_error(ctx, jit_state, 0);
+        ctx, jit_state, site, true, module_atom, function_atom, arity);
+    return jit_handle_error(ctx, jit_state, jit_site_module_only(site));
 }
 
-static const struct RecordDef *jit_resolve_record_id(Context *ctx, JITState *jit_state, term id, term src)
+static const struct RecordDef *jit_resolve_record_id(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, term id, term src)
 {
+    UNUSED(jit_state);
     // Like ERTS, an update ignores id.
     if (term_is_record(src)) {
         return term_get_record_def(src);
@@ -741,7 +832,7 @@ static const struct RecordDef *jit_resolve_record_id(Context *ctx, JITState *jit
         return NULL;
     }
     if (term_is_atom(id)) {
-        return module_find_record_def(jit_state->module, id);
+        return module_find_record_def(JIT_CURRENT_MODULE, id);
     }
     if (term_is_tuple(id) && term_get_tuple_arity(id) == 2) {
         // Like ERTS, creating a record with a {Module, Name} id requires it
@@ -754,9 +845,9 @@ static const struct RecordDef *jit_resolve_record_id(Context *ctx, JITState *jit
     return NULL;
 }
 
-static uint32_t jit_record_def_arity(Context *ctx, JITState *jit_state, term id, term src)
+static uint32_t jit_record_def_arity(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, term id, term src)
 {
-    const struct RecordDef *def = jit_resolve_record_id(ctx, jit_state, id, src);
+    const struct RecordDef *def = jit_resolve_record_id(ctx, jit_state JIT_MODULE_ARG, id, src);
     if (def == NULL) {
         return 0;
     }
@@ -786,8 +877,9 @@ static uint32_t jit_is_record_of(term src, term mod_atom, term name_atom)
     return (def->module == mod_atom && def->name == name_atom) ? 1 : 0;
 }
 
-static uint32_t jit_is_record_accessible(Context *ctx, JITState *jit_state, term src, term scope)
+static uint32_t jit_is_record_accessible(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, term src, term scope)
 {
+    UNUSED(jit_state);
     UNUSED(ctx);
     if (!term_is_record(src)) {
         return 0;
@@ -796,7 +888,7 @@ static uint32_t jit_is_record_accessible(Context *ctx, JITState *jit_state, term
     if (def->is_exported) {
         return 1;
     }
-    if (scope != EXTERNAL_ATOM && module_get_name(jit_state->module) == def->module) {
+    if (scope != EXTERNAL_ATOM && module_get_name(JIT_CURRENT_MODULE) == def->module) {
         return 1;
     }
     return 0;
@@ -826,11 +918,12 @@ static term jit_get_record_field(Context *ctx, JITState *jit_state, uint32_t fai
  * return term_invalid_term() without raising, as the generated code jumps to
  * the fail label and x registers are not GC roots here.
  */
-static term jit_put_record_resolved(Context *ctx, JITState *jit_state, uint32_t record_index, term src, uint32_t num_pairs_and_fail, term *kv)
+static term jit_put_record_resolved(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, uint32_t record_index, term src, uint32_t num_pairs_and_fail, term *kv)
 {
+    UNUSED(jit_state);
     uint32_t num_pairs = num_pairs_and_fail >> 1;
     bool has_fail_label = (num_pairs_and_fail & 1) != 0;
-    Module *current_mod = jit_state->module;
+    Module *current_mod = JIT_CURRENT_MODULE;
     TERM_DEBUG_ASSERT(record_index < current_mod->records_count);
     const struct RecordDef *def = &current_mod->records_table[record_index];
 
@@ -884,11 +977,11 @@ static term jit_put_record_resolved(Context *ctx, JITState *jit_state, uint32_t 
     return dst;
 }
 
-static term jit_put_record(Context *ctx, JITState *jit_state, term id, term src, uint32_t num_pairs_and_fail, term *kv)
+static term jit_put_record(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, term id, term src, uint32_t num_pairs_and_fail, term *kv)
 {
     uint32_t num_pairs = num_pairs_and_fail >> 1;
     bool has_fail_label = (num_pairs_and_fail & 1) != 0;
-    const struct RecordDef *def = jit_resolve_record_id(ctx, jit_state, id, src);
+    const struct RecordDef *def = jit_resolve_record_id(ctx, jit_state JIT_MODULE_ARG, id, src);
     if (UNLIKELY(def == NULL)) {
         if (has_fail_label) {
             return term_invalid_term();
@@ -970,39 +1063,39 @@ static term jit_put_record(Context *ctx, JITState *jit_state, term id, term src,
     return dst;
 }
 
-static Context *jit_raise_error_tuple(Context *ctx, JITState *jit_state, int offset, term error_atom, term arg1)
+static Context *jit_raise_error_tuple(Context *ctx, JITState *jit_state, jit_site_t site, term error_atom, term arg1)
 {
-    TRACE("jit_raise_error_tuple: ctx->process_id = %" PRId32 ", offset = %d\n", ctx->process_id, offset);
+    TRACE("jit_raise_error_tuple: ctx->process_id = %" PRId32 ", site = %p\n", ctx->process_id, (void *) (uintptr_t) site);
     // We can gc as we are raising
     if (UNLIKELY(memory_ensure_free_with_roots(ctx, TUPLE_SIZE(2), 1, &arg1, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
-        set_error(ctx, jit_state, offset, OUT_OF_MEMORY_ATOM);
-        return jit_handle_error(ctx, jit_state, 0);
+        set_error(ctx, jit_state, site, OUT_OF_MEMORY_ATOM);
+        return jit_handle_error(ctx, jit_state, jit_site_module_only(site));
     }
 
     term new_error_tuple = term_alloc_tuple(2, &ctx->heap);
     term_put_tuple_element(new_error_tuple, 0, error_atom);
     term_put_tuple_element(new_error_tuple, 1, arg1);
 
-    set_error(ctx, jit_state, offset, new_error_tuple);
-    return jit_handle_error(ctx, jit_state, 0);
+    set_error(ctx, jit_state, site, new_error_tuple);
+    return jit_handle_error(ctx, jit_state, jit_site_module_only(site));
 }
 
-static Context *jit_raise(Context *ctx, JITState *jit_state, term stacktrace, term exc_value)
+static Context *jit_raise(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, term stacktrace, term exc_value)
 {
     TRACE("jit_raise: ctx->process_id = %" PRId32 "\n", ctx->process_id);
     context_set_exception_class(ctx, stacktrace_exception_class(stacktrace));
     ctx->exception_reason = exc_value;
     ctx->exception_stacktrace = stacktrace;
-    return jit_handle_error(ctx, jit_state, 0);
+    return jit_handle_error(ctx, jit_state, jit_module_site(JIT_CURRENT_MODULE));
 }
 
-static Context *jit_raw_raise(Context *ctx, JITState *jit_state)
+static Context *jit_raw_raise(Context *ctx, JITState *jit_state JIT_MODULE_PARAM)
 {
     TRACE("jit_raw_raise: ctx->process_id = %" PRId32 "\n", ctx->process_id);
     context_set_exception_class(ctx, ctx->x[0]);
     ctx->exception_reason = ctx->x[1];
     ctx->exception_stacktrace = ctx->x[2];
-    return jit_handle_error(ctx, jit_state, 0);
+    return jit_handle_error(ctx, jit_state, jit_module_site(JIT_CURRENT_MODULE));
 }
 
 // Words of fragments a process keeps before a receive, or running out of
@@ -1036,7 +1129,7 @@ static Context *jit_schedule_next_cp(Context *ctx, JITState *jit_state, uint32_t
 {
     TRACE("jit_schedule_next_cp: ctx->process_id = %" PRId32 " live_mask=0x%" PRIx32 "\n", ctx->process_id, live_mask);
     ctx->saved_function_ptr = jit_state->continuation;
-    ctx->saved_module = jit_state->module;
+    ctx->saved_module = jit_continuation_module(ctx, jit_state);
     jit_state->remaining_reductions = 0;
     // A loop may have no receive, no frame and no test_heap, but it cannot run
     // for ever without coming here.
@@ -1061,7 +1154,7 @@ static Context *jit_schedule_wait_cp(Context *ctx, JITState *jit_state)
 {
     TRACE("jit_schedule_wait_cp: ctx->process_id = %" PRId32 "\n", ctx->process_id);
     ctx->saved_function_ptr = jit_state->continuation;
-    ctx->saved_module = jit_state->module;
+    ctx->saved_module = jit_continuation_module(ctx, jit_state);
     jit_state->remaining_reductions = 0;
     return scheduler_wait(ctx);
 }
@@ -1103,14 +1196,14 @@ enum TrapAndLoadResult jit_trap_and_load(Context *ctx, Module *mod, uint32_t lab
 // pointers (4-aligned | 1).
 #define JIT_NATIVE_STAY ((Context *) 3)
 
-static Context *jit_call_ext0(Context *ctx, JITState *jit_state, int offset, int arity, int index, int n_words, bool allow_stay, const struct ExportedFunction *func)
+static Context *jit_call_ext0(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, jit_site_t site, int arity, int index, int n_words, bool allow_stay, const struct ExportedFunction *func)
 {
     TRACE("jit_call_ext: arity=%d index=%d n_words=%d\n", arity, index, n_words);
     if (func == NULL) {
-        func = module_resolve_function(jit_state->module, index, ctx->global);
+        func = module_resolve_function(JIT_CURRENT_MODULE, index, ctx->global);
     }
     if (IS_NULL_PTR(func)) {
-        return jit_raise_undef_import(ctx, jit_state, offset, index, arity);
+        return jit_raise_undef_import(ctx, jit_state JIT_MODULE_ARG, site, index, arity);
     }
 
     // Acquire pairing with the in-place ModuleFunction -> ModuleNativeFunction
@@ -1135,7 +1228,7 @@ static Context *jit_call_ext0(Context *ctx, JITState *jit_state, int offset, int
                     // like the emulator's
                     // PROCESS_MAYBE_TRAP_RETURN_VALUE_RESTORE_PC_INDEX_ARITY.
                     PROCESS_MAYBE_TRAP_RETURN_VALUE_LAST_MFA(
-                        return_value, offset, jit_state->module, index, arity);
+                        return_value, site, JIT_CURRENT_MODULE, index, arity);
                 } else {
                     // CALL_EXT_NO_DEALLOC (CALL_EXT_ONLY) or n_words >= 0
                     // (CALL_EXT_LAST) use the regular error path.
@@ -1146,7 +1239,7 @@ static Context *jit_call_ext0(Context *ctx, JITState *jit_state, int offset, int
                         ctx->cp = load_cp(ctx->e + n_words);
                         ctx->e += (n_words + CP_SIZE_IN_TERMS);
                     }
-                    PROCESS_MAYBE_TRAP_RETURN_VALUE_LAST(return_value, offset);
+                    PROCESS_MAYBE_TRAP_RETURN_VALUE_LAST(return_value, site);
                 }
             }
             ctx->x[0] = return_value;
@@ -1161,7 +1254,7 @@ static Context *jit_call_ext0(Context *ctx, JITState *jit_state, int offset, int
 
             if (ctx->heap.root->next) {
                 if (UNLIKELY(memory_ensure_free_with_roots(ctx, 0, 1, ctx->x, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
-                    return jit_raise_error(ctx, jit_state, 0, OUT_OF_MEMORY_ATOM);
+                    return jit_raise_error(ctx, jit_state, jit_site_module_only(site), OUT_OF_MEMORY_ATOM);
                 }
             }
             if (cp_is_terminate(ctx->cp)) {
@@ -1182,20 +1275,16 @@ static Context *jit_call_ext0(Context *ctx, JITState *jit_state, int offset, int
                 ctx->cp = load_cp(ctx->e + n_words);
                 ctx->e += (n_words + CP_SIZE_IN_TERMS);
             }
-            // The module also changes when the process waits for the code
-            // server, and then resumes in the called function.
-            ctx->cp = cp_encode(ctx->cp, jit_state->module);
-
             // Native case
             // return to emulated
             // jit_state->module = jump->target;
             // jit_state->continuation = jit_state->module->labels[jump->label];
 
             // JIT case
-            SMP_MODULE_LOCK(jit_state->module);
+            SMP_MODULE_LOCK(JIT_CURRENT_MODULE);
             const struct ModuleFunction *jump = EXPORTED_FUNCTION_TO_MODULE_FUNCTION(func);
             if (jump->target->native_code == NULL) {
-                SMP_MODULE_UNLOCK(jit_state->module);
+                SMP_MODULE_UNLOCK(JIT_CURRENT_MODULE);
                 jit_encode_cp(ctx);
 #ifndef AVM_NO_EMU
                 if (module_is_pinned_emu(jump->target)) {
@@ -1209,7 +1298,7 @@ static Context *jit_call_ext0(Context *ctx, JITState *jit_state, int offset, int
 #endif
                 if (UNLIKELY(jit_trap_and_load(ctx, jump->target, jump->label) != TRAP_AND_LOAD_OK)) {
                     set_error(ctx, jit_state, 0, UNDEF_ATOM);
-                    return jit_handle_error(ctx, jit_state, 0);
+                    return jit_handle_error(ctx, jit_state, jit_site_module_only(site));
                 }
                 // scheduler_wait can return this same context right away (a
                 // message made it Ready during this slice); zeroed reductions
@@ -1233,7 +1322,7 @@ static Context *jit_call_ext0(Context *ctx, JITState *jit_state, int offset, int
 #else
                 ((struct ModuleFunction *) jump)->base.type = ModuleNativeFunction;
 #endif
-                SMP_MODULE_UNLOCK(jit_state->module);
+                SMP_MODULE_UNLOCK(JIT_CURRENT_MODULE);
 
                 jit_state_set_module(jit_state, jump->target);
                 jit_state->continuation = JIT_CONTINUATION_FOR_LABEL(jump->target, target_label);
@@ -1247,7 +1336,7 @@ static Context *jit_call_ext0(Context *ctx, JITState *jit_state, int offset, int
             }
 
             const struct ModuleFunction *jump = EXPORTED_FUNCTION_TO_MODULE_FUNCTION(func);
-            jit_state_call_module(ctx, jit_state, jump->target);
+            jit_state_set_module(jit_state, jump->target);
 #ifdef JIT_JUMPTABLE_IS_DATA
             jit_state->continuation = JIT_CONTINUATION_FOR_LABEL(jump->target, jump->label);
 #else
@@ -1259,7 +1348,7 @@ static Context *jit_call_ext0(Context *ctx, JITState *jit_state, int offset, int
             if (n_words >= 0) {
                 ctx->cp = load_cp(ctx->e + n_words);
                 ctx->e += (n_words + CP_SIZE_IN_TERMS);
-                offset |= JIT_OFFSET_FRAMELESS;
+                site |= JIT_SITE_FRAMELESS;
             }
 
             const struct Bif *bif = EXPORTED_FUNCTION_TO_BIF(func);
@@ -1281,7 +1370,7 @@ static Context *jit_call_ext0(Context *ctx, JITState *jit_state, int offset, int
                     fprintf(stderr, "Invalid arity %" PRIu32 " for bif\n", (uint32_t) arity);
                     AVM_ABORT();
             }
-            PROCESS_MAYBE_TRAP_RETURN_VALUE_LAST(return_value, offset);
+            PROCESS_MAYBE_TRAP_RETURN_VALUE_LAST(return_value, site);
             ctx->x[0] = return_value;
 
             if (allow_stay && n_words == CALL_EXT_NO_DEALLOC_MFA) {
@@ -1299,7 +1388,7 @@ static Context *jit_call_ext0(Context *ctx, JITState *jit_state, int offset, int
             if (n_words >= 0) {
                 ctx->cp = load_cp(ctx->e + n_words);
                 ctx->e += (n_words + CP_SIZE_IN_TERMS);
-                offset |= JIT_OFFSET_FRAMELESS;
+                site |= JIT_SITE_FRAMELESS;
             }
 
             const struct GCBif *gcbif = EXPORTED_FUNCTION_TO_GCBIF(func);
@@ -1315,7 +1404,7 @@ static Context *jit_call_ext0(Context *ctx, JITState *jit_state, int offset, int
                     fprintf(stderr, "Invalid arity %" PRIu32 " for bif\n", (uint32_t) arity);
                     AVM_ABORT();
             }
-            PROCESS_MAYBE_TRAP_RETURN_VALUE_LAST(return_value, offset);
+            PROCESS_MAYBE_TRAP_RETURN_VALUE_LAST(return_value, site);
             ctx->x[0] = return_value;
 
             if (allow_stay && n_words == CALL_EXT_NO_DEALLOC_MFA) {
@@ -1330,15 +1419,16 @@ static Context *jit_call_ext0(Context *ctx, JITState *jit_state, int offset, int
     return ctx;
 }
 
-static Context *jit_call_ext(Context *ctx, JITState *jit_state, int offset, int arity, int index, int n_words)
+static Context *jit_call_ext(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, jit_site_t site, int arity, int index, int n_words)
 {
-    return jit_call_ext0(ctx, jit_state, offset, arity, index, n_words, false, NULL);
+    return jit_call_ext0(ctx, jit_state JIT_MODULE_ARG, site, arity, index, n_words, false, NULL);
 }
 
-static term jit_module_get_atom_term_by_id(JITState *jit_state, int atom_index)
+static term jit_module_get_atom_term_by_id(JITState *jit_state JIT_MODULE_PARAM, int atom_index)
 {
+    UNUSED(jit_state);
     TRACE("jit_module_get_atom_term_by_id: atom_index=%d\n", atom_index);
-    return module_get_atom_term_by_id(jit_state->module, atom_index);
+    return module_get_atom_term_by_id(JIT_CURRENT_MODULE, atom_index);
 }
 
 static bool jit_allocate(Context *ctx, JITState *jit_state, uint32_t stack_need, uint32_t heap_need, uint32_t live)
@@ -1356,10 +1446,11 @@ static bool jit_allocate(Context *ctx, JITState *jit_state, uint32_t stack_need,
     return true;
 }
 
-static BifImpl0 jit_get_imported_bif(JITState *jit_state, uint32_t bif)
+static BifImpl0 jit_get_imported_bif(JITState *jit_state JIT_MODULE_PARAM, uint32_t bif)
 {
+    UNUSED(jit_state);
     TRACE("jit_get_imported_bif: bif=%" PRIu32 "\n", bif);
-    const struct ExportedFunction *exported_bif = jit_state->module->imported_funcs[bif];
+    const struct ExportedFunction *exported_bif = JIT_CURRENT_MODULE->imported_funcs[bif];
     const BifImpl0 result = EXPORTED_FUNCTION_TO_BIF(exported_bif)->bif0_ptr;
     return result;
 }
@@ -1369,12 +1460,13 @@ static BifImpl0 jit_get_imported_bif(JITState *jit_state, uint32_t bif)
 // (since the BIF can trigger GC and we must drop dead extended regs first),
 // then return the BIF function pointer. Folding both into a single call avoids
 // one caller-save push/pop sequence at every gc_bif call site.
-static BifImpl0 jit_get_imported_gcbif(Context *ctx, JITState *jit_state, uint32_t live, uint32_t bif)
+static BifImpl0 jit_get_imported_gcbif(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, uint32_t live, uint32_t bif)
 {
+    UNUSED(jit_state);
     if (UNLIKELY(!list_is_empty(&ctx->extended_x_regs))) {
         destroy_extended_registers(ctx, live);
     }
-    const struct ExportedFunction *exported_bif = jit_state->module->imported_funcs[bif];
+    const struct ExportedFunction *exported_bif = JIT_CURRENT_MODULE->imported_funcs[bif];
     return EXPORTED_FUNCTION_TO_BIF(exported_bif)->bif0_ptr;
 }
 
@@ -1426,10 +1518,11 @@ static term jit_put_list(Context *ctx, term head, term tail)
     return term_list_init_prepend(list_elem, head, tail);
 }
 
-static term jit_module_load_literal(Context *ctx, JITState *jit_state, int index)
+static term jit_module_load_literal(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, int index)
 {
+    UNUSED(jit_state);
     TRACE("jit_module_load_literal: index=%d\n", index);
-    return module_load_literal(jit_state->module, index, ctx);
+    return module_load_literal(JIT_CURRENT_MODULE, index, ctx);
 }
 
 // Native code allocates stack frames without looking at the fragments of the
@@ -1593,14 +1686,15 @@ static term jit_term_alloc_tuple(Context *ctx, uint32_t size)
     return term_alloc_tuple(size, &ctx->heap);
 }
 
-static term jit_term_alloc_fun(Context *ctx, JITState *jit_state, uint32_t fun_index, uint32_t numfree)
+static term jit_term_alloc_fun(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, uint32_t fun_index, uint32_t numfree)
 {
+    UNUSED(jit_state);
     TRACE("jit_term_alloc_fun: fun_index=%" PRIu32 " numfree=%" PRIu32 "\n", fun_index, numfree);
     size_t size = numfree + BOXED_FUN_SIZE;
     term *boxed_func = memory_heap_alloc(&ctx->heap, size);
 
     boxed_func[0] = ((size - 1) << 6) | TERM_BOXED_FUN;
-    boxed_func[1] = (term) jit_state->module;
+    boxed_func[1] = (term) JIT_CURRENT_MODULE;
     boxed_func[2] = term_from_int(fun_index);
     return ((term) boxed_func) | TERM_PRIMARY_BOXED;
 }
@@ -1761,7 +1855,7 @@ static term *jit_extended_register_ptr(Context *ctx, unsigned int index)
     return &new_ext_reg->value;
 }
 
-static Context *jit_process_signal_messages(Context *ctx, JITState *jit_state)
+static Context *jit_process_signal_messages(Context *ctx, JITState *jit_state JIT_MODULE_PARAM)
 {
     TRACE("jit_process_signal_messages\n");
     MailboxMessage *signal_message = mailbox_process_outer_list(ctx);
@@ -1928,7 +2022,7 @@ static Context *jit_process_signal_messages(Context *ctx, JITState *jit_state)
         return jit_terminate_context(ctx, jit_state);
     }
     if (handle_error) {
-        Context *next = jit_handle_error(ctx, jit_state, 0);
+        Context *next = jit_handle_error(ctx, jit_state, jit_module_site(JIT_CURRENT_MODULE));
         // The receive goes on if ctx is returned
         return next == ctx ? JIT_CONTEXT_ERROR_CAUGHT : next;
     }
@@ -2009,20 +2103,20 @@ static void jit_clear_timeout_flag(Context *ctx)
     context_update_flags(ctx, ~WaitingTimeoutExpired, NoFlags);
 }
 
-static Context *jit_wait_timeout(Context *ctx, JITState *jit_state, term timeout, int label)
+static Context *jit_wait_timeout(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, term timeout, int label)
 {
     TRACE("jit_wait_timeout: timeout=%p label=%d\n", (void *) timeout, label);
     avm_int64_t t = 0;
     if (term_is_any_integer(timeout)) {
         t = term_maybe_unbox_int64(timeout);
         if (UNLIKELY(t < 0)) {
-            return jit_raise_error(ctx, jit_state, 0, TIMEOUT_VALUE_ATOM);
+            return jit_raise_error(ctx, jit_state, jit_module_site(JIT_CURRENT_MODULE), TIMEOUT_VALUE_ATOM);
         }
     } else if (UNLIKELY(timeout != INFINITY_ATOM)) {
-        return jit_raise_error(ctx, jit_state, 0, TIMEOUT_VALUE_ATOM);
+        return jit_raise_error(ctx, jit_state, jit_module_site(JIT_CURRENT_MODULE), TIMEOUT_VALUE_ATOM);
     }
 
-    Context *r = jit_process_signal_messages(ctx, jit_state);
+    Context *r = jit_process_signal_messages(ctx, jit_state JIT_MODULE_ARG);
     if (r != ctx) {
         return r;
     }
@@ -2044,7 +2138,7 @@ static Context *jit_wait_timeout(Context *ctx, JITState *jit_state, term timeout
         // If there are match clauses (loop_rec was executed), jump to
         // loop_rec to scan them.
         if (ctx->mailbox.receive_has_match_clauses && mailbox_has_next(&ctx->mailbox)) {
-            jit_state->continuation = JIT_CONTINUATION_FOR_LABEL(jit_state->module, label);
+            jit_state->continuation = JIT_CONTINUATION_FOR_LABEL(JIT_CURRENT_MODULE, label);
             return ctx;
         }
         return jit_schedule_wait_cp(ctx, jit_state);
@@ -2054,7 +2148,7 @@ static Context *jit_wait_timeout(Context *ctx, JITState *jit_state, term timeout
     return ctx;
 }
 
-static Context *jit_wait_timeout_trap_handler(Context *ctx, JITState *jit_state, int label)
+static Context *jit_wait_timeout_trap_handler(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, int label)
 {
     TRACE("jit_wait_timeout_trap_handler: label=%d\n", label);
     if (UNLIKELY(!mailbox_has_next(&ctx->mailbox))) {
@@ -2065,14 +2159,14 @@ static Context *jit_wait_timeout_trap_handler(Context *ctx, JITState *jit_state,
     }
 
     // Messages available, jump to loop_rec to scan them.
-    jit_state->continuation = JIT_CONTINUATION_FOR_LABEL(jit_state->module, label);
+    jit_state->continuation = JIT_CONTINUATION_FOR_LABEL(JIT_CURRENT_MODULE, label);
     return ctx;
 }
 
 #define MAXI(A, B) ((A > B) ? (A) : (B))
 #define MINI(A, B) ((A > B) ? (B) : (A))
 
-static Context *jit_call_fun(Context *ctx, JITState *jit_state, int offset, term fun, unsigned int args_count)
+static Context *jit_call_fun(Context *ctx, JITState *jit_state, jit_site_t site, term fun, unsigned int args_count)
 {
     TRACE("jit_call_fun: fun=%p args_count=%u\n", (void *) fun, args_count);
     // There is no tail call of a fun: cp is the one built for this call
@@ -2090,11 +2184,11 @@ static Context *jit_call_fun(Context *ctx, JITState *jit_state, int offset, term
         atom_index_t function_name = term_to_atom_index(index_or_function);
         term return_value;
         if (maybe_call_native(ctx, module_name, function_name, fun_arity, &return_value)) {
-            PROCESS_MAYBE_TRAP_RETURN_VALUE_LAST(return_value, offset);
+            PROCESS_MAYBE_TRAP_RETURN_VALUE_LAST(return_value, site);
             ctx->x[0] = return_value;
             if (ctx->heap.root->next) {
                 if (UNLIKELY(memory_ensure_free_with_roots(ctx, 0, 1, ctx->x, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
-                    return jit_raise_error(ctx, jit_state, 0, OUT_OF_MEMORY_ATOM);
+                    return jit_raise_error(ctx, jit_state, jit_site_module_only(site), OUT_OF_MEMORY_ATOM);
                 }
             }
             return jit_return(ctx, jit_state);
@@ -2102,18 +2196,18 @@ static Context *jit_call_fun(Context *ctx, JITState *jit_state, int offset, term
             fun_module = globalcontext_get_module(ctx->global, module_name);
             if (IS_NULL_PTR(fun_module)) {
                 set_error(ctx, jit_state, 0, UNDEF_ATOM);
-                return jit_handle_error(ctx, jit_state, 0);
+                return jit_handle_error(ctx, jit_state, jit_site_module_only(site));
             }
             label = module_search_exported_function(fun_module, function_name, fun_arity);
             if (UNLIKELY(label == 0)) {
                 set_error(ctx, jit_state, 0, UNDEF_ATOM);
-                return jit_handle_error(ctx, jit_state, 0);
+                return jit_handle_error(ctx, jit_state, jit_site_module_only(site));
             }
         }
     } else {
         if (term_is_atom(boxed_value[1])) {
             set_error(ctx, jit_state, 0, UNDEF_ATOM);
-            return jit_handle_error(ctx, jit_state, 0);
+            return jit_handle_error(ctx, jit_state, jit_site_module_only(site));
         }
         fun_module = (Module *) boxed_value[1];
         uint32_t fun_index = term_to_int(index_or_function);
@@ -2122,7 +2216,7 @@ static Context *jit_call_fun(Context *ctx, JITState *jit_state, int offset, term
         fun_arity = fun_arity_and_freeze - n_freeze;
     }
     if (UNLIKELY(args_count != fun_arity)) {
-        return jit_raise_error(ctx, jit_state, 0, BADARITY_ATOM);
+        return jit_raise_error(ctx, jit_state, jit_site_module_only(site), BADARITY_ATOM);
     }
     uint32_t lim_freeze = MINI(fun_arity + n_freeze, MAX_REG);
     for (uint32_t i = fun_arity; i < lim_freeze; i++) {
@@ -2136,7 +2230,7 @@ static Context *jit_call_fun(Context *ctx, JITState *jit_state, int offset, term
     if (fun_module->native_code) {
         // JIT case
         jit_state_set_module(jit_state, fun_module);
-        jit_state->continuation = JIT_CONTINUATION_FOR_LABEL(jit_state->module, label);
+        jit_state->continuation = JIT_CONTINUATION_FOR_LABEL(fun_module, label);
     } else {
 #ifndef AVM_NO_EMU
         if (module_is_pinned_emu(fun_module)) {
@@ -2151,7 +2245,7 @@ static Context *jit_call_fun(Context *ctx, JITState *jit_state, int offset, term
         // JIT case
         if (UNLIKELY(jit_trap_and_load(ctx, fun_module, label) != TRAP_AND_LOAD_OK)) {
             set_error(ctx, jit_state, 0, UNDEF_ATOM);
-            return jit_handle_error(ctx, jit_state, 0);
+            return jit_handle_error(ctx, jit_state, jit_site_module_only(site));
         }
         // See the code-server trap in jit_call_ext0: a same-context return
         // from scheduler_wait must not resume at the stale continuation.
@@ -2196,7 +2290,7 @@ static inline uintptr_t jit_direct_continuation(Context *ctx, JITState *jit_stat
     if (LIKELY(result == ctx
             && jit_state->continuation != NULL
             && jit_state->remaining_reductions > 0
-            && jit_state->module->native_code != NULL)) {
+            && jit_continuation_is_native(jit_state))) {
         if (UNLIKELY(jit_state->continuation_via_dispatcher)) {
             // Catch-handler continuation: return untagged so the call site
             // exits to the dispatcher, whose crossing re-seeds the VM x0-x3
@@ -2223,7 +2317,7 @@ static inline uintptr_t jit_direct_continuation(Context *ctx, JITState *jit_stat
 // mismatch, frozen vars beyond MAX_REG, target not native-loaded — falls
 // back to jit_call_fun, whose ctx-with-continuation results (NIF returns,
 // exported native functions) still continue directly when safe.
-static uintptr_t jit_call_fun_direct(Context *ctx, JITState *jit_state, int offset, term fun, unsigned int args_count)
+static uintptr_t jit_call_fun_direct(Context *ctx, JITState *jit_state, jit_site_t site, term fun, unsigned int args_count)
 {
     jit_state->continuation = 0;
     assert(!cp_is_native(ctx->cp));
@@ -2248,7 +2342,7 @@ static uintptr_t jit_call_fun_direct(Context *ctx, JITState *jit_state, int offs
         }
     }
 #endif
-    Context *result = jit_call_fun(ctx, jit_state, offset, fun, args_count);
+    Context *result = jit_call_fun(ctx, jit_state, site, fun, args_count);
     return jit_direct_continuation(ctx, jit_state, result);
 }
 
@@ -2265,34 +2359,39 @@ static uintptr_t jit_return_direct(Context *ctx, JITState *jit_state)
 // call, unless generated code branches to the called function by itself. Set it
 // from the offset to resume at, for a process that waits or for a function that
 // returns there, and get an offset of the call, for errors.
-static inline int jit_direct_set_cp(Context *ctx, JITState *jit_state, int offset)
+static inline jit_site_t jit_direct_set_cp(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, jit_site_t site)
 {
 #ifdef JIT_CALL_EXT_RESUME_OFFSET
-    ctx->cp = make_cp(jit_state->module, offset);
-    return offset - JIT_CALL_EXT_RESUME_OFFSET;
+#ifdef JIT_NATIVE_CP
+    UNUSED(jit_state);
+    ctx->cp = make_cp(current_module, (unsigned int) (site - (uintptr_t) current_module->native_code));
+#else
+    ctx->cp = make_cp(jit_state->module, site);
+#endif
+    return site - JIT_CALL_EXT_RESUME_OFFSET;
 #else
     UNUSED(ctx);
     UNUSED(jit_state);
-    return offset;
+    return site;
 #endif
 }
 
 // OP_CALL_EXT/OP_CALL_EXT_ONLY/OP_CALL_EXT_LAST direct dispatch: same
 // contract as call_fun_direct.
-static NOINLINE Context *jit_direct_nif_error(Context *ctx, JITState *jit_state, int offset, int index, int arity)
+static NOINLINE Context *jit_direct_nif_error(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, jit_site_t site, int index, int arity)
 {
-    offset = jit_direct_set_cp(ctx, jit_state, offset);
+    site = jit_direct_set_cp(ctx, jit_state JIT_MODULE_ARG, site);
     PROCESS_MAYBE_TRAP_RETURN_VALUE_LAST_MFA(
-        term_invalid_term(), offset, jit_state->module, index, arity);
+        term_invalid_term(), site, JIT_CURRENT_MODULE, index, arity);
     UNREACHABLE();
 }
 
 // A NIF left heap fragments (MEMORY_NO_GC allocations): consolidate them
 // before native code resumes, as jit_call_ext0 does.
-static NOINLINE Context *jit_direct_nif_fragments(Context *ctx, JITState *jit_state)
+static NOINLINE Context *jit_direct_nif_fragments(Context *ctx, JITState *jit_state, jit_site_t site)
 {
     if (UNLIKELY(memory_ensure_free_with_roots(ctx, 0, 1, ctx->x, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
-        return jit_raise_error(ctx, jit_state, 0, OUT_OF_MEMORY_ATOM);
+        return jit_raise_error(ctx, jit_state, jit_site_module_only(site), OUT_OF_MEMORY_ATOM);
     }
     return JIT_NATIVE_STAY;
 }
@@ -2300,18 +2399,18 @@ static NOINLINE Context *jit_direct_nif_fragments(Context *ctx, JITState *jit_st
 // Non-tail call of an ordinary NIF: the steps of the NIF case of
 // jit_call_ext0, without its prologue and type dispatch, which cost as much
 // as a small NIF. Out of line, its own call and prologue cost as much again.
-static JIT_INLINE_IN_SHIM uintptr_t jit_call_nif_direct(Context *ctx, JITState *jit_state, const struct ExportedFunction *func, int offset, int arity, int index)
+static JIT_INLINE_IN_SHIM uintptr_t jit_call_nif_direct(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, const struct ExportedFunction *func, jit_site_t site, int arity, int index)
 {
     ctx->nif_call_arity = arity;
     term result = EXPORTED_FUNCTION_TO_NIF(func)->nif_ptr(ctx, arity, ctx->x);
     ctx->nif_call_arity = 0;
     if (UNLIKELY(term_is_invalid_term(result))) {
-        Context *failed = jit_direct_nif_error(ctx, jit_state, offset, index, arity);
+        Context *failed = jit_direct_nif_error(ctx, jit_state JIT_MODULE_ARG, site, index, arity);
         return jit_direct_continuation(ctx, jit_state, failed);
     }
     ctx->x[0] = result;
     if (UNLIKELY(ctx->heap.root->next != NULL)) {
-        Context *consolidated = jit_direct_nif_fragments(ctx, jit_state);
+        Context *consolidated = jit_direct_nif_fragments(ctx, jit_state, site);
         if (consolidated != JIT_NATIVE_STAY) {
             return jit_direct_continuation(ctx, jit_state, consolidated);
         }
@@ -2324,26 +2423,26 @@ static JIT_INLINE_IN_SHIM uintptr_t jit_call_nif_direct(Context *ctx, JITState *
 
 // Error or trap of a NIF tail call: the generic path's handling for
 // call_ext_only and call_ext_last, which has no MFA to add.
-static NOINLINE Context *jit_direct_nif_last_error(Context *ctx, JITState *jit_state, int offset, int n_words)
+static NOINLINE Context *jit_direct_nif_last_error(Context *ctx, JITState *jit_state, jit_site_t site, int n_words)
 {
     if (n_words >= 0 && context_get_flags(ctx, Trap)) {
         ctx->cp = load_cp(ctx->e + n_words);
         ctx->e += (n_words + CP_SIZE_IN_TERMS);
     }
-    PROCESS_MAYBE_TRAP_RETURN_VALUE_LAST(term_invalid_term(), offset);
+    PROCESS_MAYBE_TRAP_RETURN_VALUE_LAST(term_invalid_term(), site);
     UNREACHABLE();
 }
 
 // Tail call of a NIF (call_ext_only, or call_ext_last with n_words to
 // deallocate): the steps of the NIF case of jit_call_ext0, returning to the
 // caller's continuation.
-static inline __attribute__((always_inline)) uintptr_t jit_call_nif_last_direct(Context *ctx, JITState *jit_state, const struct ExportedFunction *func, int offset, int arity, int n_words)
+static inline __attribute__((always_inline)) uintptr_t jit_call_nif_last_direct(Context *ctx, JITState *jit_state, const struct ExportedFunction *func, jit_site_t site, int arity, int n_words)
 {
     ctx->nif_call_arity = arity;
     term result = EXPORTED_FUNCTION_TO_NIF(func)->nif_ptr(ctx, arity, ctx->x);
     ctx->nif_call_arity = 0;
     if (UNLIKELY(term_is_invalid_term(result))) {
-        Context *failed = jit_direct_nif_last_error(ctx, jit_state, offset, n_words);
+        Context *failed = jit_direct_nif_last_error(ctx, jit_state, site, n_words);
         return jit_direct_continuation(ctx, jit_state, failed);
     }
     ctx->x[0] = result;
@@ -2353,7 +2452,7 @@ static inline __attribute__((always_inline)) uintptr_t jit_call_nif_last_direct(
         ctx->e += (n_words + CP_SIZE_IN_TERMS);
     }
     if (UNLIKELY(ctx->heap.root->next != NULL)) {
-        Context *consolidated = jit_direct_nif_fragments(ctx, jit_state);
+        Context *consolidated = jit_direct_nif_fragments(ctx, jit_state, site);
         if (consolidated != JIT_NATIVE_STAY) {
             return jit_direct_continuation(ctx, jit_state, consolidated);
         }
@@ -2387,23 +2486,23 @@ static inline const struct ExportedFunction *jit_imported_function(const Module 
 // and ESTONE's bif_dispatch, made of leaf NIF calls, got 3 to 9% slower.
 // Tail calls pay no extra call for it: this replaces the call to
 // jit_call_ext0.
-static NOINLINE uintptr_t jit_call_ext_last_direct(Context *ctx, JITState *jit_state, int offset, int arity, int index, int n_words)
+static NOINLINE uintptr_t jit_call_ext_last_direct(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, jit_site_t site, int arity, int index, int n_words)
 {
     enum FunctionType type;
-    const struct ExportedFunction *func = jit_imported_function(jit_state->module, index, &type);
+    const struct ExportedFunction *func = jit_imported_function(JIT_CURRENT_MODULE, index, &type);
     if ((type == LeafNIFFunctionType || type == NIFFunctionType) && ctx->heap.root->next == NULL) {
-        return jit_call_nif_last_direct(ctx, jit_state, func, offset, arity, n_words);
+        return jit_call_nif_last_direct(ctx, jit_state, func, site, arity, n_words);
     }
     if (type == UnresolvedFunctionCall) {
         func = NULL;
     }
-    Context *result = jit_call_ext0(ctx, jit_state, offset, arity, index, n_words, true, func);
+    Context *result = jit_call_ext0(ctx, jit_state JIT_MODULE_ARG, site, arity, index, n_words, true, func);
     return jit_direct_continuation(ctx, jit_state, result);
 }
 
 // Every call_ext goes through jit_call_ext_direct_pin: this must stay
 // inlined in it, which the NIF branch would otherwise prevent.
-static JIT_INLINE_IN_SHIM uintptr_t jit_call_ext_direct(Context *ctx, JITState *jit_state, int offset, int arity, int index, int n_words)
+static JIT_INLINE_IN_SHIM uintptr_t jit_call_ext_direct(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, jit_site_t site, int arity, int index, int n_words)
 {
     jit_state->continuation = 0;
     const struct ExportedFunction *func = NULL;
@@ -2416,10 +2515,10 @@ static JIT_INLINE_IN_SHIM uintptr_t jit_call_ext_direct(Context *ctx, JITState *
     // first, and leaf calls 6% slower.
     if (n_words == CALL_EXT_NO_DEALLOC_MFA) {
         enum FunctionType type;
-        func = jit_imported_function(jit_state->module, index, &type);
+        func = jit_imported_function(JIT_CURRENT_MODULE, index, &type);
         if ((type == LeafNIFFunctionType || type == NIFFunctionType) && ctx->heap.root->next == NULL) {
             if (type == NIFFunctionType) {
-                return jit_call_nif_direct(ctx, jit_state, func, offset, arity, index);
+                return jit_call_nif_direct(ctx, jit_state JIT_MODULE_ARG, func, site, arity, index);
             }
 #ifndef NDEBUG
             HeapFragment *saved_root = ctx->heap.root;
@@ -2434,7 +2533,7 @@ static JIT_INLINE_IN_SHIM uintptr_t jit_call_ext_direct(Context *ctx, JITState *
             assert(jit_state->remaining_reductions == saved_reductions);
             assert(!context_get_flags(ctx, Trap));
             if (UNLIKELY(term_is_invalid_term(result))) {
-                Context *failed = jit_direct_nif_error(ctx, jit_state, offset, index, arity);
+                Context *failed = jit_direct_nif_error(ctx, jit_state JIT_MODULE_ARG, site, index, arity);
                 return jit_direct_continuation(ctx, jit_state, failed);
             }
             ctx->x[0] = result;
@@ -2443,11 +2542,11 @@ static JIT_INLINE_IN_SHIM uintptr_t jit_call_ext_direct(Context *ctx, JITState *
         if (type == UnresolvedFunctionCall) {
             func = NULL;
         }
-        offset = jit_direct_set_cp(ctx, jit_state, offset);
+        site = jit_direct_set_cp(ctx, jit_state JIT_MODULE_ARG, site);
     } else {
-        return jit_call_ext_last_direct(ctx, jit_state, offset, arity, index, n_words);
+        return jit_call_ext_last_direct(ctx, jit_state JIT_MODULE_ARG, site, arity, index, n_words);
     }
-    Context *result = jit_call_ext0(ctx, jit_state, offset, arity, index, n_words, true, func);
+    Context *result = jit_call_ext0(ctx, jit_state JIT_MODULE_ARG, site, arity, index, n_words, true, func);
     if (result == JIT_NATIVE_STAY) {
         return (uintptr_t) JIT_NATIVE_STAY;
     }
@@ -2512,9 +2611,9 @@ static inline void jit_update_import_slot(Module *mod, struct ImportSlot *slot, 
 // called function never returns, as described in
 // https://github.com/erlang/otp/issues/7152: native code does not remove anything
 // from the stack then.
-static JIT_INLINE_IN_SHIM uintptr_t jit_call_import(Context *ctx, JITState *jit_state, const void *slot_field, const uint8_t *tail_site)
+static JIT_INLINE_IN_SHIM uintptr_t jit_call_import(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, const void *slot_field, const uint8_t *tail_site)
 {
-    Module *mod = jit_state->module;
+    Module *mod = JIT_CURRENT_MODULE;
     int index = ((uintptr_t) slot_field - (uintptr_t) mod->import_slots) / sizeof(struct ImportSlot);
     struct ImportSlot *slot = &mod->import_slots[index];
     int arity = slot->arity;
@@ -2528,11 +2627,11 @@ static JIT_INLINE_IN_SHIM uintptr_t jit_call_import(Context *ctx, JITState *jit_
 #ifdef JIT_NATIVE_CP
         cp_t return_address = ctx->cp;
         assert(module_contains_native_cp(mod, return_address));
-        int resume_offset = (uintptr_t) return_address - (uintptr_t) mod->native_code;
+        jit_site_t resume_site = (jit_site_t) return_address;
 #else
-        int resume_offset = cp_to_offset(ctx->cp);
+        jit_site_t resume_site = cp_to_offset(ctx->cp);
 #endif
-        result = jit_call_ext_direct(ctx, jit_state, resume_offset, arity, index, CALL_EXT_NO_DEALLOC_MFA);
+        result = jit_call_ext_direct(ctx, jit_state JIT_MODULE_ARG, resume_site, arity, index, CALL_EXT_NO_DEALLOC_MFA);
         if (LIKELY(result == (uintptr_t) JIT_NATIVE_STAY)) {
             // A NIF or a BIF: the slot remains the same
 #ifdef JIT_NATIVE_CP
@@ -2541,22 +2640,26 @@ static JIT_INLINE_IN_SHIM uintptr_t jit_call_import(Context *ctx, JITState *jit_
             ctx->cp = return_address;
             return result;
 #else
-            return JIT_DIRECT_TAGGED(jit_state, (uintptr_t) mod->native_code + resume_offset);
+            return JIT_DIRECT_TAGGED(jit_state, (uintptr_t) mod->native_code + resume_site);
 #endif
         }
     } else {
-        uint32_t site;
-        memcpy(&site, tail_site, sizeof(site));
-        int frame_size = site >> 1;
-        int offset = (uintptr_t) tail_site - (uintptr_t) mod->native_code - JIT_CALL_EXT_RESUME_OFFSET;
-        if (site & 1) {
-            offset |= JIT_OFFSET_FRAMELESS;
+        uint32_t frame;
+        memcpy(&frame, tail_site, sizeof(frame));
+        int frame_size = frame >> 1;
+#ifdef JIT_NATIVE_CP
+        jit_site_t site = (jit_site_t) tail_site - JIT_CALL_EXT_RESUME_OFFSET;
+#else
+        jit_site_t site = (uintptr_t) tail_site - (uintptr_t) mod->native_code - JIT_CALL_EXT_RESUME_OFFSET;
+#endif
+        if (frame & 1) {
+            site |= JIT_SITE_FRAMELESS;
         }
         ctx->e -= frame_size;
         // The code has read the return address from the frame
-        assert(frame_size == 0 || cp_encode(load_cp(ctx->e + frame_size - CP_SIZE_IN_TERMS), mod) == ctx->cp);
+        assert(frame_size == 0 || load_cp(ctx->e + frame_size - CP_SIZE_IN_TERMS) == ctx->cp);
         jit_state->continuation = 0;
-        result = jit_call_ext_last_direct(ctx, jit_state, offset, arity, index,
+        result = jit_call_ext_last_direct(ctx, jit_state JIT_MODULE_ARG, site, arity, index,
             frame_size > 0 ? frame_size - CP_SIZE_IN_TERMS : CALL_EXT_NO_DEALLOC);
 #ifdef JIT_NATIVE_CP
         // The caller resumes, where ctx->cp says. A result with bit 0 clear is
@@ -3079,13 +3182,14 @@ static bool jit_bitstring_insert_float(term bin, size_t offset, term value, size
     }
 }
 
-static void jit_bitstring_copy_module_str(Context *ctx, JITState *jit_state, term bin, size_t offset, int str_id, size_t len)
+static void jit_bitstring_copy_module_str(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, term bin, size_t offset, int str_id, size_t len)
 {
+    UNUSED(jit_state);
     TRACE("jit_bitstring_copy_module_str: bin=%p offset=%d str_id=%d len=%d\n", (void *) bin, (int) offset, str_id, (int) len);
     UNUSED(ctx);
     uint8_t *dst = (uint8_t *) term_binary_data(bin);
     size_t remaining = 0;
-    const uint8_t *str = module_get_str(jit_state->module, str_id, &remaining);
+    const uint8_t *str = module_get_str(JIT_CURRENT_MODULE, str_id, &remaining);
     bitstring_copy_bits(dst, offset, str, len);
 }
 
@@ -3102,7 +3206,7 @@ static size_t jit_bitstring_copy_binary(term t, size_t offset, term src, term si
     return copy_bits;
 }
 
-static Context *jit_apply(Context *ctx, JITState *jit_state, int offset, term module, term function, unsigned int arity)
+static Context *jit_apply(Context *ctx, JITState *jit_state, jit_site_t site, term module, term function, unsigned int arity)
 {
     TRACE("jit_apply: module=%p function=%p arity=%u\n", (void *) module, (void *) function, arity);
     atom_index_t module_name = term_to_atom_index(module);
@@ -3114,22 +3218,19 @@ static Context *jit_apply(Context *ctx, JITState *jit_state, int offset, term mo
     switch (apply_resolve_cached(ctx, jit_state->caches, module_name, function_name, arity, &native, &target_module, &target_label)) {
         case ApplyResolvedNative: {
             term native_return = native_call_invoke(ctx, native, arity);
-            PROCESS_MAYBE_TRAP_RETURN_VALUE_LAST(native_return, offset);
+            PROCESS_MAYBE_TRAP_RETURN_VALUE_LAST(native_return, site);
             ctx->x[0] = native_return;
             if (ctx->heap.root->next) {
                 if (UNLIKELY(memory_ensure_free_with_roots(ctx, 0, 1, ctx->x, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
-                    return jit_raise_error(ctx, jit_state, 0, OUT_OF_MEMORY_ATOM);
+                    return jit_raise_error(ctx, jit_state, jit_site_module_only(site), OUT_OF_MEMORY_ATOM);
                 }
             }
             return jit_return(ctx, jit_state);
         }
         case ApplyResolvedModule: {
-            // As in jit_call_ext0, including when the process waits for the
-            // code server.
-            ctx->cp = cp_encode(ctx->cp, jit_state->module);
             if (target_module->native_code) {
                 jit_state_set_module(jit_state, target_module);
-                jit_state->continuation = JIT_CONTINUATION_FOR_LABEL(jit_state->module, target_label);
+                jit_state->continuation = JIT_CONTINUATION_FOR_LABEL(target_module, target_label);
                 return ctx;
             }
             jit_encode_cp(ctx);
@@ -3146,7 +3247,7 @@ static Context *jit_apply(Context *ctx, JITState *jit_state, int offset, term mo
             // JIT case
             if (UNLIKELY(jit_trap_and_load(ctx, target_module, target_label) != TRAP_AND_LOAD_OK)) {
                 set_error(ctx, jit_state, 0, UNDEF_ATOM);
-                return jit_handle_error(ctx, jit_state, 0);
+                return jit_handle_error(ctx, jit_state, jit_site_module_only(site));
             }
             // See the code-server trap in jit_call_ext0: a same-context return
             // from scheduler_wait must not resume at the stale continuation.
@@ -3155,7 +3256,7 @@ static Context *jit_apply(Context *ctx, JITState *jit_state, int offset, term mo
         }
         default: {
             set_error(ctx, jit_state, 0, UNDEF_ATOM);
-            return jit_handle_error(ctx, jit_state, 0);
+            return jit_handle_error(ctx, jit_state, jit_site_module_only(site));
         }
     }
 }
@@ -3714,11 +3815,12 @@ static int jit_module_get_fun_arity(Module *fun_module, uint32_t fun_index)
     return fun_arity_and_freeze - fun_n_freeze;
 }
 
-static bool jit_bitstring_match_module_str(Context *ctx, JITState *jit_state, term bs_bin, size_t bs_offset, int str_id, size_t bits)
+static bool jit_bitstring_match_module_str(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, term bs_bin, size_t bs_offset, int str_id, size_t bits)
 {
+    UNUSED(jit_state);
     UNUSED(ctx);
     size_t remaining = 0;
-    const uint8_t *str = module_get_str(jit_state->module, str_id, &remaining);
+    const uint8_t *str = module_get_str(JIT_CURRENT_MODULE, str_id, &remaining);
 
     size_t capacity_bits = term_bit_size(bs_bin);
     if (bs_offset > capacity_bits || capacity_bits - bs_offset < MIN(remaining * 8, bits)) {
@@ -3885,35 +3987,16 @@ static void jit_set_tuple_element(Context *ctx, term tuple, uint32_t position, t
 // use the profile, and reserve the pinned registers in the build that
 // generates it, including when linking with LTO: on aarch64,
 // -ffixed-x19 -ffixed-x21.
-#if defined(JIT_NATIVE_CP) && !defined(NDEBUG)
-// The current module must be the one of the code that called the shim. After a
-// tail call, the return address is not in the code of a module.
-static NOINLINE void jit_assert_current_module(const Context *ctx, const JITState *jit_state, const void *return_address)
-{
-    Module *mod = globalcontext_get_module_by_native_cp(ctx->global, (cp_t) (uintptr_t) return_address);
-    if (UNLIKELY(mod != NULL && mod != jit_state->module)) {
-        fprintf(stderr, "current module is %i, but %p is in %i\n", jit_state->module->module_index, return_address, mod->module_index);
-        AVM_ABORT();
-    }
-}
-#define JS_READ()                                                   \
-    register JITState *jit_state __asm__(JIT_PINNED_JIT_STATE_REG); \
-    register Context *current_ctx __asm__(JIT_PINNED_CTX_REG);      \
-    __asm__ volatile(""                                             \
-                     : "=r"(jit_state), "=r"(current_ctx));         \
-    jit_assert_current_module(current_ctx, jit_state, __builtin_return_address(0))
-#else
 #define JS_READ()                                                   \
     register JITState *jit_state __asm__(JIT_PINNED_JIT_STATE_REG); \
     __asm__ volatile(""                                             \
                      : "=r"(jit_state))
-#endif
 #define CTX_READ()                                     \
     register Context *ctx __asm__(JIT_PINNED_CTX_REG); \
     __asm__ volatile(""                                \
                      : "=r"(ctx))
 
-static JIT_ENTRY_SHIM Context *jit_raise_error_pin(int a1, term a2)
+static JIT_ENTRY_SHIM Context *jit_raise_error_pin(jit_site_t a1, term a2)
 {
     CTX_READ();
     JS_READ();
@@ -3934,11 +4017,11 @@ static JIT_ENTRY_SHIM Context *jit_schedule_next_cp_pin(uint32_t a1)
     return jit_schedule_next_cp(ctx, jit_state, a1);
 }
 
-static JIT_ENTRY_SHIM Context *jit_call_ext_pin(int a1, int a2, int a3, int a4)
+static JIT_ENTRY_SHIM Context *jit_call_ext_pin(MODP_ jit_site_t a1, int a2, int a3, int a4)
 {
     CTX_READ();
     JS_READ();
-    return jit_call_ext(ctx, jit_state, a1, a2, a3, a4);
+    return jit_call_ext(ctx, jit_state JIT_MODULE_ARG, a1, a2, a3, a4);
 }
 
 static JIT_ENTRY_SHIM bool jit_allocate_pin(uint32_t a1, uint32_t a2, uint32_t a3)
@@ -3948,7 +4031,7 @@ static JIT_ENTRY_SHIM bool jit_allocate_pin(uint32_t a1, uint32_t a2, uint32_t a
     return jit_allocate(ctx, jit_state, a1, a2, a3);
 }
 
-static JIT_ENTRY_SHIM Context *jit_handle_error_pin(int a1)
+static JIT_ENTRY_SHIM Context *jit_handle_error_pin(jit_site_t a1)
 {
     CTX_READ();
     JS_READ();
@@ -3976,11 +4059,11 @@ static JIT_ENTRY_SHIM bool jit_test_heap_pin(uint32_t a1, uint32_t a2)
     return jit_test_heap(ctx, jit_state, a1, a2);
 }
 
-static JIT_ENTRY_SHIM term jit_module_load_literal_pin(int a1)
+static JIT_ENTRY_SHIM term jit_module_load_literal_pin(MODP_ int a1)
 {
     CTX_READ();
     JS_READ();
-    return jit_module_load_literal(ctx, jit_state, a1);
+    return jit_module_load_literal(ctx, jit_state JIT_MODULE_ARG, a1);
 }
 
 static JIT_ENTRY_SHIM bool jit_send_pin(void)
@@ -3990,32 +4073,32 @@ static JIT_ENTRY_SHIM bool jit_send_pin(void)
     return jit_send(ctx, jit_state);
 }
 
-static JIT_ENTRY_SHIM Context *jit_raise_error_tuple_pin(int a1, term a2, term a3)
+static JIT_ENTRY_SHIM Context *jit_raise_error_tuple_pin(jit_site_t a1, term a2, term a3)
 {
     CTX_READ();
     JS_READ();
     return jit_raise_error_tuple(ctx, jit_state, a1, a2, a3);
 }
 
-static JIT_ENTRY_SHIM term jit_term_alloc_fun_pin(uint32_t a1, uint32_t a2)
+static JIT_ENTRY_SHIM term jit_term_alloc_fun_pin(MODP_ uint32_t a1, uint32_t a2)
 {
     CTX_READ();
     JS_READ();
-    return jit_term_alloc_fun(ctx, jit_state, a1, a2);
+    return jit_term_alloc_fun(ctx, jit_state JIT_MODULE_ARG, a1, a2);
 }
 
-static JIT_ENTRY_SHIM Context *jit_process_signal_messages_pin(void)
+static JIT_ENTRY_SHIM Context *jit_process_signal_messages_pin(CTX_JS_MOD_PARAMS)
 {
     CTX_READ();
     JS_READ();
-    return jit_process_signal_messages(ctx, jit_state);
+    return jit_process_signal_messages(ctx, jit_state JIT_MODULE_ARG);
 }
 
-static JIT_ENTRY_SHIM Context *jit_raise_pin(term a1, term a2)
+static JIT_ENTRY_SHIM Context *jit_raise_pin(MODP_ term a1, term a2)
 {
     CTX_READ();
     JS_READ();
-    return jit_raise(ctx, jit_state, a1, a2);
+    return jit_raise(ctx, jit_state JIT_MODULE_ARG, a1, a2);
 }
 
 static JIT_ENTRY_SHIM Context *jit_schedule_wait_cp_pin(void)
@@ -4025,21 +4108,21 @@ static JIT_ENTRY_SHIM Context *jit_schedule_wait_cp_pin(void)
     return jit_schedule_wait_cp(ctx, jit_state);
 }
 
-static JIT_ENTRY_SHIM Context *jit_wait_timeout_pin(term a1, int a2)
+static JIT_ENTRY_SHIM Context *jit_wait_timeout_pin(MODP_ term a1, int a2)
 {
     CTX_READ();
     JS_READ();
-    return jit_wait_timeout(ctx, jit_state, a1, a2);
+    return jit_wait_timeout(ctx, jit_state JIT_MODULE_ARG, a1, a2);
 }
 
-static JIT_ENTRY_SHIM Context *jit_wait_timeout_trap_handler_pin(int a1)
+static JIT_ENTRY_SHIM Context *jit_wait_timeout_trap_handler_pin(MODP_ int a1)
 {
     CTX_READ();
     JS_READ();
-    return jit_wait_timeout_trap_handler(ctx, jit_state, a1);
+    return jit_wait_timeout_trap_handler(ctx, jit_state JIT_MODULE_ARG, a1);
 }
 
-static JIT_ENTRY_SHIM Context *jit_call_fun_pin(int a1, term a2, unsigned int a3)
+static JIT_ENTRY_SHIM Context *jit_call_fun_pin(jit_site_t a1, term a2, unsigned int a3)
 {
     CTX_READ();
     JS_READ();
@@ -4081,14 +4164,14 @@ static JIT_ENTRY_SHIM int jit_decode_flags_list_pin(term a1)
     return jit_decode_flags_list(ctx, jit_state, a1);
 }
 
-static JIT_ENTRY_SHIM void jit_bitstring_copy_module_str_pin(term a1, size_t a2, int a3, size_t a4)
+static JIT_ENTRY_SHIM void jit_bitstring_copy_module_str_pin(MODP_ term a1, size_t a2, int a3, size_t a4)
 {
     CTX_READ();
     JS_READ();
-    jit_bitstring_copy_module_str(ctx, jit_state, a1, a2, a3, a4);
+    jit_bitstring_copy_module_str(ctx, jit_state JIT_MODULE_ARG, a1, a2, a3, a4);
 }
 
-static JIT_ENTRY_SHIM Context *jit_apply_pin(int a1, term a2, term a3, unsigned int a4)
+static JIT_ENTRY_SHIM Context *jit_apply_pin(jit_site_t a1, term a2, term a3, unsigned int a4)
 {
     CTX_READ();
     JS_READ();
@@ -4109,82 +4192,82 @@ static JIT_ENTRY_SHIM term jit_put_map_assoc_pin(term a1, size_t a2, size_t a3, 
     return jit_put_map_assoc(ctx, jit_state, a1, a2, a3, a4);
 }
 
-static JIT_ENTRY_SHIM bool jit_bitstring_match_module_str_pin(term a1, size_t a2, int a3, size_t a4)
+static JIT_ENTRY_SHIM bool jit_bitstring_match_module_str_pin(MODP_ term a1, size_t a2, int a3, size_t a4)
 {
     CTX_READ();
     JS_READ();
-    return jit_bitstring_match_module_str(ctx, jit_state, a1, a2, a3, a4);
+    return jit_bitstring_match_module_str(ctx, jit_state JIT_MODULE_ARG, a1, a2, a3, a4);
 }
 
-static JIT_ENTRY_SHIM Context *jit_raw_raise_pin(void)
+static JIT_ENTRY_SHIM Context *jit_raw_raise_pin(CTX_JS_MOD_PARAMS)
 {
     CTX_READ();
     JS_READ();
-    return jit_raw_raise(ctx, jit_state);
+    return jit_raw_raise(ctx, jit_state JIT_MODULE_ARG);
 }
 
-static JIT_ENTRY_SHIM Context *jit_raise_error_mfa_pin(int a1, int a2, int a3)
+static JIT_ENTRY_SHIM Context *jit_raise_error_mfa_pin(jit_site_t a1, int a2, int a3)
 {
     CTX_READ();
     JS_READ();
     return jit_raise_error_mfa(ctx, jit_state, a1, a2, a3);
 }
 
-static JIT_ENTRY_SHIM uint32_t jit_record_def_arity_pin(term a1, term a2)
+static JIT_ENTRY_SHIM uint32_t jit_record_def_arity_pin(MODP_ term a1, term a2)
 {
     CTX_READ();
     JS_READ();
-    return jit_record_def_arity(ctx, jit_state, a1, a2);
+    return jit_record_def_arity(ctx, jit_state JIT_MODULE_ARG, a1, a2);
 }
 
-static JIT_ENTRY_SHIM term jit_put_record_pin(term a1, term a2, uint32_t a3, term *a4)
+static JIT_ENTRY_SHIM term jit_put_record_pin(MODP_ term a1, term a2, uint32_t a3, term *a4)
 {
     CTX_READ();
     JS_READ();
-    return jit_put_record(ctx, jit_state, a1, a2, a3, a4);
+    return jit_put_record(ctx, jit_state JIT_MODULE_ARG, a1, a2, a3, a4);
 }
 
-static JIT_ENTRY_SHIM uint32_t jit_is_record_accessible_pin(term a1, term a2)
+static JIT_ENTRY_SHIM uint32_t jit_is_record_accessible_pin(MODP_ term a1, term a2)
 {
     CTX_READ();
     JS_READ();
-    return jit_is_record_accessible(ctx, jit_state, a1, a2);
+    return jit_is_record_accessible(ctx, jit_state JIT_MODULE_ARG, a1, a2);
 }
 
-static JIT_ENTRY_SHIM term jit_put_record_resolved_pin(uint32_t a1, term a2, uint32_t a3, term *a4)
+static JIT_ENTRY_SHIM term jit_put_record_resolved_pin(MODP_ uint32_t a1, term a2, uint32_t a3, term *a4)
 {
     CTX_READ();
     JS_READ();
-    return jit_put_record_resolved(ctx, jit_state, a1, a2, a3, a4);
+    return jit_put_record_resolved(ctx, jit_state JIT_MODULE_ARG, a1, a2, a3, a4);
 }
 
-static JIT_ENTRY_SHIM BifImpl0 jit_get_imported_gcbif_pin(uint32_t a1, uint32_t a2)
+static JIT_ENTRY_SHIM BifImpl0 jit_get_imported_gcbif_pin(MODP_ uint32_t a1, uint32_t a2)
 {
     CTX_READ();
     JS_READ();
-    return jit_get_imported_gcbif(ctx, jit_state, a1, a2);
+    return jit_get_imported_gcbif(ctx, jit_state JIT_MODULE_ARG, a1, a2);
 }
 
-static JIT_ENTRY_SHIM uintptr_t jit_call_fun_direct_pin(int a1, term a2, unsigned int a3)
+static JIT_ENTRY_SHIM uintptr_t jit_call_fun_direct_pin(jit_site_t a1, term a2, unsigned int a3)
 {
     CTX_READ();
     JS_READ();
     return jit_call_fun_direct(ctx, jit_state, a1, a2, a3);
 }
 
-static JIT_ENTRY_SHIM uintptr_t jit_call_ext_direct_pin(int a1, int a2, int a3, int a4)
+static JIT_ENTRY_SHIM uintptr_t jit_call_ext_direct_pin(MODP_ jit_site_t a1, int a2, int a3, int a4)
 {
     CTX_READ();
     JS_READ();
-    return jit_call_ext_direct(ctx, jit_state, a1, a2, a3, a4);
+    return jit_call_ext_direct(ctx, jit_state JIT_MODULE_ARG, a1, a2, a3, a4);
 }
 
 #ifdef JIT_CONSTANTS_BEFORE_CODE
-static JIT_ENTRY_SHIM uintptr_t jit_call_import_pin(const void *a1, const uint8_t *a2)
+static JIT_ENTRY_SHIM uintptr_t jit_call_import_pin(MODP_ const void *a1, const uint8_t *a2)
 {
     CTX_READ();
     JS_READ();
-    return jit_call_import(ctx, jit_state, a1, a2);
+    return jit_call_import(ctx, jit_state JIT_MODULE_ARG, a1, a2);
 }
 #endif
 
@@ -4460,16 +4543,16 @@ static JIT_ENTRY_SHIM term jit_bitstring_slice_pin(term a1, size_t a2, size_t a3
     return jit_bitstring_slice(ctx, a1, a2, a3);
 }
 
-static JIT_ENTRY_SHIM term jit_module_get_atom_term_by_id_pin(int a1)
+static JIT_ENTRY_SHIM term jit_module_get_atom_term_by_id_pin(MODP_ int a1)
 {
     JS_READ();
-    return jit_module_get_atom_term_by_id(jit_state, a1);
+    return jit_module_get_atom_term_by_id(jit_state JIT_MODULE_ARG, a1);
 }
 
-static JIT_ENTRY_SHIM BifImpl0 jit_get_imported_bif_pin(uint32_t a1)
+static JIT_ENTRY_SHIM BifImpl0 jit_get_imported_bif_pin(MODP_ uint32_t a1)
 {
     JS_READ();
-    return jit_get_imported_bif(jit_state, a1);
+    return jit_get_imported_bif(jit_state JIT_MODULE_ARG, a1);
 }
 
 static JIT_ENTRY_SHIM void jit_ensure_fpregs_pin(void)

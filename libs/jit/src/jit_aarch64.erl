@@ -28,6 +28,7 @@
     offset/1,
     site_offset/1,
     enter_site/2,
+    move_site_to_native_register/2,
     set_frame_state/2,
     relocations/1,
     flush/1,
@@ -309,7 +310,19 @@
 -type vm_register() ::
     {x_reg, non_neg_integer()} | {y_reg, non_neg_integer()} | {ptr, aarch64_register()}.
 -type value() :: immediate() | vm_register() | aarch64_register() | {ptr, aarch64_register()}.
--type arg() :: ctx | jit_state | offset | value() | {free, value()} | {avm_int64_t, integer()}.
+-type arg() ::
+    ctx
+    | jit_state
+    | offset
+    | module
+    | {site, non_neg_integer()}
+    | value()
+    | {free, value()}
+    | {avm_int64_t, integer()}.
+-type set_arg_code() ::
+    iodata()
+    | {module, aarch64_register()}
+    | {site, non_neg_integer(), aarch64_register()}.
 
 -type maybe_free_aarch64_register() ::
     {free, aarch64_register()} | aarch64_register().
@@ -390,7 +403,6 @@
 ).
 -define(BS, {?CTX_REG, 16#E8}).
 -define(BS_OFFSET, {?CTX_REG, 16#F0}).
--define(JITSTATE_MODULE, {?JITSTATE_REG, 0}).
 -define(JITSTATE_CONTINUATION, {?JITSTATE_REG, 16#8}).
 -define(JITSTATE_REDUCTIONCOUNT, {?JITSTATE_REG, 16#10}).
 %% Dispatcher return address, stored by the scheduler loop's native-entry
@@ -581,6 +593,22 @@ offset(#state{stream_module = StreamModule, stream = Stream}) ->
 -spec site_offset(state()) -> non_neg_integer().
 site_offset(#state{offset = CodeOffset, frame = Frame} = State) ->
     set_site_frame(offset(State) - CodeOffset, Frame).
+
+%%-----------------------------------------------------------------------------
+%% @doc Get what primitives expect for a site in a register, for code that several
+%% sites share.
+%% @end
+%% @param State current backend state
+%% @param SiteOffset what site_offset/1 returned at the site
+%%-----------------------------------------------------------------------------
+-spec move_site_to_native_register(state(), non_neg_integer()) -> {state(), aarch64_register()}.
+move_site_to_native_register(
+    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State, SiteOffset
+) ->
+    Reg = first_avail(jit_regs:available_regs(Regs0)),
+    Code = site_address_code(State, StreamModule:offset(Stream0), Reg, SiteOffset),
+    Regs1 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs0, Reg), reg_bit(Reg)),
+    {State#state{stream = StreamModule:append(Stream0, Code), regs = Regs1}, Reg}.
 
 %% @private
 set_site_frame(SiteOffset, framed) -> SiteOffset band (bnot 1);
@@ -877,7 +905,7 @@ call_primitive(
     %% Pinned-register convention: primitives read ctx and jit_state from
     %% x21/x19 and do not take them as parameters. (BIF/computed-pointer
     %% calls go through call_func_ptr directly and keep their ctx argument.)
-    Args = [A || A <- Args0, A =/= ctx, A =/= jit_state],
+    Args = primitive_args(Primitive, Args0),
     Pure = prim_pure(Primitive),
     %% A primitive that may return a different Context can have terminated
     %% this one: its call sites reload hp/e themselves, past the untagged
@@ -931,7 +959,7 @@ call_primitive_last(
 ) ->
     %% Pinned-register convention: primitives read ctx and jit_state from
     %% x21/x19 and do not take them as parameters.
-    Args = [A || A <- Args0, A =/= ctx, A =/= jit_state],
+    Args = primitive_args(Primitive, Args0),
     %% Tail call into C: argument setup below reads x registers from the
     %% context (set_args), so pending stores must persist.
     #state{
@@ -1962,15 +1990,13 @@ return_to_caller(#state{} = StateP) ->
 %% @private
 %% Return to the module and offset that lr has: find the module
 %% (ctx->global->modules_by_index[index], offsets pinned by _Static_asserts in
-%% jit.c), and when it has native code, make it the current one and branch to
-%% it. That is what the primitive does, which is left with the modules that are
-%% emulated.
+%% jit.c), and when it has native code, branch to it. That is what the primitive
+%% does, which is left with the modules that are emulated.
 emit_return_to_encoded_stub(State) ->
     #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} =
         State0 = set_frame_state(State, frameless),
     [Reg, ModReg, TargetReg | _] = mask_to_list(jit_regs:available_regs(Regs0)),
     Switch = <<
-        (jit_aarch64_asm:str(ModReg, ?JITSTATE_MODULE))/binary,
         (jit_aarch64_asm:ubfx(Reg, ?LR_REG, 2, 22))/binary,
         (jit_aarch64_asm:add(TargetReg, TargetReg, Reg))/binary,
         (jit_aarch64_asm:br(TargetReg))/binary
@@ -1987,52 +2013,6 @@ emit_return_to_encoded_stub(State) ->
     >>,
     State1 = State0#state{stream = StreamModule:append(Stream0, Code)},
     call_primitive_direct(State1, ?PRIM_RETURN_DIRECT, [ctx, jit_state]).
-
-%% @private
-%% If lr is the address of an instruction of this module, replace it by the module
-%% and the offset, before a function of another module is called that will return
-%% there: this address follows a call to a function of this module, after which
-%% the current module is not restored. This is cp_encode() in module.h. An
-%% address in another module follows a call to a function of this one, after
-%% which it is.
-encode_lr_code(State, Offset, Temp1, Temp2, Temp3) ->
-    %% Load cp_base and the two words of 32 bits that are before, the second one
-    %% of which is code_size
-    Words = jit_constants:code_module_offset(cp_base) - 8,
-    Words = jit_constants:code_module_offset(code_size) - 4,
-    Encode = jit_aarch64_asm:add(?LR_REG, Temp3, Temp1, {lsl, 2}),
-    <<
-        (code_start_code(State, Offset, Temp1))/binary,
-        (jit_aarch64_asm:ldp(Temp2, Temp3, {Temp1, Words}))/binary,
-        (jit_aarch64_asm:sub(Temp1, ?LR_REG, Temp1))/binary,
-        (jit_aarch64_asm:cmp(Temp1, {Temp2, lsr, 32}))/binary,
-        (jit_aarch64_asm:bcc(cs, 4 + byte_size(Encode)))/binary,
-        Encode/binary
-    >>.
-
-%% @private
-%% Make this module the current one, with code that is to be at Offset. This is
-%% done after a call to a function of another module.
-restore_module_code(State, Offset) ->
-    <<
-        (load_module_constant_code(State, Offset, ldr, ?IP1_REG, module))/binary,
-        (jit_aarch64_asm:str(?IP1_REG, ?JITSTATE_MODULE))/binary
-    >>.
-
-%% @private
-%% Load the address of the start of the code of the module, which offsets are
-%% relative to, with code that is to be at Offset.
-code_start_code(#state{offset = CodeOffset}, Offset, Reg) ->
-    case CodeOffset - Offset of
-        Rel when Rel >= -1048576 ->
-            jit_aarch64_asm:adr(Reg, Rel);
-        Rel ->
-            % Beyond the range of adr: subtract the rest from the current address
-            <<
-                (jit_aarch64_asm:adr(Reg, 0))/binary,
-                (jit_aarch64_asm:sub(Reg, Reg, -Rel))/binary
-            >>
-    end.
 
 %% @private
 -spec rewrite_branch_instruction(
@@ -3126,15 +3106,20 @@ set_args(
     AvailableScratchMask =
         ?SCRATCH_REGS_MASK band (bnot (ParamMask bor ArgsMask bor UsedRegs)),
     AvailableScratchGP = mask_to_list(AvailableScratchMask),
-    Offset = site_offset(State0),
+    Site = {site, site_offset(State0)},
     Args1 = [
         case Arg of
-            offset -> Offset;
+            offset -> Site;
             _ -> Arg
         end
      || Arg <- Args
     ],
-    SetArgsCode = set_args0(Args1, ArgsRegs, ParamRegs, AvailableScratchGP, #{}, []),
+    SetArgsCode = position_dependent_code(
+        State0,
+        StreamModule:offset(Stream0),
+        set_args0(Args1, ArgsRegs, ParamRegs, AvailableScratchGP, #{}, []),
+        <<>>
+    ),
     Stream1 = StreamModule:append(Stream0, SetArgsCode),
     NewUsedMask = lists:foldl(
         fun
@@ -3155,6 +3140,64 @@ set_args(
     }.
 
 %% @private
+%% Arguments of a primitive. Primitives read ctx and jit_state from x21 and x19 and
+%% do not take them as parameters. Nothing says which module the code that calls
+%% them is in: those that need it get it as the first one, or get the address of
+%% the site, for the offset argument (see jit_site_t in jit.h).
+primitive_args(Primitive, Args) ->
+    Args1 = [A || A <- Args, A =/= ctx, A =/= jit_state],
+    case prim_needs_module(Primitive) of
+        true -> [module | Args1];
+        false -> Args1
+    end.
+
+prim_needs_module(?PRIM_CALL_EXT) -> true;
+prim_needs_module(?PRIM_CALL_EXT_DIRECT) -> true;
+prim_needs_module(?PRIM_GET_IMPORTED_BIF) -> true;
+prim_needs_module(?PRIM_GET_IMPORTED_GCBIF) -> true;
+prim_needs_module(?PRIM_MODULE_LOAD_LITERAL) -> true;
+prim_needs_module(?PRIM_MODULE_GET_ATOM_TERM_BY_ID) -> true;
+prim_needs_module(?PRIM_TERM_ALLOC_FUN) -> true;
+prim_needs_module(?PRIM_PROCESS_SIGNAL_MESSAGES) -> true;
+prim_needs_module(?PRIM_WAIT_TIMEOUT) -> true;
+prim_needs_module(?PRIM_WAIT_TIMEOUT_TRAP_HANDLER) -> true;
+prim_needs_module(?PRIM_RAISE) -> true;
+prim_needs_module(?PRIM_RAW_RAISE) -> true;
+prim_needs_module(?PRIM_BITSTRING_COPY_MODULE_STR) -> true;
+prim_needs_module(?PRIM_BITSTRING_MATCH_MODULE_STR) -> true;
+prim_needs_module(?PRIM_RECORD_DEF_ARITY) -> true;
+prim_needs_module(?PRIM_IS_RECORD_ACCESSIBLE) -> true;
+prim_needs_module(?PRIM_PUT_RECORD) -> true;
+prim_needs_module(?PRIM_PUT_RECORD_RESOLVED) -> true;
+prim_needs_module(?PRIM_CALL_IMPORT) -> true;
+prim_needs_module(_) -> false.
+
+%% @private
+%% Code of arguments, some of which are addresses relative to the instruction that
+%% computes them, to be at StreamOffset.
+position_dependent_code(_State, _StreamOffset, [], Acc) ->
+    Acc;
+position_dependent_code(State, StreamOffset, [Code0 | T], Acc) ->
+    Code =
+        case Code0 of
+            {module, Reg} ->
+                load_module_constant_code(State, StreamOffset, ldr, Reg, module);
+            {site, SiteOffset, Reg} ->
+                site_address_code(State, StreamOffset, Reg, SiteOffset);
+            _ ->
+                iolist_to_binary(Code0)
+        end,
+    position_dependent_code(
+        State, StreamOffset + byte_size(Code), T, <<Acc/binary, Code/binary>>
+    ).
+
+%% @private
+%% Code that computes the address of what site_offset/1 returned, whose lowest bit
+%% is set in functions without a stack frame. This code must be at StreamOffset.
+site_address_code(#state{offset = CodeOffset}, StreamOffset, Reg, SiteOffset) ->
+    address_code(StreamOffset - CodeOffset, Reg, SiteOffset).
+
+%% @private
 -spec parameter_regs([arg()]) -> [aarch64_register()].
 parameter_regs(Args) ->
     parameter_regs0(Args, ?PARAMETER_REGS, []).
@@ -3164,7 +3207,8 @@ parameter_regs(Args) ->
 parameter_regs0([], _, Acc) ->
     lists:reverse(Acc);
 parameter_regs0([Special | T], [GPReg | GPRegsT], Acc) when
-    Special =:= ctx orelse Special =:= jit_state orelse Special =:= offset
+    Special =:= ctx orelse Special =:= jit_state orelse Special =:= offset orelse
+        Special =:= module
 ->
     parameter_regs0(T, GPRegsT, [GPReg | Acc]);
 parameter_regs0([{free, Free} | T], GPRegs, Acc) ->
@@ -3205,11 +3249,11 @@ replace_reg0([Other | T], Reg, Replacement, Acc) ->
 %% @private
 -spec set_args0(
     [arg()], [aarch64_register() | imm], [aarch64_register()], [aarch64_register()], map(), [
-        binary()
+        set_arg_code()
     ]
-) -> binary().
+) -> [set_arg_code()].
 set_args0([], [], [], _AvailGP, _LoadedImm, Acc) ->
-    list_to_binary(lists:reverse(Acc));
+    lists:reverse(Acc);
 set_args0([{free, FreeVal} | ArgsT], ArgsRegs, ParamRegs, AvailGP, LoadedImm, Acc) ->
     set_args0([FreeVal | ArgsT], ArgsRegs, ParamRegs, AvailGP, LoadedImm, Acc);
 set_args0(
@@ -3242,7 +3286,11 @@ set_args0(
     end.
 
 %% @private
--spec set_args1(arg(), aarch64_register()) -> binary() | [binary()].
+-spec set_args1(arg(), aarch64_register()) -> set_arg_code().
+set_args1(module, Reg) ->
+    {module, Reg};
+set_args1({site, SiteOffset}, Reg) ->
+    {site, SiteOffset, Reg};
 set_args1(Reg, Reg) ->
     [];
 set_args1({x_reg, extra}, Reg) ->
@@ -4351,7 +4399,11 @@ import_address_code(
     #state{offset = CodeOffset, constants_counts = Counts}, StreamOffset, Reg, Index, Field
 ) ->
     Target = jit_constants:code_import_offset(Counts, Index, Field),
-    PC = StreamOffset - CodeOffset,
+    address_code(StreamOffset - CodeOffset, Reg, Target).
+
+%% @private Code that computes the address of Target. It must be at PC: both are
+%% relative to the start of the code.
+address_code(PC, Reg, Target) ->
     case Target - PC of
         Rel when Rel >= -1048576 ->
             jit_aarch64_asm:adr(Reg, Rel);
@@ -5787,9 +5839,7 @@ call_fun_with_cp_direct(
             Stream8 = StreamModule:replace(
                 Stream7, JoinBranchOffset, jit_aarch64_asm:b(JoinOffset - JoinBranchOffset)
             ),
-            State7#state{
-                stream = StreamModule:append(Stream8, restore_module_code(State7, JoinOffset))
-            }
+            State7#state{stream = Stream8}
     end.
 
 %% @private
@@ -5832,8 +5882,8 @@ emit_call_fun_fast_path(State0, FunReg, ArgsCount, T0, T1, T2, T3, T4, T5, T6) -
     #state{stream_module = StreamModule, stream = Stream0} = State0,
     NWords =
         case ArgsCount < ?X_HOME_COUNT of
-            true -> 40;
-            false -> 38
+            true -> 39;
+            false -> 37
         end,
     Slow = fun(Idx) -> (NWords - Idx) * 4 end,
     Code = <<
@@ -5895,12 +5945,10 @@ emit_call_fun_fast_path(State0, FunReg, ArgsCount, T0, T1, T2, T3, T4, T5, T6) -
             false ->
                 <<>>
         end)/binary,
-        % 34: make it the current module
-        (jit_aarch64_asm:str(T3, ?JITSTATE_MODULE))/binary,
-        % 35-36: call the callee's jump-table entry (4 bytes per label)
+        % 34-35: call the callee's jump-table entry (4 bytes per label)
         (jit_aarch64_asm:add(T4, T4, T5, {lsl, 2}))/binary,
         (jit_aarch64_asm:blr(T4))/binary,
-        % 37: skip the slow path
+        % 36: skip the slow path
         (jit_aarch64_asm:b(0))/binary
     >>,
     true = NWords * 4 =:= byte_size(Code),
@@ -5913,28 +5961,17 @@ emit_call_fun_fast_path(State0, FunReg, ArgsCount, T0, T1, T2, T3, T4, T5, T6) -
 %% primitive that does the call, whatever the function is, and updates the slot.
 %% It is emitted once, just after the jump table, where the loader expects it.
 %%
-%% The sites leave the address of the field of the slot that they have read in r0,
-%% those of tail calls the address of what describes them in r1 (see
-%% call_import_last/3), and the address to return to in lr: that of a site, or the
-%% one of a tail call, see encode_lr_code/5. The code for calls is first and
-%% clears r1. The one for tail
-%% calls is JIT_IMPORT_TAIL_CALL_STUB_OFFSET (jit.h) after.
+%% The sites leave the address of the field of the slot that they have read in r1,
+%% those of tail calls the address of what describes them in r2 (see
+%% call_import_last/3), which are the registers that the primitive gets them in,
+%% and the address to return to in lr. The code for calls is first and clears r2.
+%% The one for tail calls is JIT_IMPORT_TAIL_CALL_STUB_OFFSET (jit.h) after.
 -spec import_stubs(state()) -> state().
 import_stubs(#state{constants_counts = {_, ImportsCount, _}} = State) when ImportsCount > 0 ->
     #state{stream_module = StreamModule, stream = Stream0, regs = Regs0, frame = Frame, lr = LR} =
         State,
-    Args = [r0, r1],
-    Clear = jit_aarch64_asm:mov(r1, 0),
-    %% A site that reads the slot while another thread updates it may come here
-    %% after it made the module of the function the current one
-    LoadModule = load_module_constant_code(
-        State, StreamModule:offset(Stream0) + byte_size(Clear), ldr, ?IP0_REG, module
-    ),
-    Code = <<
-        Clear/binary,
-        LoadModule/binary,
-        (jit_aarch64_asm:str(?IP0_REG, ?JITSTATE_MODULE))/binary
-    >>,
+    Args = [r1, r2],
+    Code = jit_aarch64_asm:mov(r2, 0),
     State1 = set_frame_state(State, frameless),
     State2 = call_primitive_direct(
         State1#state{
@@ -5968,17 +6005,14 @@ dispatch_import_result_code(ResultReg) ->
     >>.
 
 %% OP_CALL_EXT: call the address that is in the slot of the imported function,
-%% which is the function itself, or the code of import_stubs/1. The called
-%% function runs with its own module as the current one: make it this one again.
+%% which is the function itself, or the code of import_stubs/1.
 -spec call_import(state(), non_neg_integer()) -> state().
 call_import(State0, Index) ->
     %% The function reads ctx->x[]
     #state{stream_module = StreamModule, stream = Stream0} = State1 = pending_clear_all(State0),
-    Offset = StreamModule:offset(Stream0),
-    Call = branch_to_import_code(State1, Offset, Index, call),
-    Restore = restore_module_code(State1, Offset + byte_size(Call)),
+    Call = branch_to_import_code(State1, StreamModule:offset(Stream0), Index, call),
     State1#state{
-        stream = StreamModule:append(Stream0, <<Call/binary, Restore/binary>>),
+        stream = StreamModule:append(Stream0, Call),
         regs = jit_regs:invalidate_all(State1#state.regs),
         lr = dead
     }.
@@ -6003,15 +6037,7 @@ call_import_last(State0, Index, NWords) ->
             true -> {frame_pop_code(NWords), NWords + 1};
             false -> {<<>>, 0}
         end,
-    EncodeLR =
-        case Frame of
-            framed when NWords < 0 ->
-                %% A function that never returns: lr is not used
-                <<>>;
-            _ ->
-                encode_lr_code(State1, Offset + byte_size(FramePop), r0, r1, r2)
-        end,
-    AdrOffset = Offset + byte_size(FramePop) + byte_size(EncodeLR),
+    AdrOffset = Offset + byte_size(FramePop),
     Branch = branch_to_import_code(State1, AdrOffset + 4, Index, tail_call),
     Frameless =
         case Frame of
@@ -6020,8 +6046,7 @@ call_import_last(State0, Index, NWords) ->
         end,
     Code = <<
         FramePop/binary,
-        EncodeLR/binary,
-        (jit_aarch64_asm:adr(r1, 4 + byte_size(Branch)))/binary,
+        (jit_aarch64_asm:adr(r2, 4 + byte_size(Branch)))/binary,
         Branch/binary,
         (FrameSize * 2 + Frameless):32/little
     >>,
@@ -6039,21 +6064,17 @@ frame_pop_code(NWords) ->
     >>.
 
 %% @private
-%% Make the module that is in the slot the current one, and branch to the address
-%% that is in Field. The load-acquire pairs with the store-release of
-%% jit_update_import_slot: who sees the address of a function sees its module.
-%% Who sees the one of import_stubs/1 may see any of the two modules.
+%% Branch to the address that is in Field of the slot. The load-acquire pairs with
+%% the store-release of jit_update_import_slot.
 branch_to_import_code(State, StreamOffset, Index, Field) ->
-    {ModuleOffset, Branch} =
+    Branch =
         case Field of
-            call -> {16, jit_aarch64_asm:blr(?IP0_REG)};
-            tail_call -> {8, jit_aarch64_asm:br(?IP0_REG)}
+            call -> jit_aarch64_asm:blr(?IP0_REG);
+            tail_call -> jit_aarch64_asm:br(?IP0_REG)
         end,
     <<
-        (import_address_code(State, StreamOffset, r0, Index, Field))/binary,
-        (jit_aarch64_asm:ldar(?IP0_REG, r0))/binary,
-        (jit_aarch64_asm:ldr(?IP1_REG, {r0, ModuleOffset}))/binary,
-        (jit_aarch64_asm:str(?IP1_REG, ?JITSTATE_MODULE))/binary,
+        (import_address_code(State, StreamOffset, r1, Index, Field))/binary,
+        (jit_aarch64_asm:ldar(?IP0_REG, r1))/binary,
         Branch/binary
     >>.
 

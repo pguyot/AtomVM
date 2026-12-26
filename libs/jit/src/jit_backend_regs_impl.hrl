@@ -103,6 +103,7 @@ arg_reg({free, {ptr, Reg}}) -> Reg;
 arg_reg({free, Reg}) when is_atom(Reg) -> Reg;
 arg_reg({free, Imm}) when is_integer(Imm) -> imm;
 arg_reg(offset) -> imm;
+arg_reg(module) -> imm;
 arg_reg(ctx) -> ?CTX_REG;
 arg_reg(jit_state) -> ?JITSTATE_ARG_REG;
 arg_reg(jit_state_tail_call) -> ?JITSTATE_ARG_REG;
