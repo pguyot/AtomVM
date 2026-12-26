@@ -2298,6 +2298,116 @@ bs_match_large_literal_test_() ->
         {High, Low} <- [{16#7FFFFFFF, 16#7FFFFFFF}, {16#1000000, 16#1000001}]
     ].
 
+% The address of an extended register is in a native register when an element of
+% the tuple is written there: these are too many for all to be computed first.
+many_extended_registers_test_() ->
+    IsTaggedTuple = <<159, 21, 16#53, 16#A0, 16#12>>,
+    IsTuple = <<57, 21, 16#53>>,
+    TestArity = <<58, 21, 16#53, 16#A0>>,
+    TestArityOtherLabel = <<58, 37, 16#53, 16#A0>>,
+    GetElement = <<66, 16#53, 16#00, 16#13>>,
+    GetElements = <<
+        <<66, 16#53, (Element bsl 4), 16#0B, (15 + Element)>>
+     || Element <- lists:seq(1, 9)
+    >>,
+    [
+        in_place_tests(<<Body/binary, GetElements/binary, 19>>)
+     || Body <- [
+            IsTaggedTuple,
+            <<IsTuple/binary, TestArity/binary>>,
+            <<IsTuple/binary, TestArityOtherLabel/binary>>,
+            GetElement,
+            <<>>
+        ]
+    ].
+
+many_extended_registers_run_test() ->
+    Tuple = list_to_tuple(lists:seq(0, 35)),
+    ?assertEqual(ok, elements_to_x35(?MODULE:opaque(Tuple))).
+
+elements_to_x35(
+    {X0, X1, X2, X3, X4, X5, X6, X7, X8, X9, X10, X11, X12, X13, X14, X15, X16, X17, X18, X19, X20,
+        X21, X22, X23, X24, X25, X26, X27, X28, X29, X30, X31, X32, X33, X34, X35}
+) ->
+    all_x35(
+        X0,
+        X1,
+        X2,
+        X3,
+        X4,
+        X5,
+        X6,
+        X7,
+        X8,
+        X9,
+        X10,
+        X11,
+        X12,
+        X13,
+        X14,
+        X15,
+        X16,
+        X17,
+        X18,
+        X19,
+        X20,
+        X21,
+        X22,
+        X23,
+        X24,
+        X25,
+        X26,
+        X27,
+        X28,
+        X29,
+        X30,
+        X31,
+        X32,
+        X33,
+        X34,
+        X35
+    ).
+
+all_x35(
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35
+) ->
+    ok.
+
 in_place_tests(Body) ->
     in_place_tests(Body, ?ATOMS_FUNCTION).
 
