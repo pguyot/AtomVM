@@ -244,6 +244,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stacktrace
 - Fixed `group_leader/2` corrupting the memory of another process that is running, returning from a
   native function that waits for a signal, or taking a message in a `receive`
+- Fixed JIT code losing the `out_of_memory` error of a process that exceeds `max_heap_size` when it
+  processes a `garbage_collect/1` signal in a `receive` within a `try` or `catch`
 
 ## [0.7.0-beta.0] - 2026-09-28
 
