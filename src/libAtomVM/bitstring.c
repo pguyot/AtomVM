@@ -20,6 +20,7 @@
  */
 
 #include "bitstring.h"
+#include "context.h"
 
 #include <assert.h>
 #include <math.h>
@@ -941,4 +942,53 @@ bool bitstring_insert_f64(
 
     f64.fvalue = value;
     return bitstring_write_float_bits(dst_bin, offset, f64.bits, 64, bs_flags);
+}
+
+term bitstring_private_append(Context *ctx, term src, size_t total_bits)
+{
+    size_t src_bits = term_bit_size(src);
+    size_t total_bytes = (total_bits + 7) / 8;
+    size_t trailing_bits = total_bits % 8;
+    bool whole_bytes = (src_bits % 8) == 0;
+
+    size_t heap_size = trailing_bits != 0 ? TERM_BOXED_SUB_BINARY_SIZE : 0;
+    // There is no other reference to a binary that is extended in place, so
+    // this cannot change before term_reuse_binary checks it.
+    if (!whole_bytes || !term_is_reusable_binary(src)) {
+        heap_size += term_binary_heap_size(total_bytes);
+    }
+
+    Heap fragment;
+    Heap *heap = &ctx->heap;
+    if (context_avail_free_memory(ctx) < heap_size) {
+        if (UNLIKELY(memory_init_heap(&fragment, heap_size) != MEMORY_GC_OK)) {
+            return term_invalid_term();
+        }
+        heap = &fragment;
+    }
+
+    term binary;
+    if (whole_bytes) {
+        binary = term_reuse_binary(src, total_bytes, heap, ctx->global);
+    } else {
+        binary = term_create_empty_binary(total_bytes, heap, ctx->global);
+        if (LIKELY(!term_is_invalid_term(binary))) {
+            bitstring_copy_bits((uint8_t *) term_binary_data(binary), 0, (const uint8_t *) term_binary_data(src), src_bits);
+        }
+    }
+
+    term result = binary;
+    if (LIKELY(!term_is_invalid_term(binary))) {
+        ctx->bs = binary;
+        ctx->bs_offset = src_bits;
+        if (trailing_bits != 0) {
+            result = term_alloc_sub_binary_bits(binary, 0, total_bits / 8, (uint8_t) trailing_bits, heap);
+        }
+    }
+
+    if (heap == &fragment) {
+        memory_heap_append_heap(&ctx->heap, &fragment);
+    }
+
+    return result;
 }

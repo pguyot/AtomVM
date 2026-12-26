@@ -1376,6 +1376,16 @@ static inline void jit_attach_fragment(Context *ctx, Heap *heap)
     memory_heap_append_heap(&ctx->heap, heap);
 }
 
+// Count the fragment that a function may have attached, previous being the first
+// one before the call.
+static inline void jit_count_new_fragment(Context *ctx, const HeapFragment *previous)
+{
+    const HeapFragment *fragment = ctx->heap.root->next;
+    if (fragment != previous) {
+        jit_count_fragment(ctx, previous, fragment->heap_end - fragment->storage);
+    }
+}
+
 static inline void jit_dispose_message(Context *ctx, Message *message)
 {
     // The fragment starts at the term, see mailbox_message_to_heap_fragment.
@@ -1388,10 +1398,7 @@ static inline void jit_dispose_signal(Context *ctx, MailboxMessage *signal)
     // Only some signals are attached to the heap.
     const HeapFragment *previous = ctx->heap.root->next;
     mailbox_message_dispose(signal, &ctx->heap);
-    const HeapFragment *fragment = ctx->heap.root->next;
-    if (fragment != previous) {
-        jit_count_fragment(ctx, previous, fragment->heap_end - fragment->storage);
-    }
+    jit_count_new_fragment(ctx, previous);
 }
 
 // Merge the fragments when there are more words in them than in the rest of
@@ -2690,23 +2697,13 @@ static size_t jit_bitstring_get_tail_heap_size(term *bs_bin_ptr, size_t bs_offse
     return bitstring_get_tail_heap_size(bs_bin, bs_offset);
 }
 
-// First segment of a private_append bs_create_bin: reuse the accumulator
-// in place when it is byte-aligned, otherwise clone it bit-by-bit into a
-// fresh binary (private_append is only an optimization hint; the copy is
-// semantically identical). The caller reserved heap room for a full
-// total_bytes binary in both cases.
-static term jit_term_reuse_or_clone_binary(Context *ctx, term src, size_t total_bytes)
+static term jit_bs_private_append(Context *ctx, term src, size_t total_bits)
 {
-    size_t src_bits = term_bit_size(src);
-    if (src_bits % 8 == 0) {
-        return term_reuse_binary(src, total_bytes, &ctx->heap, ctx->global);
-    }
-    term t = term_create_empty_binary(total_bytes, &ctx->heap, ctx->global);
-    if (UNLIKELY(term_is_invalid_term(t))) {
-        return t;
-    }
-    bitstring_copy_bits((uint8_t *) term_binary_data(t), 0, (const uint8_t *) term_binary_data(src), src_bits);
-    return t;
+    TRACE("jit_bs_private_append: src=%p, total_bits=%zu\n", (void *) src, total_bits);
+    const HeapFragment *previous = ctx->heap.root->next;
+    term result = bitstring_private_append(ctx, src, total_bits);
+    jit_count_new_fragment(ctx, previous);
+    return result;
 }
 
 static term jit_bs_create_bin_wrap(Context *ctx, term byte_binary, size_t total_bits)
@@ -4131,10 +4128,10 @@ static JIT_ENTRY_SHIM term jit_term_reuse_binary_pin(term a1, size_t a2)
     return jit_term_reuse_binary(ctx, a1, a2);
 }
 
-static JIT_ENTRY_SHIM term jit_term_reuse_or_clone_binary_pin(term a1, size_t a2)
+static JIT_ENTRY_SHIM term jit_bs_private_append_pin(term a1, size_t a2)
 {
     CTX_READ();
-    return jit_term_reuse_or_clone_binary(ctx, a1, a2);
+    return jit_bs_private_append(ctx, a1, a2);
 }
 
 static JIT_ENTRY_SHIM term jit_alloc_big_integer_fragment_pin(size_t a1, term_integer_sign_t a2)
@@ -4408,7 +4405,7 @@ const ModuleNativeInterface module_native_interface = {
     JS_ENTRY(jit_put_map_assoc_one),
     JS_ENTRY(jit_put_map_exact_one_heap_need),
     JS_ENTRY(jit_put_map_exact_one),
-    JS_ENTRY(jit_term_reuse_or_clone_binary),
+    JS_ENTRY(jit_bs_private_append),
     JS_ENTRY(jit_recv_marker_reserve),
     JS_ENTRY(jit_recv_marker_use),
     JS_ENTRY(jit_recv_marker_clear),

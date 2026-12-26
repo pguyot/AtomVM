@@ -10573,14 +10573,67 @@ legacy_segment_size_term(MMod, MSt0, Size, Unit, Fail) ->
     {MSt3, SizeReg} = term_from_int(SizeReg, MMod, MSt2),
     {MSt3, {free, SizeReg}}.
 
-%% OTP 27 (and 26) only, see OP_BS_ADD: shared body of bs_append and
-%% bs_private_append. Both grow an existing bitstring by Size bits: the source
-%% bit size must be a multiple of Unit, the result is the source content
-%% followed by Size uninitialised bits, and ctx->bs / ctx->bs_offset are left
-%% pointing just past the carried-over content. They differ only in how the
-%% storage is obtained -- a fresh binary the source is copied into, or the
-%% source's own storage grown in place when it owns whole bytes.
-emit_pass_bs_append(Kind, MMod, MSt0, Size, Extra, Unit, Live, Src, Dest, Fail) ->
+%% OTP 27 (and 26) only, see OP_BS_ADD: bs_append and bs_private_append both grow
+%% an existing bitstring by Size bits: the source bit size must be a multiple of
+%% Unit, the result is the source content followed by Size uninitialised bits,
+%% and ctx->bs / ctx->bs_offset are left pointing just past the carried-over
+%% content. They differ only in how the storage is obtained -- a fresh binary the
+%% source is copied into, or the source's own storage grown in place when it owns
+%% whole bytes.
+%%
+%% bs_append may collect, and the source is then a root that has to survive it.
+emit_pass_bs_append(legacy_append, MMod, MSt0, Size, Extra, Unit, Live, Src, Dest, Fail) ->
+    {MSt5, SrcBits0, SizeBits} = emit_pass_bs_append_sizes(MMod, MSt0, Size, Unit, Src, Fail),
+    %% Heap need: the binary itself plus, unconditionally, room for the
+    %% sub-binary a non-byte-aligned total needs -- the total is only known at
+    %% run time and PRIM_BS_CREATE_BIN_WRAP allocates nothing when it is aligned.
+    MSt6 = MMod:add(MSt5, SrcBits0, SizeBits),
+    {MSt7, ByteSize0} = MMod:copy_to_native_register(MSt6, SrcBits0),
+    MSt8 = MMod:add(MSt7, ByteSize0, 7),
+    {MSt9, ByteSize1} = MMod:shift_right(MSt8, {free, ByteSize0}, 3),
+    {MSt10, HeapSize} = term_binary_heap_size({free, ByteSize1}, MMod, MSt9),
+    MSt11 = MMod:add(MSt10, HeapSize, ?TERM_BOXED_SUB_BINARY_SIZE + Extra),
+    MSt12 = MMod:free_native_registers(MSt11, [SrcBits0]),
+    {MSt13, Src1} = memory_ensure_free_with_extra_root(Src, Live, {free, HeapSize}, MMod, MSt12),
+    %% A garbage collection may have moved the source, so everything is
+    %% recomputed from the (reloaded) source term.
+    {MSt14, TotalBits} = term_bit_size(Src1, MMod, MSt13),
+    MSt15 = MMod:add(MSt14, TotalBits, SizeBits),
+    MSt16 = free_if_reg_registers(MMod, MSt15, SizeBits),
+    {MSt17, ByteSize} = MMod:copy_to_native_register(MSt16, TotalBits),
+    MSt18 = MMod:add(MSt17, ByteSize, 7),
+    {MSt19, ByteSize2} = MMod:shift_right(MSt18, {free, ByteSize}, 3),
+    {MSt20, CreatedBin} = MMod:call_primitive(MSt19, ?PRIM_TERM_CREATE_EMPTY_BINARY, [
+        ctx, {free, ByteSize2}
+    ]),
+    MSt21 = raise_out_of_memory_if_invalid(CreatedBin, MMod, MSt20),
+    {MSt22, CopiedBits} = MMod:call_primitive(MSt21, ?PRIM_BITSTRING_COPY_BINARY, [
+        CreatedBin, 0, Src1, ?ALL_ATOM
+    ]),
+    MSt23 = MMod:set_bs(MSt22, CreatedBin),
+    MSt24 = MMod:set_bs_offset(MSt23, CopiedBits),
+    MSt25 = MMod:free_native_registers(MSt24, [CopiedBits]),
+    {MSt26, Result} = MMod:call_primitive(MSt25, ?PRIM_BS_CREATE_BIN_WRAP, [
+        ctx, {free, CreatedBin}, {free, TotalBits}
+    ]),
+    MSt27 = MMod:move_to_vm_register(MSt26, Result, Dest),
+    MMod:free_native_registers(MSt27, [Result, Dest]);
+%% bs_private_append has no live registers operand and never collects: the
+%% primitive finds the room it needs, and sets ctx->bs and ctx->bs_offset.
+emit_pass_bs_append(private_append, MMod, MSt0, Size, _Extra, Unit, _Live, Src, Dest, Fail) ->
+    {MSt1, TotalBits, SizeBits} = emit_pass_bs_append_sizes(MMod, MSt0, Size, Unit, Src, Fail),
+    MSt2 = MMod:add(MSt1, TotalBits, SizeBits),
+    MSt3 = free_if_reg_registers(MMod, MSt2, SizeBits),
+    {MSt4, Result} = MMod:call_primitive(MSt3, ?PRIM_BS_PRIVATE_APPEND, [
+        ctx, {free, Src}, {free, TotalBits}
+    ]),
+    MSt5 = raise_out_of_memory_if_invalid(Result, MMod, MSt4),
+    MSt6 = MMod:move_to_vm_register(MSt5, Result, Dest),
+    MMod:free_native_registers(MSt6, [Result, Dest]).
+
+%% Check the operands of bs_append and bs_private_append. Returns the size of the
+%% source in bits, in a native register, and Size, that can be an integer.
+emit_pass_bs_append_sizes(MMod, MSt0, Size, Unit, Src, Fail) ->
     MSt1 = verify_is_bitstring(Src, Fail, MMod, MSt0),
     {MSt2, SizeBits} = term_to_int(Size, Fail, MMod, MSt1),
     MSt3 =
@@ -10594,80 +10647,13 @@ emit_pass_bs_append(Kind, MMod, MSt0, Size, Extra, Unit, Live, Src, Dest, Fail) 
             true ->
                 cond_raise_badarg_or_jump_to_fail_label({SizeBits, '<', 0}, Fail, MMod, MSt2)
         end,
-    {MSt4, SrcBits0} = term_bit_size(Src, MMod, MSt3),
+    {MSt4, SrcBits} = term_bit_size(Src, MMod, MSt3),
     MSt5 =
         case Unit of
             0 -> MSt4;
-            _ -> bs_fail_or_badarg_unless_multiple_of_unit(SrcBits0, Unit, Fail, MMod, MSt4)
+            _ -> bs_fail_or_badarg_unless_multiple_of_unit(SrcBits, Unit, Fail, MMod, MSt4)
         end,
-    %% Heap need: the binary itself plus, unconditionally, room for the
-    %% sub-binary a non-byte-aligned total needs -- the total is only known at
-    %% run time and PRIM_BS_CREATE_BIN_WRAP allocates nothing when it is aligned.
-    MSt6 = MMod:add(MSt5, SrcBits0, SizeBits),
-    {MSt7, ByteSize0} = MMod:copy_to_native_register(MSt6, SrcBits0),
-    MSt8 = MMod:add(MSt7, ByteSize0, 7),
-    {MSt9, ByteSize1} = MMod:shift_right(MSt8, {free, ByteSize0}, 3),
-    {MSt10, HeapSize} = term_binary_heap_size({free, ByteSize1}, MMod, MSt9),
-    MSt11 = MMod:add(MSt10, HeapSize, ?TERM_BOXED_SUB_BINARY_SIZE + Extra),
-    MSt12 = MMod:free_native_registers(MSt11, [SrcBits0]),
-    {MSt13, Src1} = emit_pass_bs_append_ensure_free(Kind, MMod, MSt12, HeapSize, Live, Src),
-    %% A garbage collection may have moved the source, so everything is
-    %% recomputed from the (reloaded) source term.
-    {MSt14, TotalBits} = term_bit_size(Src1, MMod, MSt13),
-    %% Growing the source in place changes its size, so the offset of what is
-    %% appended has to be kept from before. It is kept in ctx->bs_offset rather
-    %% than in a register that would have to survive the call.
-    MSt15a =
-        case Kind of
-            private_append -> MMod:set_bs_offset(MSt14, TotalBits);
-            legacy_append -> MSt14
-        end,
-    MSt15 = MMod:add(MSt15a, TotalBits, SizeBits),
-    MSt16 = free_if_reg_registers(MMod, MSt15, SizeBits),
-    {MSt17, ByteSize} = MMod:copy_to_native_register(MSt16, TotalBits),
-    MSt18 = MMod:add(MSt17, ByteSize, 7),
-    {MSt19, ByteSize2} = MMod:shift_right(MSt18, {free, ByteSize}, 3),
-    {MSt23, CreatedBin, CopiedBits} =
-        case Kind of
-            private_append ->
-                %% Single-reference source: grow its storage in place when it
-                %% owns whole bytes, clone it otherwise.
-                {MSt20, Bin} = MMod:call_primitive(MSt19, ?PRIM_TERM_REUSE_OR_CLONE_BINARY, [
-                    ctx, Src1, {free, ByteSize2}
-                ]),
-                MSt21 = raise_out_of_memory_if_invalid(Bin, MMod, MSt20),
-                {MSt22, Bits} = MMod:get_bs_offset(MSt21),
-                {MSt22, Bin, Bits};
-            legacy_append ->
-                {MSt20, Bin} = MMod:call_primitive(MSt19, ?PRIM_TERM_CREATE_EMPTY_BINARY, [
-                    ctx, {free, ByteSize2}
-                ]),
-                MSt21 = raise_out_of_memory_if_invalid(Bin, MMod, MSt20),
-                {MSt22, Bits} = MMod:call_primitive(MSt21, ?PRIM_BITSTRING_COPY_BINARY, [
-                    Bin, 0, Src1, ?ALL_ATOM
-                ]),
-                {MSt22, Bin, Bits}
-        end,
-    MSt24 = MMod:set_bs(MSt23, CreatedBin),
-    MSt25 = MMod:set_bs_offset(MSt24, CopiedBits),
-    MSt26 = MMod:free_native_registers(MSt25, [CopiedBits]),
-    {MSt27, Result} = MMod:call_primitive(MSt26, ?PRIM_BS_CREATE_BIN_WRAP, [
-        ctx, {free, CreatedBin}, {free, TotalBits}
-    ]),
-    MSt28 = MMod:move_to_vm_register(MSt27, Result, Dest),
-    MMod:free_native_registers(MSt28, [Result, Dest]).
-
-%% bs_append may collect, and the source is then a root that has to survive it;
-%% bs_private_append never collects (its source is about to be grown in place,
-%% which a moving collector would invalidate), so it needs no root at all.
-emit_pass_bs_append_ensure_free(legacy_append, MMod, MSt0, HeapSize, Live, Src) ->
-    memory_ensure_free_with_extra_root(Src, Live, {free, HeapSize}, MMod, MSt0);
-emit_pass_bs_append_ensure_free(private_append, MMod, MSt0, HeapSize, _Live, Src) ->
-    {MSt1, MemoryEnsureFreeReg} = MMod:call_primitive(MSt0, ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS, [
-        ctx, jit_state, {free, HeapSize}, 0, ?MEMORY_NO_GC
-    ]),
-    MSt2 = handle_error_if({'(bool)', {free, MemoryEnsureFreeReg}, '==', false}, MMod, MSt1),
-    {MSt2, Src}.
+    {MSt5, SrcBits, SizeBits}.
 
 %% Free a value that may be either a native register or a compile-time constant.
 free_if_reg_registers(_MMod, MSt0, Value) when is_integer(Value) -> MSt0;

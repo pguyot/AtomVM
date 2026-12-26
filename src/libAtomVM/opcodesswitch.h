@@ -3944,7 +3944,6 @@ schedule_in:
                 uint32_t unit;
                 DECODE_LITERAL(unit, pc);
                 term src;
-                const uint8_t *src_pc = pc;
                 DECODE_COMPACT_TERM(src, pc)
                 term flags;
                 UNUSED(flags);
@@ -3979,37 +3978,13 @@ schedule_in:
                 if (UNLIKELY(bs_total_bytes > TERM_MAX_BINARY_SIZE)) {
                     RAISE_ERROR(SYSTEM_LIMIT_ATOM);
                 }
-                size_t bs_trailing_bits = bs_total_bits % 8;
-                // The binary can only be reused in place when it owns whole bytes
-                bool bs_can_reuse = (src_bits % 8) == 0;
-                size_t bs_heap_size = term_binary_heap_size(bs_total_bytes);
-                if (bs_trailing_bits != 0) {
-                    bs_heap_size += TERM_BOXED_SUB_BINARY_SIZE;
-                }
-                if (UNLIKELY(memory_ensure_free_opt(ctx, bs_heap_size, MEMORY_NO_GC) != MEMORY_GC_OK)) {
-                    RAISE_ERROR(OUT_OF_MEMORY_ATOM);
-                }
-                DECODE_COMPACT_TERM(src, src_pc)
-                term t;
-                if (bs_can_reuse) {
-                    t = term_reuse_binary(src, bs_total_bytes, &ctx->heap, ctx->global);
-                } else {
-                    t = term_create_empty_binary(bs_total_bytes, &ctx->heap, ctx->global);
-                    if (LIKELY(!term_is_invalid_term(t))) {
-                        bitstring_copy_bits((uint8_t *) term_binary_data(t), 0, (const uint8_t *) term_binary_data(src), src_bits);
-                    }
-                }
+
+                term t = bitstring_private_append(ctx, src, bs_total_bits);
                 if (UNLIKELY(term_is_invalid_term(t))) {
                     RAISE_ERROR(OUT_OF_MEMORY_ATOM);
                 }
 
-                ctx->bs = t;
-                ctx->bs_offset = src_bits;
-
                 TRACE("bs_private_append/6, fail=%u size=" AVM_INT_FMT " unit=%u src=0x%" TERM_X_FMT " dreg=%c%i\n", (unsigned) fail, size_val, (unsigned) unit, src, T_DEST_REG(dreg));
-                if (bs_trailing_bits != 0) {
-                    t = term_alloc_sub_binary_bits(t, 0, bs_total_bits / 8, (uint8_t) bs_trailing_bits, &ctx->heap);
-                }
                 WRITE_REGISTER(dreg, t);
                 break;
             }

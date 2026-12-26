@@ -63,6 +63,7 @@ start() ->
     ok = test_put_utf32(),
     ok = test_private_append(),
     ok = test_bin_comprehension(),
+    ok = test_frame_after_private_append(),
     ok = test_bitstring_source(),
     0.
 
@@ -150,6 +151,45 @@ test_bin_comprehension_in_place([Len | T]) ->
     Pairs = list_to_binary([[X, X] || X <- List]),
     Pairs = pair_comprehension(List),
     test_bin_comprehension_in_place(T).
+
+%% bs_private_append does not collect garbage, and may have to allocate outside of
+%% a full heap. A stack frame that is allocated next must not overwrite the heap,
+%% whatever the free space was: vary what is allocated before.
+test_frame_after_private_append() ->
+    each_frame_after_private_append(id(10), id(40)).
+
+each_frame_after_private_append(0, _Pad) ->
+    ok;
+each_frame_after_private_append(Len, Pad) when Pad < 0 ->
+    each_frame_after_private_append(Len - 1, 40);
+each_frame_after_private_append(Len, Pad) ->
+    {Pid, Ref} = spawn_opt(fun() -> ok = frame_after_private_append(Len, Pad) end, [monitor]),
+    receive
+        {'DOWN', Ref, process, Pid, Reason} -> normal = Reason
+    end,
+    each_frame_after_private_append(Len, Pad - 1).
+
+frame_after_private_append(Len, Pad) ->
+    List = lists:seq(1, Len),
+    Live = lists:seq(1, Pad),
+    Bin = double_word_comprehension(List),
+    {Bin, Live, 36} = large_frame(Bin, Live, 1),
+    Live = lists:seq(1, Pad),
+    Bin = list_to_binary([[0, 0, 0, 0, 0, 0, 0, X] || X <- List]),
+    ok.
+
+double_word_comprehension(List) ->
+    <<<<X:64>> || X <- List>>.
+
+large_frame(Bin, Live, A) ->
+    B = id(A + 1),
+    C = id(B + 1),
+    D = id(C + 1),
+    E = id(D + 1),
+    F = id(E + 1),
+    G = id(F + 1),
+    H = id(G + 1),
+    {Bin, Live, A + B + C + D + E + F + G + H}.
 
 %% bs_append / bs_private_append / bs_put_binary with a non-byte-aligned
 %% source. These opcodes are bit-granular: a partial bitstring keeps its

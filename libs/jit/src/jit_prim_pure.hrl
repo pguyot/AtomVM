@@ -101,7 +101,7 @@ prim_no_gc(?PRIM_BITSTRING_COPY_BINARY) -> true;
 prim_no_gc(?PRIM_BITSTRING_COPY_MODULE_STR) -> true;
 prim_no_gc(?PRIM_BITSTRING_EXTRACT_INTEGER) -> true;
 prim_no_gc(?PRIM_TERM_REUSE_BINARY) -> true;
-prim_no_gc(?PRIM_TERM_REUSE_OR_CLONE_BINARY) -> true;
+prim_no_gc(?PRIM_BS_PRIVATE_APPEND) -> true;
 prim_no_gc(?PRIM_PUT_MAP_ASSOC) -> true;
 prim_no_gc(?PRIM_PUT_MAP_ASSOC_ONE) -> true;
 prim_no_gc(?PRIM_PUT_MAP_EXACT_ONE) -> true;

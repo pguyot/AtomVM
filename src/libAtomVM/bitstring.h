@@ -578,6 +578,24 @@ static inline term bitstring_get_tail(term bs_bin, size_t bs_offset, Heap *heap,
     return bitstring_slice(bs_bin, bs_offset, term_bit_size(bs_bin) - bs_offset, heap, glb);
 }
 
+/**
+ * @brief Extend a bitstring that is not used any more, for `bs_private_append`.
+ * @details The storage of src is extended in place if possible, and copied
+ * otherwise. `ctx->bs` and `ctx->bs_offset` are set for the instructions that
+ * write what is appended.
+ *
+ * This never collects garbage. If there is no room, what is allocated goes to a
+ * fragment that is attached to the heap, and not to a new root fragment as with
+ * `MEMORY_NO_GC`: native code allocates stack frames without checking that the
+ * stack is in the root fragment.
+ * @param ctx the context
+ * @param src the bitstring to extend
+ * @param total_bits size of the result in bits, not less than the size of src
+ * @return the extended bitstring, or `term_invalid_term()` if memory could not
+ * be allocated.
+ */
+term bitstring_private_append(Context *ctx, term src, size_t total_bits);
+
 #ifdef __cplusplus
 }
 #endif

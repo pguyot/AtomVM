@@ -1903,6 +1903,18 @@ term term_from_refc_binary(struct RefcBinary *refc, Heap *heap, GlobalContext *g
 // never holds more than this many spare bytes.
 #define REUSE_BINARY_MAX_SLACK 4096
 
+bool term_is_reusable_binary(term src)
+{
+    if (term_is_sub_binary(src)) {
+        src = term_get_sub_binary_ref(src);
+    }
+    if (!term_is_refc_binary(src) || term_refc_binary_is_const(src)) {
+        return false;
+    }
+    const term *boxed_value = term_to_const_term_ptr(src);
+    return ((const struct RefcBinary *) boxed_value[3])->ref_count == 1;
+}
+
 term term_reuse_binary(term src, size_t size, Heap *heap, GlobalContext *glb)
 {
     if (term_is_sub_binary(src)) {

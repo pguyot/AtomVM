@@ -2266,6 +2266,16 @@ static inline term term_create_empty_binary(size_t size, Heap *heap, GlobalConte
  */
 term term_reuse_binary(term src, size_t size, Heap *heap, GlobalContext *glb);
 
+/**
+ * @brief Whether `term_reuse_binary` extends a binary in place, without
+ * allocating in the heap.
+ *
+ * @param src binary or bitstring to reuse.
+ * @return true if src is a refc binary, or a sub-binary of one, that nothing
+ * else references.
+ */
+bool term_is_reusable_binary(term src);
+
 static inline bool term_normalize_binary_pos_len(term binary, avm_int_t pos, avm_int_t len, BinaryPosLen *pos_len)
 {
     avm_int_t size = (avm_int_t) term_binary_size(binary);
