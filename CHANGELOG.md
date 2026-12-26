@@ -249,6 +249,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that waits for a signal, through a fun or `apply`
 - Fixed the JIT compiler running out of native registers in functions with 16 live registers or more,
   such as arguments, that match several binaries, floats or integers of a variable size
+- Fixed JIT code losing the `out_of_memory` error of a process that exceeds `max_heap_size` when it
+  processes a `garbage_collect/1` or `group_leader/2` signal in a `receive` within a `try` or `catch`
 
 ## [0.7.0-beta.0] - 2026-09-28
 

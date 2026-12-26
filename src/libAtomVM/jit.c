@@ -1024,7 +1024,9 @@ static Context *jit_process_signal_messages(Context *ctx, JITState *jit_state)
         return jit_terminate_context(ctx, jit_state);
     }
     if (handle_error) {
-        return jit_handle_error(ctx, jit_state, 0);
+        Context *next = jit_handle_error(ctx, jit_state, 0);
+        // The receive goes on if ctx is returned
+        return next == ctx ? JIT_CONTEXT_ERROR_CAUGHT : next;
     }
     if (context_get_flags(ctx, Trap)) {
         return jit_schedule_wait_cp(ctx, jit_state);

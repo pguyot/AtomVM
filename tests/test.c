@@ -450,6 +450,7 @@ struct Test tests[] = {
     TEST_CASE(test_sub_binaries),
     TEST_CASE_ATOMVM_ONLY(test_throw_call_ext_last, 0),
     TEST_CASE(test_trap_fun_apply),
+    TEST_CASE(test_receive_signal_error),
 
     TEST_CASE_EXPECTED(ceilint, 1),
     TEST_CASE_EXPECTED(ceilbadarg, -1),
