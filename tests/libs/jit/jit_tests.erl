@@ -484,7 +484,16 @@ map_size_typed_optimization_test_() ->
 
 %% The size of a flat map is computed from its header alone, which holds the size
 %% plus one above 6 bits of tag: shifted by 2 it is the tagged size plus 12,
-%% whatever the size of a word. The two instructions follow each other.
+%% whatever the size of a word. The two instructions follow each other. The wasm32
+%% backend has no debug information.
+-ifdef(JIT_DWARF).
+-define(MAP_SIZE_FROM_HEADER_WASM32, []).
+-else.
+%% local.get, i32.const 2, i32.shr_u, local.set, local.get, i32.const 12, i32.sub
+-define(MAP_SIZE_FROM_HEADER_WASM32, [
+    {jit_wasm32, <<16#20, 4, 16#41, 2, 16#76, 16#21, 4, 16#20, 4, 16#41, 12, 16#6B>>}
+]).
+-endif.
 map_size_from_header_test_() ->
     ImportResolver = jit_precompile:import_resolver(
         ?IMPT_CHUNK_MAP_SIZE, jit_precompile:atom_resolver(?ATU8_CHUNK_MAP_SIZE)
@@ -508,9 +517,8 @@ map_size_from_header_test_() ->
             {jit_armv6m, [jit_armv6m_asm:lsrs(r6, r6, 2), jit_armv6m_asm:subs(r6, 12)]},
             {jit_riscv32, [jit_riscv32_asm:srli(t5, t5, 2), jit_riscv32_asm:addi(t5, t5, -12)]},
             {jit_riscv64, [jit_riscv64_asm:srli(t5, t5, 2), jit_riscv64_asm:addi(t5, t5, -12)]},
-            %% local.get, i32.const 2, i32.shr_u, local.set, local.get, i32.const 12, i32.sub
-            {jit_wasm32, <<16#20, 4, 16#41, 2, 16#76, 16#21, 4, 16#20, 4, 16#41, 12, 16#6B>>},
             {jit_xtensa, [jit_xtensa_asm:srli(a14, a14, 2), jit_xtensa_asm:addi(a14, a14, -12)]}
+            | ?MAP_SIZE_FROM_HEADER_WASM32
         ]
     ].
 
