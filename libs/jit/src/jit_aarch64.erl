@@ -2267,12 +2267,26 @@ increment_sp(
     Avail = jit_regs:available_regs(Regs0),
     Reg = first_avail(Avail),
     I1 = jit_aarch64_asm:ldr(Reg, ?Y_REGS),
-    I2 = jit_aarch64_asm:add(Reg, Reg, Offset * ?WORD_SIZE),
+    {I2, Regs1} =
+        case Offset * ?WORD_SIZE of
+            Bytes when Bytes =< 4095 ->
+                {jit_aarch64_asm:add(Reg, Reg, Bytes), Regs0};
+            Bytes ->
+                %% More than the immediate of add has
+                Temp = first_avail(Avail band (bnot reg_bit(Reg))),
+                {
+                    <<
+                        (jit_aarch64_asm:mov(Temp, Bytes))/binary,
+                        (jit_aarch64_asm:add(Reg, Reg, Temp))/binary
+                    >>,
+                    jit_regs:invalidate_reg(Regs0, Temp)
+                }
+        end,
     I3 = jit_aarch64_asm:str(Reg, ?Y_REGS),
     Code = <<I1/binary, I2/binary, I3/binary>>,
     Stream1 = StreamModule:append(Stream0, Code),
-    Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
-    State#state{stream = Stream1, regs = Regs1}.
+    Regs2 = jit_regs:invalidate_reg(Regs1, Reg),
+    State#state{stream = Stream1, regs = Regs2}.
 
 %%-----------------------------------------------------------------------------
 %% @doc Set the continuation address to point to a specific label. The actual

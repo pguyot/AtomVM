@@ -64,6 +64,30 @@ mov_immediate_thumb2_movw_movt_test() ->
     MovwMovt = <<MovwR2_Lo/binary, MovtR2_Hi/binary>>,
     ?assertNotEqual(nomatch, binary:match(Stream, MovwMovt)).
 
+%% The immediate of adds goes up to 255
+increment_sp_large_thumb2_test_() ->
+    [
+        {integer_to_list(Words), fun() ->
+            State0 = ?BACKEND:new(?THUMB2_VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
+            State1 = ?BACKEND:increment_sp(State0, Words),
+            ?assertStream(arm_thumb2, Dump, ?BACKEND:stream(State1))
+        end}
+     || {Words, Dump} <- [
+            {64, <<
+                "   0:	6947      	ldr	r7, [r0, #20]\n"
+                "   2:	f240 1600 	movw	r6, #256	@ 0x100\n"
+                "   6:	4437      	add	r7, r6\n"
+                "   8:	6147      	str	r7, [r0, #20]"
+            >>},
+            {1025, <<
+                "   0:	6947      	ldr	r7, [r0, #20]\n"
+                "   2:	f241 0604 	movw	r6, #4100	@ 0x1004\n"
+                "   6:	4437      	add	r7, r6\n"
+                "   8:	6147      	str	r7, [r0, #20]"
+            >>}
+        ]
+    ].
+
 %% Verify that call_primitive produces the same instructions as Thumb-1
 %% for small values (movs path is shared)
 call_primitive_0_thumb2_test() ->

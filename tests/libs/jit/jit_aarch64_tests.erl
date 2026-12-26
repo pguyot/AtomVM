@@ -486,6 +486,35 @@ increment_sp_test() ->
         >>,
     ?assertStream(aarch64, Dump, Stream).
 
+%% The immediate of add goes up to 4095
+increment_sp_large_test_() ->
+    [
+        {integer_to_list(Words), fun() ->
+            State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+            State1 = ?BACKEND:increment_sp(State0, Words),
+            ?assertStream(aarch64, Dump, ?BACKEND:stream(State1))
+        end}
+     || {Words, Dump} <- [
+            {511, <<
+                "   0:	f9401407 	ldr	x7, [x0, #40]\n"
+                "   4:	913fe0e7 	add	x7, x7, #0xff8\n"
+                "   8:	f9001407 	str	x7, [x0, #40]"
+            >>},
+            {512, <<
+                "   0:	f9401407 	ldr	x7, [x0, #40]\n"
+                "   4:	d2820008 	mov	x8, #0x1000                	// #4096\n"
+                "   8:	8b0800e7 	add	x7, x7, x8\n"
+                "   c:	f9001407 	str	x7, [x0, #40]"
+            >>},
+            {1025, <<
+                "   0:	f9401407 	ldr	x7, [x0, #40]\n"
+                "   4:	d2840108 	mov	x8, #0x2008                	// #8200\n"
+                "   8:	8b0800e7 	add	x7, x7, x8\n"
+                "   c:	f9001407 	str	x7, [x0, #40]"
+            >>}
+        ]
+    ].
+
 if_block_test_() ->
     {setup,
         fun() ->

@@ -242,6 +242,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lack of memory
 - Fixed a use-after-free of the exception reason when the heap shrink fails while building a raw
   stacktrace
+- Fixed the JIT compiler failing on functions with many y registers that end with a call: from 63 on
+  armv6m, 255 on riscv64, 256 on arm32, and 511 on riscv32 and aarch64
 
 ## [0.7.0-beta.0] - 2026-09-28
 

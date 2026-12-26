@@ -2545,13 +2545,24 @@ increment_sp(
     Reg = first_avail(Avail),
     {BaseReg1, Off1} = ?Y_REGS,
     I1 = ?LOAD_WORD(Reg, BaseReg1, Off1),
-    I2 = ?ASM:addi(Reg, Reg, Offset * ?WORD_SIZE_BYTES),
+    {I2, Regs1} =
+        case Offset * ?WORD_SIZE_BYTES of
+            Bytes when Bytes =< 2047 ->
+                {?ASM:addi(Reg, Reg, Bytes), Regs0};
+            Bytes ->
+                %% More than the immediate of addi has
+                Temp = first_avail(Avail band (bnot reg_bit(Reg))),
+                {
+                    <<(?ASM:li(Temp, Bytes))/binary, (?ASM:add(Reg, Reg, Temp))/binary>>,
+                    jit_regs:invalidate_reg(Regs0, Temp)
+                }
+        end,
     {BaseReg2, Off2} = ?Y_REGS,
     I3 = ?STORE_WORD(BaseReg2, Reg, Off2),
     Code = <<I1/binary, I2/binary, I3/binary>>,
     Stream1 = StreamModule:append(Stream0, Code),
-    Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
-    State#state{stream = Stream1, regs = Regs1}.
+    Regs2 = jit_regs:invalidate_reg(Regs1, Reg),
+    State#state{stream = Stream1, regs = Regs2}.
 
 set_continuation_to_label(
     #state{
