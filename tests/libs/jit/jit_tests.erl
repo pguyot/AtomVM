@@ -2222,6 +2222,10 @@ compile_function(Body) ->
 ]).
 -endif.
 
+%% allocate 0 1, call_ext 1 0, call_fun 1, call 1 1, call_ext_last 1 0 0
+calls_in_place_test_() ->
+    in_place_tests(<<12, 0, 16, 7, 16, 0, 75, 16, 4, 16, 21, 8, 16, 0, 0>>).
+
 %% Decoding an extended register, like x17 here, emits code: the compiler must not
 %% do it for the instructions that it looks at but does not fuse with the current
 %% one. In each function, the last instruction before return is one of these.
