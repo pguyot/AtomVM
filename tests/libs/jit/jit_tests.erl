@@ -1701,6 +1701,98 @@ primitives_with_module_check() ->
         ]
     ].
 
+%% On x86_64, the exits for errors, at the end of a module, share the code that calls the
+%% primitive: they are read here as they are run. Each must get there, with two jumps at
+%% most, and give the offset of the instruction that fails, which is here the first one of
+%% a line, in the first function, in the last one, and in those in between.
+x86_64_error_exits_test() ->
+    FunctionsCount = 100,
+    Lines = lists:seq(1, FunctionsCount),
+    %% In each function: label, line, x[2] = x[0] + x[1], return
+    Opcodes = <<
+        <<?OP_LABEL, (compact_literal(N))/binary, ?OP_LINE, (compact_literal(N))/binary,
+            ?OP_GC_BIF2, 16#05, 16#20, 16#00, 16#03, 16#13, 16#23,
+            ?OP_RETURN>>
+     || N <- Lines
+    >>,
+    Stream = jit_tests_common:compile_chunk(
+        jit_x86_64,
+        <<16:32, 0:32, 0:32, FunctionsCount:32, FunctionsCount:32, Opcodes/binary,
+            ?OP_INT_CALL_END>>,
+        fun(_) -> undefined end,
+        fun(_) -> undefined end,
+        fun(_) -> any end,
+        fun(0) -> {erlang, '+', 2} end,
+        fun(_) -> false end
+    ),
+    <<InfoSize:32, _:InfoSize/binary, Code/binary>> = Stream,
+    %% The first exit is just before the shared code
+    [FirstExit] = [
+        Offset
+     || Offset <- lists:seq(0, byte_size(Code) - 15),
+        is_x86_64_exit_with_shared_code(binary:part(Code, Offset, 15))
+    ],
+    {SharedOffset, Exits} = x86_64_read_exits(Code, FirstExit, undefined, []),
+    LinesTable = x86_64_lines_table(Code),
+    ?assertEqual(Lines, [Line || {Line, _} <- LinesTable]),
+    ?assertEqual(
+        [Offset || {_, Offset} <- LinesTable], lists:sort([Site || {Site, _, _} <- Exits])
+    ),
+    Jumps = #{Offset => Target || {_, Offset, Target} <- Exits, Target =/= shared},
+    Counts = [count_jumps(Target, SharedOffset, Jumps, 1) || Target <- maps:values(Jumps)],
+    ?assertEqual([1, 2], lists:usort(Counts)).
+
+%% mov $site, %eax; lea start(%rip), %r11; add %r11, %rax
+is_x86_64_exit_with_shared_code(
+    <<16#B8, _:32, 16#4C, 16#8D, 16#1D, _:32, 16#4C, 16#01, 16#D8>>
+) ->
+    true;
+is_x86_64_exit_with_shared_code(_) ->
+    false.
+
+%% Return the offset of the shared code, and the site, the offset of the jump and its
+%% target for each exit
+x86_64_read_exits(Code, Offset, SharedOffset, Acc) ->
+    <<_:Offset/binary, Exit/binary>> = Code,
+    case Exit of
+        <<16#B8, Site:32/little, 16#4C, 16#8D, 16#1D, Distance:32/little-signed, 16#4C, 16#01,
+            16#D8, Shared/binary>> ->
+            undefined = SharedOffset,
+            ?assertEqual(0, Offset + 5 + 7 + Distance),
+            {JumpToPrimitive, Size} = binary:match(
+                Shared, jit_x86_64_asm:jmpq({?PRIM_HANDLE_ERROR * 8, rbx})
+            ),
+            x86_64_read_exits(Code, Offset + 15 + JumpToPrimitive + Size, Offset + 5, [
+                {Site, Offset + 5, shared} | Acc
+            ]);
+        <<16#B8, Site:32/little, 16#EB, Distance:8/signed, _/binary>> ->
+            x86_64_read_exits(Code, Offset + 7, SharedOffset, [
+                {Site, Offset + 5, Offset + 7 + Distance} | Acc
+            ]);
+        <<16#B8, Site:32/little, 16#E9, Distance:32/little-signed, _/binary>> ->
+            x86_64_read_exits(Code, Offset + 10, SharedOffset, [
+                {Site, Offset + 5, Offset + 10 + Distance} | Acc
+            ]);
+        _ ->
+            {SharedOffset, Acc}
+    end.
+
+%% Every jump lands on the shared code or on the jump of another exit
+count_jumps(SharedOffset, SharedOffset, _Jumps, Count) ->
+    Count;
+count_jumps(Offset, SharedOffset, Jumps, Count) ->
+    count_jumps(map_get(Offset, Jumps), SharedOffset, Jumps, Count + 1).
+
+%% The first jump of the jump table goes to code that returns the address of the tables
+x86_64_lines_table(<<16#E9, Distance:32/little-signed, _/binary>> = Code) ->
+    Offset = 5 + Distance,
+    <<_:Offset/binary, 16#48, 16#8D, 16#05, 1:32/little, 16#C3, LabelsCount:16, Tables/binary>> =
+        Code,
+    LabelsSize = LabelsCount * 6,
+    <<_:LabelsSize/binary, LinesCount:16, AfterCount/binary>> = Tables,
+    LinesTable = binary:part(AfterCount, 0, LinesCount * 6),
+    [{Line, LineOffset} || <<Line:16, LineOffset:32>> <= LinesTable].
+
 %% Whether the code of a call loads the address of the module to r0 first
 aarch64_primitive_gets_module(Primitive) ->
     State0 = jit_aarch64:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),

@@ -71,6 +71,9 @@
     move_to_native_register/2,
     move_to_native_register/3,
     move_site_to_native_register/2,
+    move_exit_site_to_native_register/2,
+    enter_shared_exit/2,
+    jump_to_shared_exit/3,
     move_to_cp/2,
     move_array_element/4,
     move_to_array_element/4,
@@ -225,6 +228,7 @@
 }).
 
 -type state() :: #state{}.
+-type shared_exit() :: {non_neg_integer(), non_neg_integer()}.
 -type vm_register() ::
     {x_reg, non_neg_integer()}
     | {x_reg, extra}
@@ -341,6 +345,9 @@
 
 -define(PARAMETER_REGS, [rdi, rsi, rdx, rcx, r8, r9]).
 
+%% See move_exit_site_to_native_register/2
+-define(EXIT_SITE_REG, rax).
+
 -define(REG_BIT_RAX, (1 bsl 0)).
 -define(REG_BIT_RCX, (1 bsl 1)).
 -define(REG_BIT_RDX, (1 bsl 2)).
@@ -445,6 +452,85 @@ move_site_to_native_register(
     Code = rip_relative_code(leaq, Reg, SiteOffset - StreamModule:offset(Stream0)),
     Regs1 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs0, Reg), reg_bit(Reg)),
     {State#state{stream = StreamModule:append(Stream0, Code), regs = Regs1}, Reg}.
+
+%%-----------------------------------------------------------------------------
+%% @doc Exits for errors. They are at the end of the module, and those that call the
+%% same primitive with the same arguments share the code that calls it. There can be
+%% one for each opcode, so they are as small as possible, 7 bytes for most of them:
+%%
+%%     mov  $site, %eax       offset of the site from the start of the code
+%%     jmp  shared
+%%
+%% shared:
+%%     lea  start(%rip), %r11
+%%     add  %r11, %rax        address of the site, that the primitive expects
+%%     ...                    arguments and jump to the primitive
+%%
+%% The jump is a short one if the shared code is close enough. Otherwise, it is a short
+%% one to the last long jump to this code if this one is close enough, and a long one
+%% if it is not. So two jumps are executed at most: code can use exceptions in loops.
+%%
+%% The site is always in ?EXIT_SITE_REG. An exit does not come back, and nothing is
+%% live there: besides the site, the primitives get ctx and jit_state, that are
+%% pinned, and constants (see add_deferred_raise/5).
+%% @end
+%% @param State current backend state, with no register in use
+%% @param SiteOffset offset in the stream of the site
+%% @return Updated backend state and the register
+%%-----------------------------------------------------------------------------
+-spec move_exit_site_to_native_register(state(), non_neg_integer()) ->
+    {state(), x86_64_register()}.
+move_exit_site_to_native_register(
+    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0, offset = CodeOffset} =
+        State,
+    SiteOffset
+) ->
+    %% These are checks, not only patterns: a register that is in use would be lost
+    0 = jit_regs:used_regs(Regs0),
+    ?AVAILABLE_REGS_MASK = jit_regs:available_regs(Regs0),
+    Code = jit_x86_64_asm:movl(SiteOffset - CodeOffset, ?EXIT_SITE_REG),
+    Regs1 = jit_regs:alloc_reg(
+        jit_regs:invalidate_reg(Regs0, ?EXIT_SITE_REG), reg_bit(?EXIT_SITE_REG)
+    ),
+    {State#state{stream = StreamModule:append(Stream0, Code), regs = Regs1}, ?EXIT_SITE_REG}.
+
+%%-----------------------------------------------------------------------------
+%% @doc Start the code that exits share (see move_exit_site_to_native_register/2)
+%% @end
+%% @param State current backend state
+%% @param SiteReg register with the site, that has its address afterwards
+%% @return Updated backend state and what jump_to_shared_exit/3 needs: the offset of
+%% this code, and the one that short jumps go to
+%%-----------------------------------------------------------------------------
+-spec enter_shared_exit(state(), x86_64_register()) -> {state(), shared_exit()}.
+enter_shared_exit(
+    #state{stream_module = StreamModule, stream = Stream0, regs = Regs, offset = CodeOffset} =
+        State,
+    ?EXIT_SITE_REG
+) ->
+    Offset = StreamModule:offset(Stream0),
+    Reg = first_avail(jit_regs:available_regs(Regs)),
+    Code = <<
+        (rip_relative_code(leaq, Reg, CodeOffset - Offset))/binary,
+        (jit_x86_64_asm:addq(Reg, ?EXIT_SITE_REG))/binary
+    >>,
+    {State#state{stream = StreamModule:append(Stream0, Code)}, {Offset, Offset}}.
+
+%%-----------------------------------------------------------------------------
+%% @doc Jump to the code that exits share (see move_exit_site_to_native_register/2)
+%% @end
+%% @param State current backend state
+%% @param SiteReg register with the site
+%% @param SharedExit the shared code
+%% @return Updated backend state and shared code
+%%-----------------------------------------------------------------------------
+-spec jump_to_shared_exit(state(), x86_64_register(), shared_exit()) -> {state(), shared_exit()}.
+jump_to_shared_exit(State, ?EXIT_SITE_REG, {SharedOffset, NearOffset}) ->
+    Offset = offset(State),
+    case jit_x86_64_asm:jmp(NearOffset - Offset) of
+        <<_:16>> -> {jump_to_offset(State, NearOffset), {SharedOffset, NearOffset}};
+        _ -> {jump_to_offset(State, SharedOffset), {SharedOffset, Offset}}
+    end.
 
 %%-----------------------------------------------------------------------------
 %% @doc Flush the current state (unused on x86-64)
@@ -627,6 +713,8 @@ stub_emit([Bin | Rest], Offset, Labels, Acc) when is_binary(Bin) ->
 -spec add_deferred_raise(state(), reference(), non_neg_integer(), non_neg_integer(), [arg()]) ->
     state().
 add_deferred_raise(#state{deferred_raises = DR} = State, StubRef, SiteOffset, Prim, ExtraArgs) ->
+    %% No register: they are not kept until the exit
+    true = lists:all(fun is_integer/1, ExtraArgs),
     State#state{deferred_raises = [{StubRef, SiteOffset, Prim, ExtraArgs} | DR]}.
 
 %% @private
