@@ -75,8 +75,8 @@ test_heap_test() ->
             "   0:\te597600c \tldr\tr6, [r7, #12]\n"
             "   4:\te0486006 \tsub\tr6, r8, r6\n"
             "   8:\te2466008 \tsub\tr6, r6, #8\n"
-            "   c:\te59750dc \tldr\tr5, [r7, #220]\t@ 0xdc\n"
-            "  10:\te1560005 \tcmp\tr6, r5\n"
+            "   c:\te597c0dc \tldr\tip, [r7, #220]\t@ 0xdc\n"
+            "  10:\te156000c \tcmp\tr6, ip\n"
             "  14:\t2a000003 \tbcs\t0x28\n"
             "  18:\te5996028 \tldr\tr6, [r9, #40]\t@ 0x28\n"
             "  1c:\te5878028 \tstr\tr8, [r7, #40]\t@ 0x28\n"
@@ -748,6 +748,154 @@ if_block_test_() ->
                 end)
             ]
         end}.
+
+%% A test of the bits of a register, or a comparison with a constant, writes no
+%% register but ip: it needs no free one, and what the others are known to hold is
+%% still true after it.
+if_block_masked_test_() ->
+    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    XRegs = [{x_reg, X} || X <- [0, 1, 2, 3, 4, 5, 6]],
+    {State1, Regs} = lists:foldl(
+        fun(XReg, {StateAcc, RegsAcc}) ->
+            {StateAcc1, Reg} = ?BACKEND:move_to_native_register(StateAcc, XReg),
+            {StateAcc1, [Reg | RegsAcc]}
+        end,
+        {State0, []},
+        XRegs
+    ),
+    ?assertEqual([r0, r1, r2, r3, r4, r5, r6], Regs),
+    ?assertEqual([], ?BACKEND:available_regs(State1)),
+    LoadsSize = byte_size(?BACKEND:stream(State1)),
+    Add = <<16#e2855002:32/little>>,
+    [
+        {
+            lists:flatten(io_lib:format("~w ~s", [Cond, Kind])),
+            ?_test(begin
+                Operand =
+                    case Kind of
+                        kept -> r6;
+                        freed -> {free, r6}
+                    end,
+                State2 = ?BACKEND:if_block(
+                    State1,
+                    erlang:insert_element(1, Cond, Operand),
+                    fun(BSt0) -> ?BACKEND:add(BSt0, r5, 2) end
+                ),
+                <<_:LoadsSize/binary, Code/binary>> = ?BACKEND:stream(State2),
+                ExpectedSize = byte_size(Expected),
+                <<TestAndBranch:ExpectedSize/binary, Rest/binary>> = Code,
+                ?assertEqual(Expected, TestAndBranch),
+                ?assertEqual(Add, Rest),
+                %% The block changed r5, that had x1
+                State3 = ?BACKEND:free_native_registers(State2, Regs),
+                lists:foreach(
+                    fun({XReg, Reg}) ->
+                        {State4, Loaded} = ?BACKEND:move_to_native_register(State3, XReg),
+                        ?assertEqual(Reg, Loaded),
+                        ?assertEqual(
+                            byte_size(?BACKEND:stream(State3)), byte_size(?BACKEND:stream(State4))
+                        )
+                    end,
+                    [{X, R} || {X, R} <- lists:zip(XRegs, lists:reverse(Regs)), X =/= {x_reg, 1}]
+                )
+            end)
+        }
+     || Kind <- [kept, freed],
+        {Cond, Expected} <- [
+            % boxed: tst r6, #1; beq
+            {
+                {'&', ?TERM_PRIMARY_MASK, '!=', ?TERM_PRIMARY_BOXED},
+                <<16#e3160001:32/little, 16#0a000000:32/little>>
+            },
+            % list: tst r6, #2; beq
+            {
+                {'&', ?TERM_PRIMARY_MASK, '!=', ?TERM_PRIMARY_LIST},
+                <<16#e3160002:32/little, 16#0a000000:32/little>>
+            },
+            % and ip, r6, #3; cmp ip, #3; beq
+            {
+                {'&', ?TERM_PRIMARY_MASK, '!=', ?TERM_PRIMARY_IMMED},
+                <<16#e206c003:32/little, 16#e35c0003:32/little, 16#0a000000:32/little>>
+            },
+            % and ip, r6, #15; cmp ip, #15; beq
+            {
+                {'&', ?TERM_IMMED_TAG_MASK, '!=', ?TERM_INTEGER_TAG},
+                <<16#e206c00f:32/little, 16#e35c000f:32/little, 16#0a000000:32/little>>
+            },
+            % and ip, r6, #63; cmp ip, #36; beq
+            {
+                {'&', 16#3F, '!=', 16#24},
+                <<16#e206c03f:32/little, 16#e35c0024:32/little, 16#0a000000:32/little>>
+            },
+            % bic ip, r6, #3; cmp ip, #8; beq
+            {
+                {'&', ?TERM_PRIMARY_CLEAR_MASK, '!=', 8},
+                <<16#e3c6c003:32/little, 16#e35c0008:32/little, 16#0a000000:32/little>>
+            },
+            % tst r6, #7; beq
+            {{'&', 7, '!=', 0}, <<16#e3160007:32/little, 16#0a000000:32/little>>}
+        ]
+    ].
+
+%% Constants that are not rotated bytes are loaded to ip as well.
+if_block_large_constants_test_() ->
+    [
+        {
+            lists:flatten(io_lib:format("~w", [Cond])),
+            ?_test(begin
+                State0 = ?BACKEND:new(
+                    ?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)
+                ),
+                {State1, r6} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
+                {State2, r5} = ?BACKEND:move_to_native_register(State1, {x_reg, 1}),
+                State3 = ?BACKEND:if_block(
+                    State2, Cond, fun(BSt0) -> ?BACKEND:add(BSt0, r5, 2) end
+                ),
+                ?assertEqual([r6, r5], ?BACKEND:used_regs(State3)),
+                Stream = ?BACKEND:stream(?BACKEND:flush(State3)),
+                ?assertStream(arm32, Dump, Stream)
+            end)
+        }
+     || {Cond, Dump} <- [
+            {{r6, '==', 16#12345}, <<
+                "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+                "   8:	e59fc008 	ldr	ip, [pc, #8]	@ 0x18\n"
+                "   c:	e156000c 	cmp	r6, ip\n"
+                "  10:	1a000000 	bne	0x18\n"
+                "  14:	e2855002 	add	r5, r5, #2\n"
+                "  18:	00012345 	andeq	r2, r1, r5, asr #6"
+            >>},
+            {{r6, '(uint)>', 16#12345}, <<
+                "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+                "   8:	e59fc008 	ldr	ip, [pc, #8]	@ 0x18\n"
+                "   c:	e156000c 	cmp	r6, ip\n"
+                "  10:	9a000000 	bls	0x18\n"
+                "  14:	e2855002 	add	r5, r5, #2\n"
+                "  18:	00012345 	andeq	r2, r1, r5, asr #6"
+            >>},
+            {{r6, '&', 16#12345, '!=', 0}, <<
+                "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+                "   8:	e59fc008 	ldr	ip, [pc, #8]	@ 0x18\n"
+                "   c:	e116000c 	tst	r6, ip\n"
+                "  10:	0a000000 	beq	0x18\n"
+                "  14:	e2855002 	add	r5, r5, #2\n"
+                "  18:	00012345 	andeq	r2, r1, r5, asr #6"
+            >>},
+            {{r6, '&', 16#12345, '!=', 5}, <<
+                "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+                "   8:	e59fc00c 	ldr	ip, [pc, #12]	@ 0x1c\n"
+                "   c:	e006c00c 	and	ip, r6, ip\n"
+                "  10:	e35c0005 	cmp	ip, #5\n"
+                "  14:	0a000000 	beq	0x1c\n"
+                "  18:	e2855002 	add	r5, r5, #2\n"
+                "  1c:	00012345 	andeq	r2, r1, r5, asr #6"
+            >>}
+        ]
+    ].
 
 if_else_block_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),

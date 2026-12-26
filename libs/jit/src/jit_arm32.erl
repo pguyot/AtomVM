@@ -306,7 +306,9 @@
 
 %% ARM32 register mappings
 
-%% IP can be used as an additional scratch register
+%% IP can be used as an additional scratch register, within the code that one
+%% function emits: tests write it, so that it does not hold a value from one function
+%% of this module to the next.
 -define(IP_REG, r12).
 
 -define(IS_SINT8_T(X), is_integer(X) andalso X >= -128 andalso X =< 127).
@@ -1234,10 +1236,9 @@ if_block_cond(#state{stream_module = StreamModule, stream = Stream0} = State0, m
     Stream1 = StreamModule:append(Stream0, I),
     {State0#state{stream = Stream1}, eq, 0};
 %% Handle {Reg, '(uint)>', Val}: unsigned compare, skip the block when Reg is
-%% lower or same. Val is loaded into a temp when it is not an ARM rotated
-%% immediate.
+%% lower or same.
 if_block_cond(
-    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State0,
+    #state{stream_module = StreamModule, stream = Stream0} = State0,
     {RegOrTuple, '(uint)>', Val}
 ) when is_integer(Val) ->
     Reg =
@@ -1246,15 +1247,7 @@ if_block_cond(
             RegOrTuple -> RegOrTuple
         end,
     Offset0 = StreamModule:offset(Stream0),
-    {State1, CmpRhs} =
-        case jit_arm32_asm:encode_imm(Val) of
-            false ->
-                Temp = first_avail(jit_regs:available_regs(Regs0)),
-                StateT = mov_immediate(State0, Temp, Val),
-                {StateT#state{regs = jit_regs:invalidate_reg(StateT#state.regs, Temp)}, Temp};
-            _ ->
-                {State0, Val}
-        end,
+    {State1, CmpRhs} = test_immediate(State0, Val),
     Stream1 = State1#state.stream,
     Offset1 = StreamModule:offset(Stream1),
     I1 = jit_arm32_asm:cmp(al, Reg, CmpRhs),
@@ -1293,7 +1286,7 @@ if_block_cond(
             RegOrTuple -> RegOrTuple
         end,
     Offset0 = StreamModule:offset(Stream0),
-    {State1, CmpRhs, Borrowed} = cmp_operand(State0, Val),
+    {State1, CmpRhs} = test_immediate(State0, Val),
     Stream1 = State1#state.stream,
     Offset1 = StreamModule:offset(Stream1),
     I1 = jit_arm32_asm:cmp(al, Reg, CmpRhs),
@@ -1302,7 +1295,7 @@ if_block_cond(
     Code = <<I1/binary, I2/binary>>,
     Stream2 = StreamModule:append(Stream1, Code),
     State2 = if_block_free_reg(RegOrTuple, State1),
-    State3 = release_cmp_operand(State2#state{stream = Stream2}, Borrowed),
+    State3 = State2#state{stream = Stream2},
     {State3, le, Offset1 - Offset0 + byte_size(I1)};
 if_block_cond(
     #state{stream_module = StreamModule, stream = Stream0} = State0, {RegOrTuple, '<', 0}
@@ -1348,7 +1341,7 @@ if_block_cond(
             RegOrTuple -> RegOrTuple
         end,
     Offset0 = StreamModule:offset(Stream0),
-    {State1, CmpRhs, Borrowed} = cmp_operand(State0, Val),
+    {State1, CmpRhs} = test_immediate(State0, Val),
     Stream1 = State1#state.stream,
     Offset1 = StreamModule:offset(Stream1),
     I1 = jit_arm32_asm:cmp(al, Reg, CmpRhs),
@@ -1357,20 +1350,19 @@ if_block_cond(
     ?ASSERT(byte_size(jit_arm32_asm:b(CC, 0)) =:= 4),
     Stream2 = StreamModule:append(Stream1, <<I1/binary, 16#FFFFFFFF:32>>),
     State2 = if_block_free_reg(RegOrTuple, State1),
-    State3 = release_cmp_operand(State2#state{stream = Stream2}, Borrowed),
+    State3 = State2#state{stream = Stream2},
     {State3, CC, Offset1 - Offset0 + byte_size(I1)};
 % See jit:op_test_heap/4
 if_block_cond(
-    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State0,
+    #state{stream_module = StreamModule, stream = Stream0} = State0,
     {{free, Reg} = RegTuple, '(uint)>=', heap_slack_limit}
 ) ->
-    Temp = first_avail(jit_regs:available_regs(Regs0)),
-    I1 = jit_arm32_asm:ldr(al, Temp, ?HEAP_SLACK_LIMIT),
-    I2 = jit_arm32_asm:cmp(al, Reg, Temp),
+    I1 = jit_arm32_asm:ldr(al, ?IP_REG, ?HEAP_SLACK_LIMIT),
+    I2 = jit_arm32_asm:cmp(al, Reg, ?IP_REG),
     CC = cc,
     ?ASSERT(byte_size(jit_arm32_asm:b(CC, 0)) =:= 4),
     Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary, 16#FFFFFFFF:32>>),
-    State1 = State0#state{stream = Stream1, regs = jit_regs:invalidate_reg(Regs0, Temp)},
+    State1 = State0#state{stream = Stream1},
     {if_block_free_reg(RegTuple, State1), CC, byte_size(I1) + byte_size(I2)};
 if_block_cond(
     #state{stream_module = StreamModule, stream = Stream0} = State0,
@@ -1503,7 +1495,7 @@ if_block_cond(
             {free, Reg0} -> Reg0;
             RegOrTuple -> RegOrTuple
         end,
-    {State1, CmpRhs, Borrowed} = cmp_operand(State0, Val),
+    {State1, CmpRhs} = test_immediate(State0, Val),
     Stream1 = State1#state.stream,
     Offset1 = StreamModule:offset(Stream1),
     I1 = jit_arm32_asm:cmp(al, Reg, CmpRhs),
@@ -1511,7 +1503,7 @@ if_block_cond(
     ?ASSERT(byte_size(jit_arm32_asm:b(CC, 0)) =:= 4),
     Stream2 = StreamModule:append(Stream1, <<I1/binary, 16#FFFFFFFF:32>>),
     State2 = if_block_free_reg(RegOrTuple, State1),
-    State3 = release_cmp_operand(State2#state{stream = Stream2}, Borrowed),
+    State3 = State2#state{stream = Stream2},
     {State3, CC, Offset1 - Offset0 + byte_size(I1)};
 if_block_cond(
     #state{stream_module = StreamModule, stream = Stream0} = State0,
@@ -1523,7 +1515,7 @@ if_block_cond(
             {free, Reg0} -> Reg0;
             RegOrTuple -> RegOrTuple
         end,
-    {State1, CmpRhs, Borrowed} = cmp_operand(State0, Val),
+    {State1, CmpRhs} = test_immediate(State0, Val),
     Stream1 = State1#state.stream,
     Offset1 = StreamModule:offset(Stream1),
     I1 = jit_arm32_asm:cmp(al, Reg, CmpRhs),
@@ -1531,7 +1523,7 @@ if_block_cond(
     ?ASSERT(byte_size(jit_arm32_asm:b(CC, 0)) =:= 4),
     Stream2 = StreamModule:append(Stream1, <<I1/binary, 16#FFFFFFFF:32>>),
     State2 = if_block_free_reg(RegOrTuple, State1),
-    State3 = release_cmp_operand(State2#state{stream = Stream2}, Borrowed),
+    State3 = State2#state{stream = Stream2},
     {State3, CC, Offset1 - Offset0 + byte_size(I1)};
 if_block_cond(
     #state{
@@ -1575,184 +1567,71 @@ if_block_cond(
     State1 = if_block_free_reg(RegOrTuple, State0),
     State2 = State1#state{stream = Stream1},
     {State2, CC, byte_size(I1)};
+%% A primary tag test is one bit test.
+%%
+%% The four primary tags are CP 0b00, LIST 0b01, BOXED 0b10 and IMMED 0b11. Of
+%% the three a term can carry, BOXED is the only one with bit 0 clear and LIST
+%% the only one with bit 1 clear, so that a single tst tells them from the others.
+%% IMMED has no such bit and keeps the general form.
+%%
+%% This is only true because a CP never reaches a type test: see the same clauses
+%% in jit_aarch64.erl.
+if_block_cond(State0, {RegOrTuple, '&', ?TERM_PRIMARY_MASK, '!=', ?TERM_PRIMARY_BOXED}) ->
+    if_block_cond(State0, {RegOrTuple, '&', 2#01, '!=', 0});
+if_block_cond(State0, {RegOrTuple, '&', ?TERM_PRIMARY_MASK, '!=', ?TERM_PRIMARY_LIST}) ->
+    if_block_cond(State0, {RegOrTuple, '&', 2#10, '!=', 0});
 if_block_cond(
-    #state{
-        stream_module = StreamModule,
-        stream = Stream0,
-        regs = Regs0
-    } = State0,
-    {RegOrTuple, '&', Val, '!=', 0}
+    #state{stream_module = StreamModule, stream = Stream0} = State0,
+    {RegOrTuple, '&', Mask, '!=', Val}
 ) ->
-    Available = jit_regs:available_regs(Regs0),
-    Temp = first_avail(Available),
     Reg =
         case RegOrTuple of
             {free, Reg0} -> Reg0;
             RegOrTuple -> RegOrTuple
         end,
-    % Test bits using TST instruction
-    {TestCode, BranchCond} =
-        case jit_arm32_asm:encode_imm(Val) of
-            false ->
-                % Value not encodable as ARM immediate, use mov+tst
-                TestCode0 = jit_arm32_asm:mov(al, Temp, Val),
-                TestCode1 = jit_arm32_asm:tst(al, Reg, Temp),
-                {<<TestCode0/binary, TestCode1/binary>>, eq};
-            _ ->
-                % Value encodable as ARM immediate, use tst directly
-                TestCode0 = jit_arm32_asm:tst(al, Reg, Val),
-                {TestCode0, eq}
-        end,
-    ?ASSERT(byte_size(jit_arm32_asm:b(BranchCond, 0)) =:= 4),
-    Code = <<TestCode/binary, 16#FFFFFFFF:32>>,
-    Stream1 = StreamModule:append(Stream0, Code),
-    State1 = if_block_free_reg(RegOrTuple, State0),
-    Regs1 = jit_regs:invalidate_reg(State1#state.regs, Temp),
-    State2 = State1#state{stream = Stream1, regs = Regs1},
-    {State2, BranchCond, byte_size(TestCode)};
-if_block_cond(
-    #state{
-        stream_module = StreamModule,
-        stream = Stream0,
-        regs = Regs0
-    } = State0,
-    {Reg, '&', 16#F, '!=', 16#F}
-) when ?IS_GPR(Reg) ->
-    Available = jit_regs:available_regs(Regs0),
-    Temp = first_avail(Available),
-    % Special case Reg & ?TERM_IMMED_TAG_MASK != ?TERM_INTEGER_TAG
-    I1 = jit_arm32_asm:and_(al, Temp, Reg, 16#F),
-    I2 = jit_arm32_asm:cmp(al, Temp, 16#F),
-    CC = eq,
-    ?ASSERT(byte_size(jit_arm32_asm:b(CC, 0)) =:= 4),
-    Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary, 16#FFFFFFFF:32>>),
-    Regs1 = jit_regs:invalidate_reg(State0#state.regs, Temp),
-    State1 = State0#state{stream = Stream1, regs = Regs1},
-    {State1, CC, byte_size(I1) + byte_size(I2)};
-if_block_cond(
-    #state{
-        stream_module = StreamModule,
-        stream = Stream0
-    } = State0,
-    {{free, Reg} = RegTuple, '&', 16#F, '!=', 16#F}
-) when ?IS_GPR(Reg) ->
-    % Special case Reg & ?TERM_IMMED_TAG_MASK != ?TERM_INTEGER_TAG
-    I1 = jit_arm32_asm:and_(al, Reg, Reg, 16#F),
-    I2 = jit_arm32_asm:cmp(al, Reg, 16#F),
-    CC = eq,
-    ?ASSERT(byte_size(jit_arm32_asm:b(CC, 0)) =:= 4),
-    Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary, 16#FFFFFFFF:32>>),
-    Regs1 = jit_regs:invalidate_reg(State0#state.regs, Reg),
-    State1 = State0#state{stream = Stream1, regs = Regs1},
-    State2 = if_block_free_reg(RegTuple, State1),
-    {State2, CC, byte_size(I1) + byte_size(I2)};
-if_block_cond(
-    #state{
-        stream_module = StreamModule,
-        stream = Stream0,
-        regs = Regs0
-    } = State0,
-    {Reg, '&', Mask, '!=', Val}
-) when ?IS_GPR(Reg) ->
-    Available = jit_regs:available_regs(Regs0),
-    Used = jit_regs:used_regs(Regs0),
-    Temp = first_avail(Available),
-    TempBit = reg_bit(Temp),
-    AT = Available band (bnot TempBit),
-    % AND with mask
     OffsetBefore = StreamModule:offset(Stream0),
-    I1 = jit_arm32_asm:mov(al, Temp, Reg),
-    Stream1 = StreamModule:append(Stream0, I1),
-    State1 = State0#state{stream = Stream1},
-    {State2, Temp} = and_(
-        State1#state{regs = jit_regs:set_masks(Regs0, AT, Used)}, {free, Temp}, Mask
-    ),
-    Stream2 = State2#state.stream,
-    % Compare with value
-    I2 = jit_arm32_asm:cmp(al, Temp, Val),
-    Stream3 = StreamModule:append(Stream2, I2),
-    OffsetAfter = StreamModule:offset(Stream3),
-    CC = eq,
-    ?ASSERT(byte_size(jit_arm32_asm:b(CC, 0)) =:= 4),
-    Stream4 = StreamModule:append(Stream3, <<16#FFFFFFFF:32>>),
-    Regs3 = jit_regs:invalidate_reg(State2#state.regs, Temp),
-    State3 = State2#state{
-        stream = Stream4,
-        regs = jit_regs:set_available_regs(
-            Regs3, jit_regs:available_regs(State2#state.regs) bor TempBit
-        )
-    },
-    {State3, CC, OffsetAfter - OffsetBefore};
-if_block_cond(
-    #state{
-        stream_module = StreamModule,
-        stream = Stream0,
-        regs = Regs0
-    } = State0,
-    {{free, Reg} = RegTuple, '&', Mask, '!=', Val}
-) when ?IS_GPR(Reg) ->
-    OffsetBefore = StreamModule:offset(Stream0),
-    %% `and Dst, Reg, #Mask' costs the same whichever register it writes, so
-    %% when the mask is an ARM immediate and a scratch is free, write the
-    %% scratch and leave Reg holding what the register cache believes it does.
-    %% Walking a list, the term tested here is read again by the very next
-    %% instruction, and clobbering it forces a reload from ctx->x.
-    Scratch = jit_regs:available_regs(Regs0) band (bnot reg_bit(Reg)),
-    State1 =
-        case {Scratch, logical_immediate(Mask)} of
-            {_, none} ->
-                {StateIP, Reg} = and_(State0, RegTuple, Mask),
-                emit_masked_compare(StateIP, Reg, Val);
-            {0, _} ->
-                {StateIP, Reg} = and_(State0, RegTuple, Mask),
-                emit_masked_compare(StateIP, Reg, Val);
-            {_, {Op, Imm}} ->
-                Dst = first_avail(Scratch),
-                IMask =
-                    case Op of
-                        plain -> jit_arm32_asm:and_(al, Dst, Reg, Imm);
-                        inverted -> jit_arm32_asm:bic(al, Dst, Reg, Imm)
-                    end,
-                StateM = State0#state{
-                    stream = StreamModule:append(Stream0, IMask),
-                    regs = jit_regs:invalidate_reg(Regs0, Dst)
-                },
-                emit_masked_compare(StateM, Dst, Val)
-        end,
+    State1 = emit_masked_compare(State0, Reg, Mask, Val),
     OffsetAfter = StreamModule:offset(State1#state.stream),
     CC = eq,
     ?ASSERT(byte_size(jit_arm32_asm:b(CC, 0)) =:= 4),
-    Stream3 = StreamModule:append(State1#state.stream, <<16#FFFFFFFF:32>>),
-    State4 = if_block_free_reg(RegTuple, State1#state{stream = Stream3}),
-    {State4, CC, OffsetAfter - OffsetBefore}.
+    Stream1 = StreamModule:append(State1#state.stream, <<16#FFFFFFFF:32>>),
+    State2 = if_block_free_reg(RegOrTuple, State1#state{stream = Stream1}),
+    {State2, CC, OffsetAfter - OffsetBefore}.
 
 %% @private
-%% The `cmp' that follows a masking AND in an if_block_cond/2 tag test.
-emit_masked_compare(#state{stream_module = StreamModule, stream = Stream0} = State, Reg, Val) ->
-    State#state{stream = StreamModule:append(Stream0, jit_arm32_asm:cmp(al, Reg, Val))}.
+%% Set the flags as (Reg band Mask) - Val does. Only ip is written: Reg, which can
+%% be the only copy of a term that is still used, and what the register cache
+%% knows about the others, are as they were.
+emit_masked_compare(State0, Reg, Mask, 0) ->
+    {State1, TstRhs} = test_immediate(State0, Mask),
+    append_code(State1, jit_arm32_asm:tst(al, Reg, TstRhs));
+emit_masked_compare(State0, Reg, Mask, Val) ->
+    State1 =
+        case logical_immediate(Mask) of
+            {plain, Imm} ->
+                append_code(State0, jit_arm32_asm:and_(al, ?IP_REG, Reg, Imm));
+            {inverted, Imm} ->
+                append_code(State0, jit_arm32_asm:bic(al, ?IP_REG, Reg, Imm));
+            none ->
+                StateMask = mov_immediate(State0, ?IP_REG, Mask),
+                append_code(StateMask, jit_arm32_asm:and_(al, ?IP_REG, Reg, ?IP_REG))
+        end,
+    append_code(State1, jit_arm32_asm:cmp(al, ?IP_REG, Val)).
 
 %% @private
-%% The right-hand side of a `cmp': the constant itself whenever ARM can encode
-%% it as a rotated byte, and only otherwise a scratch register holding it.
-%% Returns the borrowed register, or `none'.
--spec cmp_operand(state(), integer()) ->
-    {state(), arm32_register() | integer(), arm32_register() | none}.
-cmp_operand(#state{regs = Regs0} = State0, Val) ->
+append_code(#state{stream_module = StreamModule, stream = Stream0} = State, Code) ->
+    State#state{stream = StreamModule:append(Stream0, Code)}.
+
+%% @private
+%% The right-hand side of a `cmp' or a `tst': the constant itself whenever ARM can
+%% encode it as a rotated byte, and only otherwise ip, holding it.
+-spec test_immediate(state(), integer()) -> {state(), arm32_register() | non_neg_integer()}.
+test_immediate(State0, Val) ->
     Unsigned = Val band 16#FFFFFFFF,
     case jit_arm32_asm:encode_imm(Unsigned) of
-        false ->
-            Temp = first_avail(jit_regs:available_regs(Regs0)),
-            {mov_immediate(State0, Temp, Val), Temp, Temp};
-        _ ->
-            {State0, Unsigned, none}
+        false -> {mov_immediate(State0, ?IP_REG, Val), ?IP_REG};
+        _ -> {State0, Unsigned}
     end.
-
-%% @private
-%% Invalidate whatever cmp_operand/2 borrowed, if anything.
-release_cmp_operand(State, none) ->
-    State;
-release_cmp_operand(#state{regs = Regs} = State, Temp) ->
-    State#state{regs = jit_regs:invalidate_reg(Regs, Temp)}.
 
 -spec if_block_free_reg(arm32_register() | {free, arm32_register()}, state()) -> state().
 if_block_free_reg({free, Reg}, State0) ->
