@@ -86,39 +86,43 @@ bool atom_table_is_atom_ref_ascii(struct AtomTable *table, atom_ref_t atom);
  * @param   out_len on output, size of the character data
  */
 /**
- * @brief term_hash's contribution for an atom, derived from its table index.
+ * @brief Spread the bits of a value that identifies an atom.
  *
- * @details An atom's identity is its table index, so that is what gets hashed.
- * Indices are handed out consecutively and a trie slices the low bits four at a
- * time, so they have to be spread first. Shared with atom_table.c so that the
- * value a build caches and the value a build computes are the same function --
- * a map must hash the same either way.
+ * @details The value is the hash of the text of the atom where the result is
+ * cached, and the index of the atom where it is not, see
+ * atom_table_get_atom_hash. A trie slices the low bits four at a time, while
+ * indexes are handed out consecutively and the low bits of the hash of the text
+ * only depend on the low bits of its characters.
  *
- * @param index the atom's table index.
- * @return the mixed index.
+ * @param value the value to mix.
+ * @return the mixed value, different for different values.
  */
-static inline uint32_t atom_table_index_hash(uint32_t index)
+static inline uint32_t atom_table_mix_hash(uint32_t value)
 {
-    index ^= index >> 16;
-    index *= 0x7feb352du;
-    index ^= index >> 15;
-    index *= 0x846ca68bu;
-    index ^= index >> 16;
-    return index;
+    value ^= value >> 16;
+    value *= 0x7feb352du;
+    value ^= value >> 15;
+    value *= 0x846ca68bu;
+    value ^= value >> 16;
+    return value;
 }
 
 /**
- * @brief Returns atom_table_index_hash for an atom, from the cache when there
- * is one.
+ * @brief Returns term_hash's contribution for an atom.
  *
- * @details Where the cache costs nothing (see ATOM_TABLE_HASH_CACHE) this reads
- * a value stored when the atom was interned; where it would cost memory the
- * caller computes it instead, which is why the mix above is a shared inline and
- * not private to either side.
+ * @details Where a cache costs nothing (see ATOM_TABLE_HASH_CACHE), that is on
+ * 64-bit systems, this reads a value stored when the atom was interned. It is a
+ * hash of the text of the atom, so it does not depend on the atoms that were
+ * interned before, and neither does the order of the entries of large maps. Two
+ * atoms can have the same hash.
+ *
+ * Where it would cost memory, this is computed from the index of the atom at
+ * each call, as reading the text would be slow. It then differs for all atoms,
+ * and depends on the order they were interned in.
  *
  * @param table the atom table.
  * @param index the atom's table index.
- * @return the mixed index.
+ * @return the hash.
  */
 uint32_t atom_table_get_atom_hash(struct AtomTable *table, atom_index_t index);
 

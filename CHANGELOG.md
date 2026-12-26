@@ -244,6 +244,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The aarch64 JIT reads the operands of tests and computes new terms in the registers of `x0` to
   `x3`, and no longer copies them from or to other registers. It also reads tuples and headers
   without clearing the tag of their pointer first. Native code is 1.4% smaller
+- On 64-bit systems, the order of the entries of maps that are not small and of ETS tables, for
+  example the one of `maps:keys/1` and `ets:tab2list/1`, no longer depends on how many atoms were
+  created before the ones they contain. On 32-bit systems it still does, so the order can differ
+  between 32-bit and 64-bit systems
 
 ### Removed
 - Removed support for BEAM files compiled by OTP 26 with the `no_init_yregs`, `no_make_fun3`,

@@ -529,6 +529,73 @@ void test_atom_table(void)
     atom_table_destroy(table);
 }
 
+static atom_index_t ensure_atom(struct AtomTable *table, const char *name)
+{
+    atom_index_t index;
+    enum AtomTableEnsureAtomResult r
+        = atom_table_ensure_atom(table, (const uint8_t *) name, strlen(name), AtomTableNoOpts, &index);
+    assert(r == AtomTableEnsureAtomOk);
+    return index;
+}
+
+// On 64-bit systems the hash of an atom only depends on its text. Elsewhere it
+// is computed from its index, so that it differs for all atoms.
+static void test_atom_table_hash(void)
+{
+    // The last two have the same hash
+    static const char *const names[] = { "", "a", "ok", "hello_world", "ktree_get", "activate_connection" };
+    const int count = sizeof(names) / sizeof(names[0]);
+
+    struct AtomTable *table1 = atom_table_new();
+    struct AtomTable *table2 = atom_table_new();
+
+    uint8_t bulk[64];
+    size_t bulk_len = 0;
+    for (int i = 0; i < count; i++) {
+        ensure_atom(table1, names[i]);
+        size_t len = strlen(names[i]);
+        bulk[bulk_len++] = (uint8_t) len;
+        memcpy(bulk + bulk_len, names[i], len);
+        bulk_len += len;
+    }
+    assert(bulk_len <= sizeof(bulk));
+
+    // Other indexes, atoms that are added at once, and a table that grew
+    ensure_atom(table2, "another_atom");
+    atom_index_t indexes[sizeof(names) / sizeof(names[0])];
+    enum AtomTableEnsureAtomResult r = atom_table_ensure_atoms(table2, bulk, count, indexes, 0);
+    assert(r == AtomTableEnsureAtomOk);
+    char other_names[500][16];
+    for (int i = 0; i < 500; i++) {
+        snprintf(other_names[i], sizeof(other_names[i]), "other_%d", i);
+        ensure_atom(table2, other_names[i]);
+    }
+
+    for (int i = 0; i < count; i++) {
+        atom_index_t index1 = ensure_atom(table1, names[i]);
+        atom_index_t index2 = ensure_atom(table2, names[i]);
+        assert(index1 != index2 && index2 == indexes[i]);
+        uint32_t hash1 = atom_table_get_atom_hash(table1, index1);
+        uint32_t hash2 = atom_table_get_atom_hash(table2, index2);
+#if UINTPTR_MAX > UINT32_MAX
+        assert(hash1 == hash2);
+#else
+        assert(hash1 != hash2);
+#endif
+        for (int j = 0; j < i; j++) {
+            bool same = atom_table_get_atom_hash(table1, ensure_atom(table1, names[j])) == hash1;
+#if UINTPTR_MAX > UINT32_MAX
+            assert(same == (i == count - 1 && j == count - 2));
+#else
+            assert(!same);
+#endif
+        }
+    }
+
+    atom_table_destroy(table1);
+    atom_table_destroy(table2);
+}
+
 static void test_atom_table_bulk_grow(void)
 {
     struct AtomTable *table = atom_table_new();
@@ -774,6 +841,7 @@ int main(int argc, char **argv)
 
     test_valueshashtable();
     test_atom_table();
+    test_atom_table_hash();
     test_atom_table_bulk_grow();
     test_atom_table_cmp_many();
 #if !defined(AVM_NO_SMP) && !defined(_WIN32)

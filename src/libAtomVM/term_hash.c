@@ -94,18 +94,17 @@ static uint32_t hash_uint64(uint64_t n, uint32_t h, uint32_t prime)
 
 static uint32_t hash_atom(term t, uint32_t h, GlobalContext *global)
 {
-    // An atom's identity is its table index: interned, unique, and never
-    // renumbered for the life of the VM. Hashing that instead of reading the
-    // characters matters because term_hash is now on the map lookup path, and
-    // the Erlang compiler's maps are largely atom-keyed -- walking the text of
-    // every candidate key cost more than the lookup it was serving. Nothing
-    // needs the value to be stable across runs: term_hash backs internal hash
-    // tables only (maps, ETS buckets, persistent_term), and a map crossing a
-    // VM boundary is re-encoded entry by entry.
-    // atom_table_get_atom_hash reads the value the atom table stored at intern
-    // time where that is free, and mixes the index here where it is not.
-    uint32_t index = atom_table_get_atom_hash(global->atom_table, term_to_atom_index(t));
-    return (h * LARGE_PRIME_ATOM + index) * LARGE_PRIME_ATOM;
+    // This never reads the characters, because term_hash is on the map lookup
+    // path, and the Erlang compiler's maps are largely atom-keyed -- walking
+    // the text of every candidate key cost more than the lookup it was serving.
+    // atom_table_get_atom_hash reads the hash of the text the atom table stored
+    // at intern time where that is free, and mixes the index of the atom, that
+    // is unique and never changes for the life of the VM, where it is not.
+    // Nothing needs the value to be the same in both cases: term_hash backs
+    // internal hash tables only (maps, ETS buckets, persistent_term), and a map
+    // crossing a VM boundary is re-encoded entry by entry.
+    uint32_t atom_hash = atom_table_get_atom_hash(global->atom_table, term_to_atom_index(t));
+    return (h * LARGE_PRIME_ATOM + atom_hash) * LARGE_PRIME_ATOM;
 }
 
 static uint32_t hash_integer(term t, uint32_t h, GlobalContext *global)
