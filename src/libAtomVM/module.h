@@ -297,9 +297,11 @@ struct ImportSlot
  */
 struct ModuleCodeConstants
 {
+    Module *module;
     // The one of struct Module
     uint32_t catch_labels_base;
-    Module *module;
+    // Bytes of code. The tables that follow it are not included.
+    uint32_t code_size;
     // module_cp_base(module)
     uintptr_t cp_base;
 };
@@ -588,12 +590,17 @@ static inline const struct ExportedFunction *module_resolve_function(Module *mod
  * - native: the address a call instruction of native code returns to, with this
  *   bit clear as in any user space address.
  *
- * A native one does not tell which module it is in. It is always the module of
- * the code that returns to it: a call to a function of another module that is
- * not a tail call builds an encoded one, and a tail call encodes the one it
- * leaves to the called function (see cp_encode()). Where this module is not
- * known, it is found from the address (see
- * globalcontext_get_module_by_native_cp()).
+ * A native one does not tell which module it is in, which is found from the
+ * address (see globalcontext_get_module_by_native_cp()). The code that returns
+ * to it does not have to: if it is in another module, the code there makes this
+ * module the current one again, as it follows a call to a function of another
+ * module. The code that follows a call to a function of the same module does
+ * not: before such a function calls one of another module as its last call, it
+ * encodes the continuation pointer it leaves to it (see cp_encode()).
+ *
+ * Only call instructions make native ones, and only return instructions use
+ * them, for the processor to predict the latter. A function that C code
+ * resolves, and is then branched to, gets an encoded one.
  *
  * Both kinds have the TERM_PRIMARY_CP tag, as instructions are 4 bytes long.
  */
@@ -716,18 +723,19 @@ static inline bool cp_is_native(cp_t cp)
 }
 
 /*
- * @brief Encodes a continuation pointer, so that it does not depend on the
- * module of the code that returns to it.
+ * @brief Encodes a continuation pointer if it is in the code of the current
+ * module, before another one becomes the current one: the code it points to does
+ * not make its module the current one again.
  *
  * @param cp the continuation pointer, encoded or native
- * @param mod the module of the code that would return to it
- * @return the encoded continuation pointer
+ * @param mod the current module
+ * @return the continuation pointer for a function of another module, that has
+ * native code
  */
 static inline cp_t cp_encode(cp_t cp, const Module *mod)
 {
 #ifdef JIT_NATIVE_CP
-    if (cp_is_native(cp)) {
-        assert(module_contains_native_cp(mod, cp));
+    if (cp_is_native(cp) && module_contains_native_cp(mod, cp)) {
         return make_cp(mod, (unsigned int) ((uintptr_t) cp - (uintptr_t) mod->native_code));
     }
 #else

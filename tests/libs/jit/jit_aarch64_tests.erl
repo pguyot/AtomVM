@@ -2004,13 +2004,13 @@ call_import_test_() ->
             State = ?BACKEND:call_import(new_state(), 3),
             ?BACKEND:assert_all_native_free(State),
             Dump = <<
-                "   0:	58ffff5e 	ldr	x30, 0xffffffffffffffe8\n"
-                "   4:	f2800e1e 	movk	x30, #0x70\n"
-                "   8:	10fa00c0 	adr	x0, 0xffffffffffff4020\n"
-                "   c:	c8dffc10 	ldar	x16, [x0]\n"
-                "  10:	f9400811 	ldr	x17, [x0, #16]\n"
-                "  14:	f9000271 	str	x17, [x19]\n"
-                "  18:	d61f0200 	br	x16"
+                "   0:	10fa0100 	adr	x0, 0xffffffffffff4020\n"
+                "   4:	c8dffc10 	ldar	x16, [x0]\n"
+                "   8:	f9400811 	ldr	x17, [x0, #16]\n"
+                "   c:	f9000271 	str	x17, [x19]\n"
+                "  10:	d63f0200 	blr	x16\n"
+                "  14:	58fffe31 	ldr	x17, 0xffffffffffffffd8\n"
+                "  18:	f9000271 	str	x17, [x19]"
             >>,
             ?assertStream(aarch64, Dump, ?BACKEND:stream(State))
         end},
@@ -2020,27 +2020,29 @@ call_import_test_() ->
             State = ?BACKEND:call_import(at_offset(new_state(), FillerSize), 3),
             <<_:FillerSize/binary, Code/binary>> = ?BACKEND:stream(State),
             Dump = <<
-                "   0:	d0fff55e 	adrp	x30, 0xffffffffffeaa000\n"
-                "   4:	f947f7de 	ldr	x30, [x30, #4072]\n"
-                "   8:	91555fde 	add	x30, x30, #0x557, lsl #12\n"
-                "   c:	910e83de 	add	x30, x30, #0x3a0\n"
-                "  10:	f0fff4e0 	adrp	x0, 0xffffffffffe9f000\n"
-                "  14:	91008000 	add	x0, x0, #0x20\n"
-                "  18:	c8dffc10 	ldar	x16, [x0]\n"
-                "  1c:	f9400811 	ldr	x17, [x0, #16]\n"
-                "  20:	f9000271 	str	x17, [x19]\n"
-                "  24:	d61f0200 	br	x16"
+                "   0:	f0fff4e0 	adrp	x0, 0xffffffffffe9f000\n"
+                "   4:	91008000 	add	x0, x0, #0x20\n"
+                "   8:	c8dffc10 	ldar	x16, [x0]\n"
+                "   c:	f9400811 	ldr	x17, [x0, #16]\n"
+                "  10:	f9000271 	str	x17, [x19]\n"
+                "  14:	d63f0200 	blr	x16\n"
+                "  18:	d0fff551 	adrp	x17, 0xffffffffffeaa000\n"
+                "  1c:	f947ee31 	ldr	x17, [x17, #4056]\n"
+                "  20:	f9000271 	str	x17, [x19]"
             >>,
             ?assertStream(aarch64, Dump, Code)
         end}
     ].
 
-%% The offset where the call resumes takes one or two instructions, and what is
-%% reserved for them depends on where the call is.
-call_import_offset_test_() ->
+%% A function that a primitive calls does not get the address of an instruction,
+%% but the module and the offset where the call resumes. The offset takes one or
+%% two instructions, and what is reserved for them depends on where the call is.
+call_primitive_with_cp_offset_test_() ->
     [
         {integer_to_list(Start), fun() ->
-            State = ?BACKEND:call_import(at_offset(new_state(), Start), 3),
+            State = ?BACKEND:call_primitive_with_cp(at_offset(new_state(), Start), 0, [
+                ctx, jit_state
+            ]),
             Resume = ?BACKEND:offset(State),
             <<_:Start/binary, Code/binary>> = ?BACKEND:stream(State),
             CpOffset = Resume bsl 2,
@@ -2109,7 +2111,7 @@ import_stubs_test() ->
     ?BACKEND:assert_all_native_free(State),
     Dump = <<
         "   0:	d2800001 	mov	x1, #0x0\n"
-        "   4:	58fffef0 	ldr	x16, 0xffffffffffffffe0\n"
+        "   4:	58fffeb0 	ldr	x16, 0xffffffffffffffd8\n"
         "   8:	f9000270 	str	x16, [x19]\n"
         "   c:	b9001278 	str	w24, [x19, #16]\n"
         "  10:	f941c290 	ldr	x16, [x20, #896]\n"
@@ -2124,9 +2126,11 @@ import_stubs_test() ->
         "  34:	f9402ab7 	ldr	x23, [x21, #80]\n"
         "  38:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
         "  3c:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
-        "  40:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
-        "  44:	f94072be 	ldr	x30, [x21, #224]\n"
-        "  48:	d61f0000 	br	x0"
+        "  40:	f94072be 	ldr	x30, [x21, #224]\n"
+        "  44:	37080060 	tbnz	w0, #1, 0x50\n"
+        "  48:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
+        "  4c:	d61f0000 	br	x0\n"
+        "  50:	d65f03c0 	ret"
     >>,
     ?assertStream(aarch64, Dump, ?BACKEND:stream(State)).
 
@@ -3031,7 +3035,7 @@ call_test() ->
         "  d8:	f90072be 	str	x30, [x21, #224]\n"
         "  dc:	f9401a7e 	ldr	x30, [x19, #48]\n"
         "  e0:	d61f00e0 	br	x7\n"
-        "  e4:	d2800b27 	mov	x7, #0x59\n"
+        "  e4:	d2800c27 	mov	x7, #0x61\n"
         "  e8:	f9401a88 	ldr	x8, [x20, #48]\n"
         "  ec:	aa0703e0 	mov	x0, x7\n"
         "  f0:	f9000eb6 	str	x22, [x21, #24]\n"
@@ -3051,18 +3055,19 @@ call_import_last_test_() ->
             State0 = ?BACKEND:set_frame_state(new_state(), frameless),
             State1 = ?BACKEND:call_import_last(State0, 3, -1),
             Dump = <<
-                "   0:	b7f800be 	tbnz	x30, #63, 0x14\n"
-                "   4:	10ffffe0 	adr	x0, 0x0\n"
+                "   0:	10000000 	adr	x0, 0x0\n"
+                "   4:	a97e0801 	ldp	x1, x2, [x0, #-32]\n"
                 "   8:	cb0003c0 	sub	x0, x30, x0\n"
-                "   c:	58fffee1 	ldr	x1, 0xffffffffffffffe8\n"
-                "  10:	8b00083e 	add	x30, x1, x0, lsl #2\n"
-                "  14:	100000c1 	adr	x1, 0x2c\n"
-                "  18:	10fa0080 	adr	x0, 0xffffffffffff4028\n"
-                "  1c:	c8dffc10 	ldar	x16, [x0]\n"
-                "  20:	f9400411 	ldr	x17, [x0, #8]\n"
-                "  24:	f9000271 	str	x17, [x19]\n"
-                "  28:	d61f0200 	br	x16\n"
-                "  2c:	00000001 	udf	#1"
+                "   c:	eb41801f 	cmp	x0, x1, lsr #32\n"
+                "  10:	54000042 	b.cs	0x18\n"
+                "  14:	8b00085e 	add	x30, x2, x0, lsl #2\n"
+                "  18:	100000c1 	adr	x1, 0x30\n"
+                "  1c:	10fa0060 	adr	x0, 0xffffffffffff4028\n"
+                "  20:	c8dffc10 	ldar	x16, [x0]\n"
+                "  24:	f9400411 	ldr	x17, [x0, #8]\n"
+                "  28:	f9000271 	str	x17, [x19]\n"
+                "  2c:	d61f0200 	br	x16\n"
+                "  30:	00000001 	udf	#1"
             >>,
             ?assertStream(aarch64, Dump, ?BACKEND:stream(State1))
         end},
@@ -3072,18 +3077,19 @@ call_import_last_test_() ->
             Dump = <<
                 "   0:	f94006fe 	ldr	x30, [x23, #8]\n"
                 "   4:	910042f7 	add	x23, x23, #0x10\n"
-                "   8:	b7f800be 	tbnz	x30, #63, 0x1c\n"
-                "   c:	10ffffa0 	adr	x0, 0x0\n"
+                "   8:	10ffffc0 	adr	x0, 0x0\n"
+                "   c:	a97e0801 	ldp	x1, x2, [x0, #-32]\n"
                 "  10:	cb0003c0 	sub	x0, x30, x0\n"
-                "  14:	58fffea1 	ldr	x1, 0xffffffffffffffe8\n"
-                "  18:	8b00083e 	add	x30, x1, x0, lsl #2\n"
-                "  1c:	100000c1 	adr	x1, 0x34\n"
-                "  20:	10fa0040 	adr	x0, 0xffffffffffff4028\n"
-                "  24:	c8dffc10 	ldar	x16, [x0]\n"
-                "  28:	f9400411 	ldr	x17, [x0, #8]\n"
-                "  2c:	f9000271 	str	x17, [x19]\n"
-                "  30:	d61f0200 	br	x16\n"
-                "  34:	00000004 	udf	#4"
+                "  14:	eb41801f 	cmp	x0, x1, lsr #32\n"
+                "  18:	54000042 	b.cs	0x20\n"
+                "  1c:	8b00085e 	add	x30, x2, x0, lsl #2\n"
+                "  20:	100000c1 	adr	x1, 0x38\n"
+                "  24:	10fa0020 	adr	x0, 0xffffffffffff4028\n"
+                "  28:	c8dffc10 	ldar	x16, [x0]\n"
+                "  2c:	f9400411 	ldr	x17, [x0, #8]\n"
+                "  30:	f9000271 	str	x17, [x19]\n"
+                "  34:	d61f0200 	br	x16\n"
+                "  38:	00000004 	udf	#4"
             >>,
             ?assertStream(aarch64, Dump, ?BACKEND:stream(State1))
         end},
@@ -3094,14 +3100,14 @@ call_import_last_test_() ->
             <<_:FillerSize/binary, Code/binary>> = ?BACKEND:stream(State1),
             % The start is 1400004 bytes, or 16#155cc4, before the adr
             Dump = <<
-                "   0:	b7f8011e 	tbnz	x30, #63, 0x20\n"
-                "   4:	10000000 	adr	x0, 0x4\n"
-                "   8:	d1455400 	sub	x0, x0, #0x155, lsl #12\n"
-                "   c:	d1331000 	sub	x0, x0, #0xcc4\n"
+                "   0:	10000000 	adr	x0, 0x0\n"
+                "   4:	d1455400 	sub	x0, x0, #0x155, lsl #12\n"
+                "   8:	d1330000 	sub	x0, x0, #0xcc0\n"
+                "   c:	a97e0801 	ldp	x1, x2, [x0, #-32]\n"
                 "  10:	cb0003c0 	sub	x0, x30, x0\n"
-                "  14:	d0fff541 	adrp	x1, 0xffffffffffeaa000\n"
-                "  18:	f947f421 	ldr	x1, [x1, #4072]\n"
-                "  1c:	8b00083e 	add	x30, x1, x0, lsl #2\n"
+                "  14:	eb41801f 	cmp	x0, x1, lsr #32\n"
+                "  18:	54000042 	b.cs	0x20\n"
+                "  1c:	8b00085e 	add	x30, x2, x0, lsl #2\n"
                 "  20:	100000e1 	adr	x1, 0x3c\n"
                 "  24:	f0fff4e0 	adrp	x0, 0xffffffffffe9f000\n"
                 "  28:	9100a000 	add	x0, x0, #0x28\n"
@@ -3725,7 +3731,7 @@ put_map_one_test_() ->
                 "  50:	f90072be 	str	x30, [x21, #224]\n"
                 "  54:	f9401a7e 	ldr	x30, [x19, #48]\n"
                 "  58:	d61f00e0 	br	x7\n"
-                "  5c:	d2801227 	mov	x7, #0x91\n"
+                "  5c:	d2801327 	mov	x7, #0x99\n"
                 "  60:	f9401a88 	ldr	x8, [x20, #48]\n"
                 "  64:	aa0703e0 	mov	x0, x7\n"
                 "  68:	f9000eb6 	str	x22, [x21, #24]\n"
@@ -3759,7 +3765,7 @@ put_map_one_test_() ->
                 "  40:	f1000c1f 	cmp	x0, #0x3\n"
                 "  44:	54000200 	b.eq	0x84\n"
                 "  48:	f9401a87 	ldr	x7, [x20, #48]\n"
-                "  4c:	d28014a0 	mov	x0, #0xa5\n"
+                "  4c:	d28015a0 	mov	x0, #0xad\n"
                 "  50:	f9000eb6 	str	x22, [x21, #24]\n"
                 "  54:	f9002ab7 	str	x23, [x21, #80]\n"
                 "  58:	b9001278 	str	w24, [x19, #16]\n"
@@ -3773,7 +3779,7 @@ put_map_one_test_() ->
                 "  78:	f90072be 	str	x30, [x21, #224]\n"
                 "  7c:	f9401a7e 	ldr	x30, [x19, #48]\n"
                 "  80:	d61f00e0 	br	x7\n"
-                "  84:	d2801327 	mov	x7, #0x99\n"
+                "  84:	d2801427 	mov	x7, #0xa1\n"
                 "  88:	f9400288 	ldr	x8, [x20]\n"
                 "  8c:	aa0703e0 	mov	x0, x7\n"
                 "  90:	d2802161 	mov	x1, #0x10b\n"
@@ -3810,7 +3816,7 @@ put_map_one_test_() ->
                 "  40:	f1000c1f 	cmp	x0, #0x3\n"
                 "  44:	54fffde0 	b.eq	0x0\n"
                 "  48:	f9401a87 	ldr	x7, [x20, #48]\n"
-                "  4c:	d28014a0 	mov	x0, #0xa5\n"
+                "  4c:	d28015a0 	mov	x0, #0xad\n"
                 "  50:	f9000eb6 	str	x22, [x21, #24]\n"
                 "  54:	f9002ab7 	str	x23, [x21, #80]\n"
                 "  58:	b9001278 	str	w24, [x19, #16]\n"
@@ -3951,7 +3957,7 @@ test_heap_test() ->
             "  5c:\ta946f2bb \tldp\tx27, x28, [x21, #104]\n"
             "  60:\t36000040 \ttbz\tw0, #0, 0x68\n"
             "  64:\t17ffffec \tb\t0x14\n"
-            "  68:\td2800b27 \tmov\tx7, #0x59\n"
+            "  68:\td2800c27 \tmov\tx7, #0x61\n"
             "  6c:\tf9401a88 \tldr\tx8, [x20, #48]\n"
             "  70:\taa0703e0 \tmov\tx0, x7\n"
             "  74:\tf9000eb6 \tstr\tx22, [x21, #24]\n"
@@ -3968,10 +3974,10 @@ load_literal_test_() ->
         {"two literals", fun() ->
             Stream = jit_tests_common:compile_opcodes(?BACKEND, ?LOAD_LITERALS_OPCODES),
             Dump = <<
-                "   0:	58fa2047 	ldr	x7, 0xffffffffffff4408\n"
+                "   0:	58fa2007 	ldr	x7, 0xffffffffffff4400\n"
                 "   4:	b40004a7 	cbz	x7, 0x98\n"
                 "   8:	f90002e7 	str	x7, [x23]\n"
-                "   c:	58fa2027 	ldr	x7, 0xffffffffffff4410\n"
+                "   c:	58fa1fe7 	ldr	x7, 0xffffffffffff4408\n"
                 "  10:	b40004e7 	cbz	x7, 0xac\n"
                 "  14:	f90006e7 	str	x7, [x23, #8]\n"
                 "  18:	f9402a87 	ldr	x7, [x20, #80]\n"
@@ -4022,11 +4028,11 @@ load_literal_test_() ->
         {"literals in use", fun() ->
             Stream = jit_tests_common:compile_opcodes(?BACKEND, ?LOAD_LIVE_LITERALS_OPCODES),
             Dump = <<
-                "   0:	58fa2047 	ldr	x7, 0xffffffffffff4408\n"
+                "   0:	58fa2007 	ldr	x7, 0xffffffffffff4400\n"
                 "   4:	b40006a7 	cbz	x7, 0xd8\n"
-                "   8:	58fa2048 	ldr	x8, 0xffffffffffff4410\n"
+                "   8:	58fa2008 	ldr	x8, 0xffffffffffff4408\n"
                 "   c:	b4000a28 	cbz	x8, 0x150\n"
-                "  10:	58fa2049 	ldr	x9, 0xffffffffffff4418\n"
+                "  10:	58fa2009 	ldr	x9, 0xffffffffffff4410\n"
                 "  14:	b4000da9 	cbz	x9, 0x1c8\n"
                 "  18:	f941ba90 	ldr	x16, [x20, #880]\n"
                 "  1c:	aa0703e0 	mov	x0, x7\n"
@@ -4141,7 +4147,7 @@ load_literal_test_() ->
                 " 1d0:	97ffffe5 	bl	0x164\n"
                 " 1d4:	f94072be 	ldr	x30, [x21, #224]\n"
                 " 1d8:	17ffff90 	b	0x18\n"
-                " 1dc:	d2801527 	mov	x7, #0xa9\n"
+                " 1dc:	d2801627 	mov	x7, #0xb1\n"
                 " 1e0:	f9401a88 	ldr	x8, [x20, #48]\n"
                 " 1e4:	aa0703e0 	mov	x0, x7\n"
                 " 1e8:	f9000eb6 	str	x22, [x21, #24]\n"
@@ -4156,7 +4162,7 @@ load_literal_test_() ->
         {"far literal", fun() ->
             Stream = jit_tests_common:compile_opcodes(?BACKEND, ?LOAD_FAR_LITERAL_OPCODES),
             Dump = <<
-                "   0:	58ff0207 	ldr	x7, 0xffffffffffffe040\n"
+                "   0:	58ff01c7 	ldr	x7, 0xffffffffffffe038\n"
                 "   4:	b4000447 	cbz	x7, 0x8c\n"
                 "   8:	f90002e7 	str	x7, [x23]\n"
                 "   c:	f9402a87 	ldr	x7, [x20, #80]\n"

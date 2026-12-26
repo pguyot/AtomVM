@@ -1925,8 +1925,8 @@ emit_backedge_recon(#state{stream_module = StreamModule, regs = Regs} = State, B
     State#state{stream = Stream1}.
 
 %%-----------------------------------------------------------------------------
-%% @doc Return from the function. In general lr has the address of an instruction
-%% of this module, because the function was called by call_or_schedule_next/3.
+%% @doc Return from the function. In general lr has the address of an instruction,
+%% because the function was called by a call instruction, from this module or not.
 %% Otherwise it has a module and an offset, with bit 63 set: see CP_ENCODED in
 %% module.h.
 %%
@@ -1989,21 +1989,35 @@ emit_return_to_encoded_stub(State) ->
     call_primitive_direct(State1, ?PRIM_RETURN_DIRECT, [ctx, jit_state]).
 
 %% @private
-%% Make lr independent of the current module, before a function of another module
-%% is called that will return there: replace the address of an instruction of
-%% this one by the module and the offset. This is cp_encode() in module.h.
-encode_lr_code(State, Offset, Temp1, Temp2) ->
-    CodeStart = code_start_code(State, Offset + 4, Temp1),
-    CpBase = load_module_constant_code(
-        State, Offset + 4 + byte_size(CodeStart) + 4, ldr, Temp2, cp_base
-    ),
-    Encode = <<
-        CodeStart/binary,
+%% If lr is the address of an instruction of this module, replace it by the module
+%% and the offset, before a function of another module is called that will return
+%% there: this address follows a call to a function of this module, after which
+%% the current module is not restored. This is cp_encode() in module.h. An
+%% address in another module follows a call to a function of this one, after
+%% which it is.
+encode_lr_code(State, Offset, Temp1, Temp2, Temp3) ->
+    %% Load cp_base and the two words of 32 bits that are before, the second one
+    %% of which is code_size
+    Words = jit_constants:code_module_offset(cp_base) - 8,
+    Words = jit_constants:code_module_offset(code_size) - 4,
+    Encode = jit_aarch64_asm:add(?LR_REG, Temp3, Temp1, {lsl, 2}),
+    <<
+        (code_start_code(State, Offset, Temp1))/binary,
+        (jit_aarch64_asm:ldp(Temp2, Temp3, {Temp1, Words}))/binary,
         (jit_aarch64_asm:sub(Temp1, ?LR_REG, Temp1))/binary,
-        CpBase/binary,
-        (jit_aarch64_asm:add(?LR_REG, Temp2, Temp1, {lsl, 2}))/binary
-    >>,
-    <<(jit_aarch64_asm:tbnz(?LR_REG, 63, 4 + byte_size(Encode)))/binary, Encode/binary>>.
+        (jit_aarch64_asm:cmp(Temp1, {Temp2, lsr, 32}))/binary,
+        (jit_aarch64_asm:bcc(cs, 4 + byte_size(Encode)))/binary,
+        Encode/binary
+    >>.
+
+%% @private
+%% Make this module the current one, with code that is to be at Offset. This is
+%% done after a call to a function of another module.
+restore_module_code(State, Offset) ->
+    <<
+        (load_module_constant_code(State, Offset, ldr, ?IP1_REG, module))/binary,
+        (jit_aarch64_asm:str(?IP1_REG, ?JITSTATE_MODULE))/binary
+    >>.
 
 %% @private
 %% Load the address of the start of the code of the module, which offsets are
@@ -5718,10 +5732,11 @@ call_primitive_with_cp(State0, Primitive, Args) ->
 %% call_primitive_with_cp_direct, then resolves a local fun entirely in
 %% generated code — unbox, fun-table lookup (arity/label/n_freeze are
 %% big-endian 32-bit fields of the FunT chunk), arity check, frozen-variable
-%% copy into x[ArgsCount..], jit_state module/cp_base switch — and branches
-%% straight to the callee's jump-table entry. Exported funs (atom module),
-%% arity mismatches, arity+freeze beyond MAX_REG and non-native targets fall
-%% through to the C primitive, whose tagged-result dispatch is unchanged.
+%% copy into x[ArgsCount..], jit_state module switch — and calls the callee's
+%% jump-table entry. Exported funs (atom module), arity mismatches,
+%% arity+freeze beyond MAX_REG and non-native targets fall through to the C
+%% primitive, whose tagged-result dispatch is unchanged: what it calls is not
+%% reached by a call instruction, so cp is one with a module and an offset.
 %% Offsets pinned by _Static_asserts in jit.c.
 %% @end
 %%-----------------------------------------------------------------------------
@@ -5731,24 +5746,24 @@ call_fun_with_cp_direct(
 ) when
     is_integer(ArgsCount)
 ->
-    {State1, RewriteOffset, RewriteSize} = set_cp(State0),
     %% The fast path branches away without a C call, so deferred vm-register
     %% stores must be committed first (the callee reads ctx->x[]).
-    #state{regs = Regs1} = State2 = pending_clear_all(State1),
+    #state{regs = Regs1} = State1 = pending_clear_all(State0),
     FunReg =
         case FunRegArg of
             {free, FR} -> FR;
             FR when is_atom(FR) -> FR
         end,
     Avail = [R || R <- mask_to_list(jit_regs:available_regs(Regs1)), R =/= FunReg],
-    State4 =
+    {State2, JoinBranchOffset} =
         case length(Avail) >= 7 of
             true ->
                 [T0, T1, T2, T3, T4, T5, T6 | _] = Avail,
-                emit_call_fun_fast_path(State2, FunReg, ArgsCount, T0, T1, T2, T3, T4, T5, T6);
+                emit_call_fun_fast_path(State1, FunReg, ArgsCount, T0, T1, T2, T3, T4, T5, T6);
             false ->
-                State2
+                {State1, undefined}
         end,
+    {State4, RewriteOffset, RewriteSize} = set_cp(State2),
     %% jit_call_fun_direct's jit_direct_continuation check reads
     %% remaining_reductions from memory: flush the pinned register before
     %% the call so it sees the current count. Not flushed again after: the
@@ -5762,7 +5777,20 @@ call_fun_with_cp_direct(
     #state{stream_module = StreamModule, stream = Stream5} = State5,
     Stream6 = StreamModule:append(Stream5, dispatch_result_code(ResultReg, true)),
     State6 = free_native_register(State5#state{stream = Stream6}, ResultReg),
-    rewrite_cp_offset(State6, RewriteOffset, RewriteSize).
+    JoinOffset = StreamModule:offset(Stream6),
+    #state{stream = Stream7} =
+        State7 = rewrite_cp_offset(State6, RewriteOffset, RewriteSize),
+    case JoinBranchOffset of
+        undefined ->
+            State7;
+        _ ->
+            Stream8 = StreamModule:replace(
+                Stream7, JoinBranchOffset, jit_aarch64_asm:b(JoinOffset - JoinBranchOffset)
+            ),
+            State7#state{
+                stream = StreamModule:append(Stream8, restore_module_code(State7, JoinOffset))
+            }
+    end.
 
 %% @private
 %% What follows a call to a primitive that returns a tagged address, or another
@@ -5798,13 +5826,14 @@ dispatch_result_code(ResultReg, CanReturn) ->
 %% @private
 %% The inline local-fun resolve; every branch to the slow path targets the first
 %% instruction after this block. Instruction indices in the comments drive the
-%% branch displacements — keep them in sync.
+%% branch displacements — keep them in sync. The last instruction, that the fun
+%% returns to, is a branch to be written by the caller, whose offset is returned.
 emit_call_fun_fast_path(State0, FunReg, ArgsCount, T0, T1, T2, T3, T4, T5, T6) ->
     #state{stream_module = StreamModule, stream = Stream0} = State0,
     NWords =
         case ArgsCount < ?X_HOME_COUNT of
-            true -> 39;
-            false -> 37
+            true -> 40;
+            false -> 38
         end,
     Slow = fun(Idx) -> (NWords - Idx) * 4 end,
     Code = <<
@@ -5868,12 +5897,16 @@ emit_call_fun_fast_path(State0, FunReg, ArgsCount, T0, T1, T2, T3, T4, T5, T6) -
         end)/binary,
         % 34: make it the current module
         (jit_aarch64_asm:str(T3, ?JITSTATE_MODULE))/binary,
-        % 35-36: branch to the callee's jump-table entry (4 bytes per label)
+        % 35-36: call the callee's jump-table entry (4 bytes per label)
         (jit_aarch64_asm:add(T4, T4, T5, {lsl, 2}))/binary,
-        (jit_aarch64_asm:br(T4))/binary
+        (jit_aarch64_asm:blr(T4))/binary,
+        % 37: skip the slow path
+        (jit_aarch64_asm:b(0))/binary
     >>,
     true = NWords * 4 =:= byte_size(Code),
-    State0#state{stream = StreamModule:append(Stream0, Code)}.
+    %% Before append/2, that changes the stream in place in jit_stream_mmap
+    BranchOffset = StreamModule:offset(Stream0) + (NWords - 1) * 4,
+    {State0#state{stream = StreamModule:append(Stream0, Code)}, BranchOffset}.
 
 %% The code that the slots of imported functions have the address of until they
 %% have that of a native function (`struct ImportSlot' in module.h): it calls a
@@ -5882,8 +5915,9 @@ emit_call_fun_fast_path(State0, FunReg, ArgsCount, T0, T1, T2, T3, T4, T5, T6) -
 %%
 %% The sites leave the address of the field of the slot that they have read in r0,
 %% those of tail calls the address of what describes them in r1 (see
-%% call_import_last/3), and the address to return to in lr, that does not depend
-%% on this module. The code for calls is first and clears r1. The one for tail
+%% call_import_last/3), and the address to return to in lr: that of a site, or the
+%% one of a tail call, see encode_lr_code/5. The code for calls is first and
+%% clears r1. The one for tail
 %% calls is JIT_IMPORT_TAIL_CALL_STUB_OFFSET (jit.h) after.
 -spec import_stubs(state()) -> state().
 import_stubs(#state{constants_counts = {_, ImportsCount, _}} = State) when ImportsCount > 0 ->
@@ -5908,28 +5942,49 @@ import_stubs(#state{constants_counts = {_, ImportsCount, _}} = State) when Impor
             regs = jit_regs:alloc_reg(Regs0, jit_regs:regs_to_mask(Args, fun reg_bit/1))
         },
         ?PRIM_CALL_IMPORT,
-        [ctx, jit_state | [{free, Arg} || Arg <- Args]]
+        [ctx, jit_state | [{free, Arg} || Arg <- Args]],
+        fun dispatch_import_result_code/1
     ),
     State2#state{frame = Frame, lr = LR};
 import_stubs(State) ->
     State.
 
-%% OP_CALL_EXT: branch to the address that is in the slot of the imported
-%% function, which is the function itself, or the code of import_stubs/1.
-%% Execution continues after this code.
+%% @private
+%% Same as dispatch_result_code/2, but if the primitive has done everything there
+%% was to do, this is a return to the address that it left in ctx->cp. That
+%% address is the one of a call instruction, so it must be a return instruction,
+%% for the processor to predict the next ones.
+dispatch_import_result_code(ResultReg) ->
+    Exit = return_to_dispatcher_code(ResultReg),
+    <<
+        (jit_aarch64_asm:tbnz(ResultReg, 0, 4 + byte_size(Exit)))/binary,
+        Exit/binary,
+        (post_call_reload_code(here, false))/binary,
+        (restore_lr_code(saved))/binary,
+        (jit_aarch64_asm:tbnz(ResultReg, 1, 12))/binary,
+        (jit_aarch64_asm:and_(ResultReg, ResultReg, bnot 3))/binary,
+        (jit_aarch64_asm:br(ResultReg))/binary,
+        (jit_aarch64_asm:ret())/binary
+    >>.
+
+%% OP_CALL_EXT: call the address that is in the slot of the imported function,
+%% which is the function itself, or the code of import_stubs/1. The called
+%% function runs with its own module as the current one: make it this one again.
 -spec call_import(state(), non_neg_integer()) -> state().
 call_import(State0, Index) ->
     %% The function reads ctx->x[]
     #state{stream_module = StreamModule, stream = Stream0} = State1 = pending_clear_all(State0),
     Offset = StreamModule:offset(Stream0),
-    {CpCode, RewriteDelta, RewriteSize} = set_cp_code(State1, Offset),
-    Branch = branch_to_import_code(State1, Offset + byte_size(CpCode), Index, call),
-    Stream1 = StreamModule:append(Stream0, <<CpCode/binary, Branch/binary>>),
-    rewrite_cp_offset(State1#state{stream = Stream1}, Offset + RewriteDelta, RewriteSize).
+    Call = branch_to_import_code(State1, Offset, Index, call),
+    Restore = restore_module_code(State1, Offset + byte_size(Call)),
+    State1#state{
+        stream = StreamModule:append(Stream0, <<Call/binary, Restore/binary>>),
+        regs = jit_regs:invalidate_all(State1#state.regs),
+        lr = dead
+    }.
 
 %% OP_CALL_EXT_LAST/OP_CALL_EXT_ONLY: same, in tail position. For CALL_EXT_LAST
-%% (NWords >= 0) the frame is popped (lr = e[NWords], e += NWords + 1). What lr
-%% has must not depend on this module, which the called function does not know.
+%% (NWords >= 0) the frame is popped (lr = e[NWords], e += NWords + 1).
 %%
 %% The frame is popped whatever the function is. If it is a NIF, an error must
 %% still have this function in its stack trace: this is why the code of
@@ -5954,7 +6009,7 @@ call_import_last(State0, Index, NWords) ->
                 %% A function that never returns: lr is not used
                 <<>>;
             _ ->
-                encode_lr_code(State1, Offset + byte_size(FramePop), r0, r1)
+                encode_lr_code(State1, Offset + byte_size(FramePop), r0, r1, r2)
         end,
     AdrOffset = Offset + byte_size(FramePop) + byte_size(EncodeLR),
     Branch = branch_to_import_code(State1, AdrOffset + 4, Index, tail_call),
@@ -5989,17 +6044,17 @@ frame_pop_code(NWords) ->
 %% jit_update_import_slot: who sees the address of a function sees its module.
 %% Who sees the one of import_stubs/1 may see any of the two modules.
 branch_to_import_code(State, StreamOffset, Index, Field) ->
-    ModuleOffset =
+    {ModuleOffset, Branch} =
         case Field of
-            call -> 16;
-            tail_call -> 8
+            call -> {16, jit_aarch64_asm:blr(?IP0_REG)};
+            tail_call -> {8, jit_aarch64_asm:br(?IP0_REG)}
         end,
     <<
         (import_address_code(State, StreamOffset, r0, Index, Field))/binary,
         (jit_aarch64_asm:ldar(?IP0_REG, r0))/binary,
         (jit_aarch64_asm:ldr(?IP1_REG, {r0, ModuleOffset}))/binary,
         (jit_aarch64_asm:str(?IP1_REG, ?JITSTATE_MODULE))/binary,
-        (jit_aarch64_asm:br(?IP0_REG))/binary
+        Branch/binary
     >>.
 
 %% Capability marker: the generic layer inlines exact 2-tuple (in)equality
@@ -6028,6 +6083,12 @@ supports_select_val_ranges() ->
 %% unreachable from this site.
 -spec call_primitive_direct(state(), non_neg_integer(), [arg()]) -> state().
 call_primitive_direct(State0, Primitive, Args) ->
+    call_primitive_direct(State0, Primitive, Args, fun(ResultReg) ->
+        dispatch_result_code(ResultReg, false)
+    end).
+
+%% @private
+call_primitive_direct(State0, Primitive, Args, DispatchCode) ->
     %% The wrapped primitive (e.g. PRIM_RETURN_DIRECT) reads
     %% jit_direct_continuation's remaining_reductions check from memory:
     %% flush before the call, not after (see call_primitive_with_cp_direct).
@@ -6036,7 +6097,7 @@ call_primitive_direct(State0, Primitive, Args) ->
     State0b = State0#state{stream = StreamModule0:append(Stream0, IPreFlush)},
     {State1, ResultReg} = call_primitive(State0b, Primitive, Args),
     #state{stream_module = StreamModule, stream = Stream1} = State1,
-    Stream2 = StreamModule:append(Stream1, dispatch_result_code(ResultReg, false)),
+    Stream2 = StreamModule:append(Stream1, DispatchCode(ResultReg)),
     State2 = free_native_register(State1#state{stream = Stream2}, ResultReg),
     State2#state{regs = jit_regs:invalidate_all(State2#state.regs)}.
 
