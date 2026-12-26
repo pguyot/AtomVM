@@ -211,7 +211,8 @@ test_message_queue_len_signals() ->
     {Flooder, Ref} = spawn_opt(fun() -> monitor_flood(Self) end, [monitor]),
     % queue-neutral proof that the flooder completed at least one cycle
     ok = wait_registered(monitor_flood_started, 1000000),
-    ok = sample_empty_message_queue(Self, 200),
+    % enough samples for the flooder to run at the same time on another scheduler
+    ok = sample_empty_message_queue(Self, 2000),
     Flooder ! stop,
     normal =
         receive
@@ -224,14 +225,21 @@ monitor_flood(Target) ->
     Mon = monitor(process, Target),
     demonitor(Mon),
     register(monitor_flood_started, self()),
-    monitor_flood_loop(Target).
+    % The number of signals is limited: taking a sample walks all those that Target did not process
+    % yet. Without a limit, more can come during a sample than during the previous one, and sampling
+    % may never end if Target gets less cpu time, as it can happen with valgrind.
+    monitor_flood_loop(Target, 5000).
 
-monitor_flood_loop(Target) ->
+monitor_flood_loop(_Target, 0) ->
+    receive
+        stop -> ok
+    end;
+monitor_flood_loop(Target, N) ->
     Mon = monitor(process, Target),
     demonitor(Mon),
     receive
         stop -> ok
-    after 0 -> monitor_flood_loop(Target)
+    after 0 -> monitor_flood_loop(Target, N - 1)
     end.
 
 sample_empty_message_queue(_Self, 0) ->
