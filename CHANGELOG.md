@@ -242,6 +242,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lack of memory
 - Fixed a use-after-free of the exception reason when the heap shrink fails while building a raw
   stacktrace
+- Fixed native code of 32-bit targets that matches a binary with a literal of 4 bytes or more: it could
+  read from an invalid address when the binary starts with other bytes, and it never matched some
+  literals, such as `<<16#1F, 16#8B, 8, 0>>`
 
 ## [0.7.0-beta.0] - 2026-09-28
 

@@ -183,7 +183,11 @@ check_lines_table(<<LinesCount:16, _Lines:(LinesCount * 6)/binary>>) -> ok.
 
 backend_to_arch(jit_x86_64) -> ?JIT_ARCH_X86_64;
 backend_to_arch(jit_aarch64) -> ?JIT_ARCH_AARCH64;
-backend_to_arch(jit_armv6m) -> ?JIT_ARCH_ARMV6M.
+backend_to_arch(jit_armv6m) -> ?JIT_ARCH_ARMV6M;
+backend_to_arch(jit_riscv32) -> ?JIT_ARCH_RISCV32;
+backend_to_arch(jit_riscv64) -> ?JIT_ARCH_RISCV64;
+backend_to_arch(jit_arm32) -> ?JIT_ARCH_ARM32;
+backend_to_arch(jit_xtensa) -> ?JIT_ARCH_XTENSA.
 
 compile_stream_for_backend(Backend, CodeChunk, AtomChunk, TypeChunk) ->
     compile_stream_for_backend(Backend, CodeChunk, AtomChunk, TypeChunk, fun(_) ->
@@ -718,3 +722,60 @@ if_block_unsigned_less_than_test_() ->
         end}
      || Backend <- Backends
     ].
+
+%% The bits of a binary that are compared with a literal are read as an integer
+%% that, on 32 bits, is boxed from 2^27 on. The value of a boxed integer is read from
+%% memory, once it is known that the integer is boxed.
+bs_match_boxed_literal_arm32_test() ->
+    ?assertNot(checks_boxed_arm32(16#7FFFFFF)),
+    ?assert(checks_boxed_arm32(16#8000000)),
+    ?assert(checks_boxed_arm32(16#7FFFFFFF)).
+
+%% mov Mask, #3
+%% and Tag, Tag, Mask
+%% cmp Tag, #2
+checks_boxed_arm32(Literal) ->
+    Code = compile_bs_match_literals(jit_arm32, [{31, Literal}]),
+    Registers = [r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, lr],
+    Checks = [
+        <<
+            (jit_arm32_asm:mov(al, Mask, 3))/binary,
+            (jit_arm32_asm:and_(al, Tag, Tag, Mask))/binary,
+            (jit_arm32_asm:cmp(al, Tag, 2))/binary
+        >>
+     || Mask <- Registers, Tag <- Registers, Mask =/= Tag
+    ],
+    binary:match(Code, Checks) =/= nomatch.
+
+%% The OTP compiler splits literals in groups of 31 bits at most: a larger one is
+%% also matched as several groups, so it needs the code of all of them.
+bs_match_large_literal_test_() ->
+    [
+        {atom_to_list(Backend), fun() ->
+            Size = fun(Literals) -> byte_size(compile_bs_match_literals(Backend, Literals)) end,
+            High = 16#7FFFFFF0,
+            Low = 16#7FFFFFF1,
+            OneGroup = Size([{31, High}]),
+            SecondGroup = Size([{31, High}, {31, Low}]) - OneGroup,
+            ?assert(Size([{62, (High bsl 31) bor Low}]) - OneGroup > SecondGroup div 2)
+        end}
+     || Backend <- [
+            jit_aarch64, jit_arm32, jit_armv6m, jit_riscv32, jit_riscv64, jit_x86_64, jit_xtensa
+        ]
+    ].
+
+%% {bs_match,{f,1},{x,0},{commands,[{'=:=',nil,Size,Literal}, ...]}}
+compile_bs_match_literals(Backend, Literals) ->
+    AtomChunk = <<-3:32/signed, 16#40, "test", 16#10, "f", 16#30, "=:=">>,
+    Commands = <<
+        case Size of
+            31 -> <<16#32, 16#02, 16#08, Size, 16#58, Literal:32>>;
+            _ -> <<16#32, 16#02, 16#08, Size, 16#D8, Literal:64>>
+        end
+     || {Size, Literal} <- Literals
+    >>,
+    % label 1, bs_match, return, int_call_end
+    Opcodes =
+        <<1, 16#10, 182, 16#15, 16#03, 16#17, (length(Literals) bsl 6), Commands/binary, 19, 3>>,
+    CodeChunk = <<16:32, 0:32, 182:32, 2:32, 1:32, Opcodes/binary>>,
+    compile_stream_for_backend(Backend, CodeChunk, AtomChunk, <<>>).
