@@ -32,14 +32,43 @@
 
 -export([start/0, use/1, tail_ext/3, apply_loop/4]).
 
--define(INTEGERS, 10000).
+-define(INTEGERS, 20000).
 
-%% In words. An integer takes about 6 words, with its fragment.
+%% The stack of some loops grows with the number of integers, and is copied by
+%% every collection.
+-define(STACK_INTEGERS, 10000).
+
+%% Limits of the size of the heap, in words, for loops where fragments are merged.
+%% A process runs out of reductions after 1024 calls: at any time, it has at most
+%% 1024 integers in fragments, of 2 to 4 words depending on the platform, and less
+%% than 5000 words in all. How many there are at the end of a loop depends on where
+%% it last ran out of reductions, so that all the sizes below can happen.
+%%
+%% The size is read after collections, which make room for all of these words to
+%% survive in both generations. With bounded_free and minimum, this is 10000 words.
+%%
+%% With fibonacci, sizes are numbers of a sequence. The old generation has the first
+%% one above 3 * 5000 at most, i.e. 17731. Another collection counts it as used and
+%% wants a quarter of the heap to be free: the size is the first number above
+%% (17731 + 5000) * 4 / 3 at most, i.e. 46422. It does not grow further: the free
+%% words of the young generation do not count.
+%%
+%% When fragments are not merged, there are 50000 words of integers at the end on
+%% 64-bit platforms and 70000 on 32-bit ones. With fibonacci, the first number above
+%% 50000 * 4 / 3 is 75113.
 -define(MAX_HEAP_SIZE, 20000).
+-define(MAX_FIBONACCI_HEAP_SIZE, 46422).
 
 start() ->
     Bin = make_binary(?INTEGERS div 2, <<>>),
-    ok = for_each(fun(Opts) -> test_strategy(Opts, Bin) end, strategies()),
+    StackBin = make_binary(?STACK_INTEGERS div 2, <<>>),
+    ok = for_each(
+        fun(Opts) ->
+            ok = test_strategy(Opts, Bin),
+            ok = test_stack(Opts, StackBin)
+        end,
+        strategies()
+    ),
     ok = test_preemption(Bin, erlang:system_info(machine)),
     0.
 
@@ -89,9 +118,6 @@ test_strategy(Opts, Bin) ->
         end,
         Opts
     ),
-    %% The stack grows with the number of integers.
-    ok = test_result(fun(T) -> {fun_loop(Bin, fun fun_loop/4, T, 0), N, T} end, Opts),
-    ok = test_result(fun(T) -> {body(Bin, T), N, T} end, Opts),
     %% The first loop only has jumps: nothing merges the fragments before the end.
     Last = 16#F123456789ABCDEF - 1,
     ok = test_result(
@@ -102,11 +128,26 @@ test_strategy(Opts, Bin) ->
     ),
     ok.
 
+%% The stack grows with the number of integers, and the heap with it.
+test_stack(Opts, Bin) ->
+    N = ?STACK_INTEGERS,
+    ok = test_result(fun(T) -> {fun_loop(Bin, fun fun_loop/4, T, 0), N, T} end, Opts),
+    ok = test_result(fun(T) -> {body(Bin, T), N, T} end, Opts),
+    ok.
+
 test_loop(Fun, Opts) ->
     case run(Fun, Opts) of
-        Size when is_integer(Size) andalso Size =< ?MAX_HEAP_SIZE -> ok;
-        Other -> {error, Other, Opts}
+        Size when is_integer(Size) ->
+            case Size =< max_heap_size(Opts) of
+                true -> ok;
+                false -> {error, Size, Opts}
+            end;
+        Other ->
+            {error, Other, Opts}
     end.
+
+max_heap_size([{atomvm_heap_growth, fibonacci}]) -> ?MAX_FIBONACCI_HEAP_SIZE;
+max_heap_size(_) -> ?MAX_HEAP_SIZE.
 
 test_result(Fun, Opts) ->
     case run(Fun, Opts) of
