@@ -589,6 +589,7 @@ struct Test tests[] = {
     TEST_CASE_ATOMVM_ONLY(test_add_avm_pack_file, 24),
     TEST_CASE_ATOMVM_ONLY(test_close_avm_pack, 0),
     TEST_CASE(test_code_get_object_code),
+    TEST_CASE(test_trap_native_caller),
 
     TEST_CASE(test_module_info),
     TEST_CASE(test_executable_line),
@@ -891,7 +892,7 @@ int main(int argc, char **argv)
         }
         return EXIT_FAILURE;
     }
-#ifndef AVM_NO_JIT
+#ifdef AVM_NO_EMU
     if (!beam) {
         if (chdir(AVM_JIT_TARGET_ARCH_DIR) != 0) {
             perror("Error: cannot find " AVM_JIT_TARGET_ARCH_DIR " directory");

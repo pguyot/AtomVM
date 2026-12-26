@@ -621,6 +621,7 @@ compile_erlang(test_add_avm_pack_binary DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/code
 compile_erlang(test_add_avm_pack_file)
 compile_erlang(test_close_avm_pack DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/code_load/code_load_pack_data.hrl)
 compile_erlang(test_code_get_object_code DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/code_load/export_test_module_data.hrl)
+compile_erlang(test_trap_native_caller DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/code_load/native_caller_data.hrl)
 
 compile_erlang(test_module_info)
 compile_erlang(test_executable_line)
@@ -1194,6 +1195,7 @@ set(erlang_test_beams
     test_add_avm_pack_file.beam
     test_close_avm_pack.beam
     test_code_get_object_code.beam
+    test_trap_native_caller.beam
 
     test_module_info.beam
     test_executable_line.beam

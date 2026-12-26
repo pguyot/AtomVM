@@ -30,11 +30,21 @@ generate_hrl(export_test_module_data.hrl EXPORT_TEST_MODULE_DATA export_test_mod
 pack_precompiled_archive(code_load_pack export_test_module)
 generate_hrl(code_load_pack_data.hrl CODE_LOAD_PACK_DATA code_load_pack.avm)
 
+compile_erlang(native_caller)
+if(AVM_DISABLE_JIT AND AVM_ENABLE_PRECOMPILED AND AVM_JIT_TARGET_ARCH)
+    # The tests are emulated: have native code for this module only
+    pack_precompiled_archive(native_caller_pack native_caller)
+    generate_hrl(native_caller_data.hrl NATIVE_CALLER_DATA beams/${AVM_JIT_TARGET_ARCH}/native_caller.beam)
+else()
+    generate_hrl(native_caller_data.hrl NATIVE_CALLER_DATA native_caller.beam)
+endif()
+
 set(code_load_deps
     export_test_module.beam
     export_test_module_data.hrl
     code_load_pack
     code_load_pack_data.hrl
+    native_caller_data.hrl
 )
 if(NOT AVM_DISABLE_JIT)
     set(code_load_deps ${code_load_deps} jit)
