@@ -183,7 +183,11 @@ check_lines_table(<<LinesCount:16, _Lines:(LinesCount * 6)/binary>>) -> ok.
 
 backend_to_arch(jit_x86_64) -> ?JIT_ARCH_X86_64;
 backend_to_arch(jit_aarch64) -> ?JIT_ARCH_AARCH64;
-backend_to_arch(jit_armv6m) -> ?JIT_ARCH_ARMV6M.
+backend_to_arch(jit_armv6m) -> ?JIT_ARCH_ARMV6M;
+backend_to_arch(jit_riscv32) -> ?JIT_ARCH_RISCV32;
+backend_to_arch(jit_riscv64) -> ?JIT_ARCH_RISCV64;
+backend_to_arch(jit_arm32) -> ?JIT_ARCH_ARM32;
+backend_to_arch(jit_xtensa) -> ?JIT_ARCH_XTENSA.
 
 compile_stream_for_backend(Backend, CodeChunk, AtomChunk, TypeChunk) ->
     compile_stream_for_backend(Backend, CodeChunk, AtomChunk, TypeChunk, fun(_) ->
@@ -687,6 +691,41 @@ fuse_tuple_armv6m_test() ->
         binary:match(CompiledCode, <<16#7e, 16#68>>)
     ),
     ok.
+
+%% The result of a match is written to {x, 16}, through a pointer to it that is in
+%% a native register. The register is free after the instruction, otherwise there
+%% would be none left for one of the next ones.
+match_frees_destination_test_() ->
+    Backends = [
+        jit_aarch64,
+        jit_x86_64,
+        jit_riscv32,
+        jit_riscv64,
+        jit_arm32,
+        jit_armv6m,
+        jit_xtensa
+    ],
+    AtomChunk = <<1:32, 6, "binary">>,
+    Instructions = [
+        % {test,bs_get_integer2,{f,1},1,[{x,0},{integer,64},1,0],{x,16}}
+        {"bs_get_integer2", <<117, 16#15, 16#03, 16#10, 16#09, 64, 16#10, 16#00, 16#0B, 16>>},
+        % {test,bs_get_float2,{f,1},1,[{x,0},{integer,64},1,0],{x,16}}
+        {"bs_get_float2", <<118, 16#15, 16#03, 16#10, 16#09, 64, 16#10, 16#00, 16#0B, 16>>},
+        % {bs_match,{f,1},{x,0},{commands,[{binary,1,{literal,[]},4,8,{x,16}}]}}
+        {"bs_match binary",
+            <<182, 16#15, 16#03, 16#17, 16#60, 16#12, 16#10, 16#02, 16#40, 16#80, 16#0B, 16>>}
+    ],
+    [
+        {atom_to_list(Backend) ++ " " ++ Name, fun() ->
+            % label 1, 20 times the instruction, int_call_end
+            Opcodes = <<1, 16#10, (binary:copy(Instruction, 20))/binary, 3>>,
+            CodeChunk = <<16:32, 0:32, 182:32, 2:32, 1:32, Opcodes/binary>>,
+            Stream = compile_stream_for_backend(Backend, CodeChunk, AtomChunk, <<>>),
+            ?assert(is_binary(Stream))
+        end}
+     || Backend <- Backends,
+        {Name, Instruction} <- Instructions
+    ].
 
 %% Every backend must be able to emit an unsigned comparison. This is the
 %% condition bs_create_bin uses to detect that a bit size accumulation wrapped,
