@@ -19,7 +19,7 @@
 %
 -module(test_stacktrace).
 
--export([start/0, maybe_crash/1]).
+-export([start/0, add/2, add_in_first_function/1, add_in_last_function/1, maybe_crash/1]).
 -export([
     throw_with_file_and_line/0,
     throw_with_other_file_and_line/0,
@@ -27,6 +27,10 @@
 ]).
 
 -include("test_stacktrace.hrl").
+
+%% First function of the module, see maybe_test_line_of_errors/0
+add_in_first_function(line) -> ?LINE + 1;
+add_in_first_function(X) -> X + 1.
 
 start() ->
     ok = test_local_throw(),
@@ -42,6 +46,7 @@ start() ->
     ok = maybe_test_filelineno(),
     ok = maybe_test_filelineno_other_file(),
     ok = maybe_test_filelineno_large(),
+    ok = maybe_test_line_of_errors(),
     0.
 
 test_local_throw() ->
@@ -279,6 +284,85 @@ maybe_test_filelineno_other_file() ->
 maybe_test_filelineno_large() ->
     maybe_test_filelineno(throw_with_other_file_and_line_large_value).
 
+%% Many errors of the same kind, that can share code: in the first function of the
+%% module, in the last one, and one after the other
+maybe_test_line_of_errors() ->
+    ok = maybe_test_line_of_error(
+        add_in_first_function, [error_me], ?MODULE:add_in_first_function(line)
+    ),
+    ok = maybe_test_line_of_error(
+        add_in_last_function, [error_me], ?MODULE:add_in_last_function(line)
+    ),
+    maybe_test_line_of_errors(40).
+
+maybe_test_line_of_errors(0) ->
+    ok;
+maybe_test_line_of_errors(N) ->
+    ok = maybe_test_line_of_error(add, [N, error_me], ?MODULE:add(line, 0) + N),
+    maybe_test_line_of_errors(N - 1).
+
+maybe_test_line_of_error(Function, Args, ExpectedLine) ->
+    try
+        {unexpected, call_function(Function, Args)}
+    catch
+        error:badarith:Stacktrace ->
+            {?MODULE, Function, _Arity, AuxData} =
+                case Stacktrace of
+                    % BEAM
+                    [{erlang, '+', _, _}, Frame | _] -> Frame;
+                    [Frame | _] -> Frame
+                end,
+            case get_value(line, AuxData) of
+                ExpectedLine -> ok;
+                Line -> {unexpected_line, Function, Args, Line, ExpectedLine}
+            end
+    end.
+
+call_function(Function, [X]) -> ?MODULE:Function(X);
+call_function(Function, [X, Y]) -> ?MODULE:Function(X, Y).
+
+add(line, _) -> ?LINE;
+add(1, X) -> X + 1;
+add(2, X) -> X + 2;
+add(3, X) -> X + 3;
+add(4, X) -> X + 4;
+add(5, X) -> X + 5;
+add(6, X) -> X + 6;
+add(7, X) -> X + 7;
+add(8, X) -> X + 8;
+add(9, X) -> X + 9;
+add(10, X) -> X + 10;
+add(11, X) -> X + 11;
+add(12, X) -> X + 12;
+add(13, X) -> X + 13;
+add(14, X) -> X + 14;
+add(15, X) -> X + 15;
+add(16, X) -> X + 16;
+add(17, X) -> X + 17;
+add(18, X) -> X + 18;
+add(19, X) -> X + 19;
+add(20, X) -> X + 20;
+add(21, X) -> X + 21;
+add(22, X) -> X + 22;
+add(23, X) -> X + 23;
+add(24, X) -> X + 24;
+add(25, X) -> X + 25;
+add(26, X) -> X + 26;
+add(27, X) -> X + 27;
+add(28, X) -> X + 28;
+add(29, X) -> X + 29;
+add(30, X) -> X + 30;
+add(31, X) -> X + 31;
+add(32, X) -> X + 32;
+add(33, X) -> X + 33;
+add(34, X) -> X + 34;
+add(35, X) -> X + 35;
+add(36, X) -> X + 36;
+add(37, X) -> X + 37;
+add(38, X) -> X + 38;
+add(39, X) -> X + 39;
+add(40, X) -> X + 40.
+
 get_value(_Key, []) ->
     undefined;
 get_value(Key, [{Key, Value} | _]) ->
@@ -343,3 +427,7 @@ find(H, [H | T]) ->
     T;
 find(H, [_ | T]) ->
     find(H, T).
+
+%% Last function of the module, see maybe_test_line_of_errors/0
+add_in_last_function(line) -> ?LINE + 1;
+add_in_last_function(X) -> X + 1.

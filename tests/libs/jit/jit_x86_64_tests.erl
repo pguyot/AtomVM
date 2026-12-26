@@ -731,11 +731,13 @@ test_heap_test() ->
             "  44:\t75 05                \tjne    0x4b\n"
             "  46:\te9 02 00 00 00       \tjmp    0x4d\n"
             "  4b:\teb c7                \tjmp    0x14\n"
-            "  4d:\t48 8d 05 ac ff ff ff \tlea    -0x54(%rip),%rax        # 0x0\n"
-            "  54:\t48 89 c7             \tmov    %rax,%rdi\n"
-            "  57:\t4d 89 66 18          \tmov    %r12,0x18(%r14)\n"
-            "  5b:\t4d 89 7e 50          \tmov    %r15,0x50(%r14)\n"
-            "  5f:\tff 63 30             \tjmp    *0x30(%rbx)"
+            "  4d:\tb8 3d 00 00 00       \tmov    $0x3d,%eax\n"
+            "  52:\t4c 8d 1d 6a ff ff ff \tlea    -0x96(%rip),%r11        # 0xffffffffffffffc3\n"
+            "  59:\t4c 01 d8             \tadd    %r11,%rax\n"
+            "  5c:\t48 89 c7             \tmov    %rax,%rdi\n"
+            "  5f:\t4d 89 66 18          \tmov    %r12,0x18(%r14)\n"
+            "  63:\t4d 89 7e 50          \tmov    %r15,0x50(%r14)\n"
+            "  67:\tff 63 30             \tjmp    *0x30(%rbx)"
         >>,
     ?assertStream(x86_64, Dump, Code).
 
@@ -3015,11 +3017,13 @@ put_map_one_test_() ->
                 "  3a:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
                 "  3e:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
                 "  42:	ff 63 50             	jmp    *0x50(%rbx)\n"
-                "  45:	48 8d 05 e1 ff ff ff 	lea    -0x1f(%rip),%rax        # 0x2d\n"
-                "  4c:	48 89 c7             	mov    %rax,%rdi\n"
-                "  4f:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-                "  53:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-                "  57:	ff 63 30             	jmp    *0x30(%rbx)"
+                "  45:	b8 6a 00 00 00       	mov    $0x6a,%eax\n"
+                "  4a:	4c 8d 1d 72 ff ff ff 	lea    -0x8e(%rip),%r11        # 0xffffffffffffffc3\n"
+                "  51:	4c 01 d8             	add    %r11,%rax\n"
+                "  54:	48 89 c7             	mov    %rax,%rdi\n"
+                "  57:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                "  5b:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                "  5f:	ff 63 30             	jmp    *0x30(%rbx)"
             >>,
             ?assertStream(x86_64, Dump, Stream)
         end},
@@ -3051,12 +3055,14 @@ put_map_one_test_() ->
                 "  55:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
                 "  59:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
                 "  5d:	ff 63 50             	jmp    *0x50(%rbx)\n"
-                "  60:	48 8d 05 ce ff ff ff 	lea    -0x32(%rip),%rax        # 0x35\n"
-                "  67:	48 89 c7             	mov    %rax,%rdi\n"
-                "  6a:	be 0b 01 00 00       	mov    $0x10b,%esi\n"
-                "  6f:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-                "  73:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-                "  77:	ff 23                	jmp    *(%rbx)"
+                "  60:	b8 72 00 00 00       	mov    $0x72,%eax\n"
+                "  65:	4c 8d 1d 57 ff ff ff 	lea    -0xa9(%rip),%r11        # 0xffffffffffffffc3\n"
+                "  6c:	4c 01 d8             	add    %r11,%rax\n"
+                "  6f:	48 89 c7             	mov    %rax,%rdi\n"
+                "  72:	be 0b 01 00 00       	mov    $0x10b,%esi\n"
+                "  77:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                "  7b:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                "  7f:	ff 23                	jmp    *(%rbx)"
             >>,
             ?assertStream(x86_64, Dump, Stream)
         end},
@@ -3262,11 +3268,13 @@ load_literal_test_() ->
                 " 13b:	41 ba 03 00 00 00    	mov    $0x3,%r10d\n"
                 " 141:	e8 bb ff ff ff       	call   0x101\n"
                 " 146:	e9 e5 fe ff ff       	jmp    0x30\n"
-                " 14b:	48 8d 05 05 ff ff ff 	lea    -0xfb(%rip),%rax        # 0x57\n"
-                " 152:	48 89 c7             	mov    %rax,%rdi\n"
-                " 155:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-                " 159:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-                " 15d:	ff 63 30             	jmp    *0x30(%rbx)"
+                " 14b:	b8 94 00 00 00       	mov    $0x94,%eax\n"
+                " 150:	4c 8d 1d 6c fe ff ff 	lea    -0x194(%rip),%r11        # 0xffffffffffffffc3\n"
+                " 157:	4c 01 d8             	add    %r11,%rax\n"
+                " 15a:	48 89 c7             	mov    %rax,%rdi\n"
+                " 15d:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                " 161:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                " 165:	ff 63 30             	jmp    *0x30(%rbx)"
             >>,
             ?assertStream(x86_64, Dump, Stream)
         end},
