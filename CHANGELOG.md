@@ -247,6 +247,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as `process_info/2` on another process
 - Fixed a crash of JIT code calling `process_info/2` on another process, or another native function
   that waits for a signal, through a fun or `apply`
+- Fixed the JIT compiler running out of native registers in functions with 16 live registers or more,
+  such as arguments, that match several binaries, floats or integers of a variable size
 
 ## [0.7.0-beta.0] - 2026-09-28
 
