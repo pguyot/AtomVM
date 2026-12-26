@@ -19,7 +19,7 @@
 %
 -module(test_stacktrace).
 
--export([start/0, maybe_crash/1]).
+-export([start/0, maybe_crash/1, consecutive_calls/2, crash/0, crash/1, id/1]).
 -export([
     throw_with_file_and_line/0,
     throw_with_other_file_and_line/0,
@@ -42,6 +42,7 @@ start() ->
     ok = maybe_test_filelineno(),
     ok = maybe_test_filelineno_other_file(),
     ok = maybe_test_filelineno_large(),
+    ok = maybe_test_line_of_calls(),
     0.
 
 test_local_throw() ->
@@ -278,6 +279,93 @@ maybe_test_filelineno_other_file() ->
 % because all line numbers are then disabled.
 maybe_test_filelineno_large() ->
     maybe_test_filelineno(throw_with_other_file_and_line_large_value).
+
+%% The line of a function that called another one is the one of the call, also when the
+%% code of the next line starts where the call returns. The place where an error is
+%% raised is exact, also at the start of a line that follows a call.
+maybe_test_line_of_calls() ->
+    ok = maybe_test_line_of_calls(local),
+    ok = maybe_test_line_of_calls(external),
+    ok = maybe_test_line_of_calls(external_with_argument),
+    ok = maybe_test_line_of_calls(a_fun),
+    ok = maybe_test_line_of_calls(badmatch_after_call),
+    ok = maybe_test_line_of_calls(badarith_after_call),
+    ok = maybe_test_line_of_calls(if_after_call),
+    ok.
+
+maybe_test_line_of_calls(Kind) ->
+    ExpectedLine = ?MODULE:consecutive_calls(Kind, line),
+    try
+        ?MODULE:consecutive_calls(Kind, run),
+        fail
+    catch
+        error:_:Stacktrace ->
+            [AuxData] = [A || {?MODULE, consecutive_calls, 2, A} <- Stacktrace],
+            case get_value(line, AuxData) of
+                ExpectedLine -> ok;
+                Line -> {unexpected_line, Kind, Line, ExpectedLine}
+            end
+    end.
+
+consecutive_calls(local, line) ->
+    ?LINE + 3;
+consecutive_calls(local, run) ->
+    nop(),
+    crash(),
+    nop(),
+    nop();
+consecutive_calls(external, line) ->
+    ?LINE + 3;
+consecutive_calls(external, run) ->
+    nop(),
+    ?MODULE:crash(),
+    nop(),
+    nop();
+consecutive_calls(external_with_argument, line) ->
+    ?LINE + 3;
+consecutive_calls(external_with_argument, run) ->
+    nop(),
+    ?MODULE:crash(error_me),
+    ?MODULE:crash(error_me),
+    nop();
+consecutive_calls(a_fun, line) ->
+    ?LINE + 3;
+consecutive_calls(a_fun, run) ->
+    Fun = ?MODULE:id(fun crash/0),
+    Fun(),
+    nop(),
+    nop();
+consecutive_calls(badmatch_after_call, line) ->
+    ?LINE + 3;
+consecutive_calls(badmatch_after_call, run) ->
+    Result = ?MODULE:id(error_me),
+    crash_me = Result,
+    nop();
+consecutive_calls(badarith_after_call, line) ->
+    ?LINE + 3;
+consecutive_calls(badarith_after_call, run) ->
+    Result = ?MODULE:id(error_me),
+    Result + 1;
+consecutive_calls(if_after_call, line) ->
+    ?LINE + 3;
+consecutive_calls(if_after_call, run) ->
+    Result = ?MODULE:id(error_me),
+    if
+        Result =:= crash_me -> nop()
+    end.
+
+nop() ->
+    ok.
+
+id(Term) ->
+    Term.
+
+%% These have a stack frame: the function that called them is there
+crash() ->
+    [?MODULE:maybe_crash(error_me)].
+
+crash(Reason) ->
+    [?MODULE:maybe_crash(Reason)].
 
 get_value(_Key, []) ->
     undefined;

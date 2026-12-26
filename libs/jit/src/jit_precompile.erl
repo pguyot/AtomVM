@@ -183,10 +183,13 @@ compile(Target, Dir, Dwarf, Path) ->
         <<16:32, 0:32, _OpcodeMax:32, LabelsCount:32, _FunctionsCount:32, _Opcodes/binary>> =
             CodeChunk,
         ConstantsCounts = constants_counts(AtomChunk, ImportedFunctionsChunk, LiteralsChunk),
-        <<InfoSize:32, Info:InfoSize/binary>> = jit:beam_chunk_header(
-            LabelsCount, Arch, RequestedVariant, ConstantsCounts
-        ),
+        <<InfoSize:32, Info:InfoSize/binary>> =
+            Header = jit:beam_chunk_header(
+                LabelsCount, Arch, RequestedVariant, ConstantsCounts
+            ),
 
+        %% The stream has the code only: the offsets that native code and its tables of
+        %% labels and lines have are those of the VM, from the start of the code.
         Stream2 =
             case Dwarf of
                 true ->
@@ -195,9 +198,7 @@ compile(Target, Dir, Dwarf, Path) ->
                     ),
                     Backend:new(RequestedVariant, jit_dwarf, Stream0);
                 false ->
-                    Backend:new(
-                        RequestedVariant, jit_stream_binary, <<InfoSize:32, Info:InfoSize/binary>>
-                    )
+                    Backend:new(RequestedVariant, jit_stream_binary, jit_stream_binary:new(0))
             end,
 
         {LabelsCount, Stream3} = jit:compile(
@@ -231,7 +232,7 @@ compile(Target, Dir, Dwarf, Path) ->
                             [{"avmN", EmbeddedElfChunk}]
                     end;
                 false ->
-                    NativeCode0 = Backend:stream(Stream3),
+                    NativeCode = Backend:stream(Stream3),
                     %% In JIT_VARIANT_RELOC mode the chunk gets, after the mapped
                     %% native code, a reserved veneer pool (one 16-byte slot per
                     %% distinct primitive, filled by the loader) followed by a
@@ -239,20 +240,15 @@ compile(Target, Dir, Dwarf, Path) ->
                     %%   [reloc entries...][veneer_pool_offset:32][num_distinct:32][num_relocs:32]
                     %% each reloc entry [code_offset:32][primitive_index:32],
                     %% big-endian. code_offset and veneer_pool_offset are relative
-                    %% to the mapped native code (= stream offset minus the
-                    %% 4+InfoSize chunk info header). The loader binds each call's
-                    %% b/bl directly to the primitive when in branch range, else to
-                    %% that primitive's veneer (in the pool, always in range since
-                    %% it shares the module's <128 MiB code).
+                    %% to the mapped native code, as offsets in the stream are. The
+                    %% loader binds each call's b/bl directly to the primitive when
+                    %% in branch range, else to that primitive's veneer (in the pool,
+                    %% always in range since it shares the module's <128 MiB code).
                     Chunk =
                         case (RequestedVariant band ?JIT_VARIANT_RELOC) =/= 0 of
                             true ->
-                                HeaderSize = 4 + InfoSize,
                                 Relocs = Backend:relocations(Stream3),
-                                Entries = <<
-                                    <<(Off - HeaderSize):32, Prim:32>>
-                                 || {Off, Prim} <- Relocs
-                                >>,
+                                Entries = <<<<Off:32, Prim:32>> || {Off, Prim} <- Relocs>>,
                                 NumDistinct = length(
                                     lists:usort([Prim || {_, Prim} <- Relocs])
                                 ),
@@ -262,14 +258,14 @@ compile(Target, Dir, Dwarf, Path) ->
                                 %% (which would shift the trailer the loader reads
                                 %% from the tail). All other sections are already
                                 %% multiples of 4, so the whole chunk stays aligned.
-                                Pad = (4 - (byte_size(NativeCode0) rem 4)) rem 4,
-                                VeneerPoolOffset = byte_size(NativeCode0) + Pad - HeaderSize,
+                                Pad = (4 - (byte_size(NativeCode) rem 4)) rem 4,
+                                VeneerPoolOffset = byte_size(NativeCode) + Pad,
                                 VeneerPool = <<0:(NumDistinct * 16 * 8)>>,
-                                <<NativeCode0/binary, 0:(Pad * 8), VeneerPool/binary,
+                                <<Header/binary, NativeCode/binary, 0:(Pad * 8), VeneerPool/binary,
                                     Entries/binary, VeneerPoolOffset:32, NumDistinct:32,
                                     (length(Relocs)):32>>;
                             false ->
-                                NativeCode0
+                                <<Header/binary, NativeCode/binary>>
                         end,
                     [{"avmN", Chunk}]
             end,

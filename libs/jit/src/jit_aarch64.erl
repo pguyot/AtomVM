@@ -6490,15 +6490,12 @@ return_labels_and_lines(
     #state{
         stream_module = StreamModule,
         stream = Stream0,
-        offset = CodeOffset,
         labels = Labels
     } = State,
     SortedLines
 ) ->
-    %% Offsets are relative to the start of the code, like those of
-    %% site_offset/1 and of continuations.
     SortedLabels = lists:keysort(2, [
-        {Label, LabelOffset - CodeOffset}
+        {Label, LabelOffset}
      || {Label, LabelOffset} <- maps:to_list(Labels), is_integer(Label)
     ]),
 
@@ -6510,7 +6507,7 @@ return_labels_and_lines(
     I1 = jit_aarch64_asm:adr(r0, 8),
     I2 = jit_aarch64_asm:ret(),
     LabelsTable = <<<<Label:16, Offset:32>> || {Label, Offset} <- SortedLabels>>,
-    LinesTable = <<<<Line:16, (Offset - CodeOffset):32>> || {Line, Offset} <- SortedLines>>,
+    LinesTable = <<<<Line:16, Offset:32>> || {Line, Offset} <- SortedLines>>,
     Stream1 = StreamModule:append(
         Stream0,
         <<I0a/binary, I0b/binary, I1/binary, I2/binary, (length(SortedLabels)):16,

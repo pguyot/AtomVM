@@ -1571,9 +1571,8 @@ sizing_emit_flash_identity_test() ->
     ),
     %% Pass 1: sizing on the counting stream. It must start at the same base
     %% offset as the emission stream (label offsets are absolute).
-    SizeStream0 = jit_stream_size:append(jit_stream_size:new(0), Header),
     SizeState = Backend:set_constants_counts(
-        Backend:new(?JIT_VARIANT_PIC, jit_stream_size, SizeStream0), ?CONSTANTS_COUNTS
+        Backend:new(?JIT_VARIANT_PIC, jit_stream_size, jit_stream_size:new(0)), ?CONSTANTS_COUNTS
     ),
     {LabelsCount, Plan} = jit:compile_sizing(
         Chunk, Nil, Nil, AnyType, ImportResolver, NoDebug, Nil, Backend, SizeState
@@ -1583,9 +1582,9 @@ sizing_emit_flash_identity_test() ->
     %% preset labels let it emit final jump-table entries (write-once) and
     %% flush eagerly, so the mock's bit-clear discipline below the advancing
     %% horizon is actually exercised.
-    MockStream0 = jit_stream_flash_mock:append(jit_stream_flash_mock:new(0), Header),
     EmitState0 = Backend:set_constants_counts(
-        Backend:new(?JIT_VARIANT_PIC, jit_stream_flash_mock, MockStream0), ?CONSTANTS_COUNTS
+        Backend:new(?JIT_VARIANT_PIC, jit_stream_flash_mock, jit_stream_flash_mock:new(0)),
+        ?CONSTANTS_COUNTS
     ),
     {LabelsCount, EmitState1} = jit:compile_emit(
         Chunk, Nil, Nil, AnyType, ImportResolver, NoDebug, Nil, Backend, EmitState0, Plan
@@ -1593,7 +1592,7 @@ sizing_emit_flash_identity_test() ->
     %% Eager flushing must have advanced the horizon during emission.
     ?assert(jit_stream_flash_mock:committed_offset(Backend:stream(EmitState1)) > 0),
     {Bytes, _Horizon} = jit_stream_flash_mock:flush(Backend:stream(EmitState1)),
-    ?assertEqual(Reference, Bytes).
+    ?assertEqual(Reference, <<Header/binary, Bytes/binary>>).
 
 %% A gc_bif div by a literal whose typed dividend has an UNBOUNDED t_integer
 %% range: neither the shift-by-power-of-two form nor the unguarded inline divide
@@ -1701,32 +1700,6 @@ primitives_with_module_check() ->
             {jit_x86_64, fun x86_64_primitive_gets_module/1}
         ]
     ].
-
-%% On aarch64 and x86_64, generated code gives addresses to the VM, which subtracts the
-%% one of the start of the code, and looks for the result in the tables of labels and
-%% lines. In a module there is a header before the code in the stream.
-offsets_from_start_of_code_test_() ->
-    [
-        {
-            atom_to_list(Backend),
-            ?_assertEqual(code_after_header(Backend, 0), code_after_header(Backend, 20))
-        }
-     || Backend <- [jit_aarch64, jit_x86_64]
-    ].
-
-code_after_header(Backend, HeaderSize) ->
-    Header = jit_stream_binary:append(jit_stream_binary:new(0), <<0:(HeaderSize * 8)>>),
-    State0 = Backend:new(?JIT_VARIANT_PIC, jit_stream_binary, Header),
-    State1 = Backend:jump_table(State0, 1),
-    State2 = Backend:add_label(State1, 1),
-    Line = {10, Backend:offset(State2)},
-    State3 = Backend:call_primitive_last(State2, ?PRIM_RAISE_ERROR, [
-        ctx, jit_state, offset, ?BADARG_ATOM
-    ]),
-    State4 = Backend:add_label(State3, 0),
-    State5 = Backend:return_labels_and_lines(State4, [Line]),
-    <<_:HeaderSize/binary, Code/binary>> = Backend:stream(Backend:update_branches(State5)),
-    Code.
 
 %% Whether the code of a call loads the address of the module to r0 first
 aarch64_primitive_gets_module(Primitive) ->
@@ -1939,6 +1912,10 @@ gc_bif_unbounded_range_runtime_fastpath(Backend, MFA, Type) ->
     ),
     ?assertEqual(UntypedCode, TypedCode).
 
+-define(PRECOMPILED_TARGETS, [
+    "x86_64", "aarch64", "armv6m", "arm32", "riscv32", "riscv64", "xtensa"
+]).
+
 is_function2_typed_register_arity_test_() ->
     %% OP_IS_FUNCTION2 with the arity in a typed integer register (e.g.
     %% `f(F, N) when is_integer(N), N >= 0, is_function(F, N)`) makes jit.erl
@@ -1957,18 +1934,26 @@ is_function2_typed_register_arity_test_() ->
     end.
 
 is_function2_typed_register_arity_tests() ->
+    precompiled_module_tests(
+        "isfun2_typed",
+        "-module(isfun2_typed).\n"
+        "-export([check/2]).\n"
+        "check(F, N) when is_integer(N), N >= 0, is_function(F, N) -> yes;\n"
+        "check(_, _) -> no.\n",
+        ?PRECOMPILED_TARGETS,
+        fun(_Target, _BeamPath, _PrecompiledPath) -> ok end
+    ).
+
+%% Tests that precompile a module for targets, and give the target and the paths of the
+%% module and of the precompiled one to a function that checks it. For BEAM only.
+precompiled_module_tests(Name, Source, Targets, Check) ->
     {setup,
         fun() ->
             Dir = string:trim(os:cmd("mktemp -d")),
-            Source =
-                "-module(isfun2_typed).\n"
-                "-export([check/2]).\n"
-                "check(F, N) when is_integer(N), N >= 0, is_function(F, N) -> yes;\n"
-                "check(_, _) -> no.\n",
-            SrcPath = filename:join(Dir, "isfun2_typed.erl"),
+            SrcPath = filename:join(Dir, Name ++ ".erl"),
             ok = file:write_file(SrcPath, Source),
-            {ok, isfun2_typed, BeamBin} = compile:file(SrcPath, [binary, return_errors]),
-            BeamPath = filename:join(Dir, "isfun2_typed.beam"),
+            {ok, _Module, BeamBin} = compile:file(SrcPath, [binary, return_errors]),
+            BeamPath = filename:join(Dir, Name ++ ".beam"),
             ok = file:write_file(BeamPath, BeamBin),
             {Dir, BeamPath}
         end,
@@ -1981,13 +1966,77 @@ is_function2_typed_register_arity_tests() ->
                     ?_test(begin
                         OutDir = filename:join(Dir, Target) ++ "/",
                         ok = filelib:ensure_path(OutDir),
-                        ok = jit_precompile:compile(Target, OutDir, false, BeamPath)
+                        ok = jit_precompile:compile(Target, OutDir, false, BeamPath),
+                        Check(Target, BeamPath, OutDir ++ Name ++ ".beam")
                     end)}
-             || Target <- [
-                    "x86_64", "aarch64", "armv6m", "arm32", "riscv32", "riscv64", "xtensa"
-                ]
+             || Target <- Targets
             ]
         end}.
+
+%% wasm32 has no DWARF support: see jit_wasm32_tests
+-ifdef(JIT_DWARF).
+-define(PRECOMPILED_TARGETS_WITHOUT_DWARF, []).
+-else.
+-define(PRECOMPILED_TARGETS_WITHOUT_DWARF, ["wasm32"]).
+-endif.
+
+%% The code of a precompiled module is the same as if it was compiled at run time, with a
+%% header before it: offsets in the code and in its tables of labels and lines do not
+%% count the header.
+precompiled_code_after_header_test_() ->
+    case erlang:system_info(machine) of
+        "ATOM" ->
+            [];
+        "BEAM" ->
+            precompiled_module_tests(
+                "code_after_header",
+                "-module(code_after_header).\n"
+                "-export([f/1]).\n"
+                "f(X) ->\n"
+                "    g(X),\n"
+                "    Y = g(X) + 1,\n"
+                "    {Y, g(Y)}.\n"
+                "g(X) ->\n"
+                "    [lists:reverse(X)].\n",
+                ["armv6m+thumb2" | ?PRECOMPILED_TARGETS] ++ ?PRECOMPILED_TARGETS_WITHOUT_DWARF,
+                fun check_code_after_header/3
+            )
+    end.
+
+check_code_after_header(Target, BeamPath, PrecompiledPath) ->
+    [Arch | _] = string:split(Target, "+"),
+    Backend = list_to_atom("jit_" ++ Arch),
+    {ok, _, Chunks} = beam_lib:all_chunks(BeamPath),
+    {ok, _, PrecompiledChunks} = beam_lib:all_chunks(PrecompiledPath),
+    {_, CodeChunk} = lists:keyfind("Code", 1, Chunks),
+    {_, AtomChunk} = lists:keyfind("AtU8", 1, Chunks),
+    {_, ImportsChunk} = lists:keyfind("ImpT", 1, Chunks),
+    TypesChunk =
+        case lists:keyfind("Type", 1, Chunks) of
+            {_, TypesChunk0} -> TypesChunk0;
+            false -> <<>>
+        end,
+    {_, NativeChunk} = lists:keyfind("avmN", 1, PrecompiledChunks),
+    <<InfoSize:32, Info:InfoSize/binary, NativeCode/binary>> = NativeChunk,
+    <<_LabelsCount:32, _Version:16, 1:16, _Arch:16, Variant:16, _:32, AtomsCount:32,
+        ImportsCount:32, LiteralsCount:32>> = Info,
+    AtomResolver = jit_precompile:atom_resolver(AtomChunk),
+    State0 = Backend:set_constants_counts(
+        Backend:new(Variant, jit_stream_binary, jit_stream_binary:new(0)),
+        {AtomsCount, ImportsCount, LiteralsCount}
+    ),
+    {_, State1} = jit:compile(
+        CodeChunk,
+        AtomResolver,
+        fun(_) -> undefined end,
+        jit_precompile:type_resolver(TypesChunk),
+        jit_precompile:import_resolver(ImportsChunk, AtomResolver),
+        fun(_) -> false end,
+        fun(_) -> undefined end,
+        Backend,
+        State0
+    ),
+    ?assertEqual(Backend:stream(State1), NativeCode).
 
 %% A v4 record type is encoded as BEAM_TYPE_TUPLE bor BEAM_TYPE_RECORD (bits
 %% 11 and 12). Record matches -- the common is_tagged_tuple case -- must decode

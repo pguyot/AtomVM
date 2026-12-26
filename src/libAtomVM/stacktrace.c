@@ -115,6 +115,23 @@ term stacktrace_create_raw(Context *ctx, Module *mod, size_t current_offset)
     return stacktrace_create_raw_mfa(ctx, mod, current_offset, UNDEFINED_ATOM, UNDEFINED_ATOM, 0);
 }
 
+// Offset in the code of a call, to find its function and its line, from the offset of
+// a cp, which is the one of what follows the call. In native code, this can be the
+// first instruction of the next line, or of the next function. In bytecode, the offset
+// of a line is the one after its opcode, so this cannot be the one of the next line.
+// With wasm, a cp has the number of a label.
+static size_t stacktrace_call_offset(const Module *mod, size_t return_offset)
+{
+#if !defined(AVM_NO_JIT) && !defined(JIT_JUMPTABLE_IS_DATA)
+    if (mod->native_code != NULL) {
+        return return_offset - 1;
+    }
+#else
+    UNUSED(mod);
+#endif
+    return return_offset;
+}
+
 // Walk of the functions that called the one that raises
 struct StackWalk
 {
@@ -163,6 +180,7 @@ static bool stack_walk_next(struct StackWalk *walk, Module **mod, size_t *mod_of
     while (walk->use_ctx_cp || walk->ct != walk->stack_base) {
         Module *found_mod = NULL;
         size_t found_offset;
+        size_t frame_offset;
 
         if (walk->use_ctx_cp || term_is_cp(*walk->ct)) {
             cp_t cp;
@@ -186,17 +204,12 @@ static bool stack_walk_next(struct StackWalk *walk, Module **mod, size_t *mod_of
             if (found_offset == found_mod->end_instruction_ii) {
                 continue;
             }
-#ifdef JIT_NATIVE_CP
-            if (found_mod->native_code != NULL) {
-                // The line and the function are those of the call instruction.
-                // The next one can be in another function or at another line.
-                found_offset -= JIT_CALL_EXT_RESUME_OFFSET;
-            }
-#endif
+            frame_offset = stacktrace_call_offset(found_mod, found_offset);
         } else if (!walk->skip_catch_labels && term_is_catch_label(*walk->ct)) {
             int label;
             found_mod = globalcontext_get_module_by_catch_id(walk->ctx->global, term_to_catch_id(*walk->ct), &label);
             found_offset = module_label_code_offset(found_mod, label);
+            frame_offset = found_offset;
             walk->ct++;
             walk->mod = found_mod;
         } else {
@@ -208,7 +221,7 @@ static bool stack_walk_next(struct StackWalk *walk, Module **mod, size_t *mod_of
             walk->prev_mod = found_mod;
             walk->prev_mod_offset = found_offset;
             *mod = found_mod;
-            *mod_offset = found_offset;
+            *mod_offset = frame_offset;
             return true;
         }
     }

@@ -864,7 +864,8 @@ compile_chunk(
     ).
 
 %% Compile with all resolvers specified. The code must be the same with a stream
-%% that changes in place, as the one of code that is compiled at run time.
+%% that changes in place, as the one of code that is compiled at run time. As in a
+%% module, the header is before the code, and is not in the stream.
 -spec compile_chunk(
     module(), binary(), fun(), fun(), fun(), fun(), fun(), fun()
 ) -> binary().
@@ -893,7 +894,11 @@ compile_chunk(
      || StreamModule <- [jit_stream_binary, jit_stream_inplace_mock]
     ],
     ?assertEqual(Code, jit_stream_inplace_mock:to_binary(Stream)),
-    Code.
+    <<16:32, 0:32, _OpcodeMax:32, LabelsCount:32, _FunctionsCount:32, _Opcodes/binary>> = CodeChunk,
+    Header = jit:beam_chunk_header(
+        LabelsCount, backend_to_arch(Backend), ?JIT_VARIANT_PIC, ?CONSTANTS_COUNTS
+    ),
+    <<Header/binary, Code/binary>>.
 
 %% @private
 compile_chunk(
@@ -907,16 +912,10 @@ compile_chunk(
     DebugResolver,
     RecordResolver
 ) ->
-    Arch = backend_to_arch(Backend),
-    <<16:32, 0:32, _OpcodeMax:32, LabelsCount:32, _FunctionsCount:32, _Opcodes/binary>> = CodeChunk,
-    Stream0 = StreamModule:new(0),
-    Stream1 = StreamModule:append(
-        Stream0, jit:beam_chunk_header(LabelsCount, Arch, ?JIT_VARIANT_PIC, ?CONSTANTS_COUNTS)
+    State0 = Backend:set_constants_counts(
+        Backend:new(?JIT_VARIANT_PIC, StreamModule, StreamModule:new(0)), ?CONSTANTS_COUNTS
     ),
-    Stream2 = Backend:set_constants_counts(
-        Backend:new(?JIT_VARIANT_PIC, StreamModule, Stream1), ?CONSTANTS_COUNTS
-    ),
-    {LabelsCount, Stream3} = jit:compile(
+    {_LabelsCount, State1} = jit:compile(
         CodeChunk,
         AtomResolver,
         LiteralResolver,
@@ -925,9 +924,9 @@ compile_chunk(
         DebugResolver,
         RecordResolver,
         Backend,
-        Stream2
+        State0
     ),
-    Backend:stream(Stream3).
+    Backend:stream(State1).
 
 %% Compile a function whose body is Opcodes (already encoded; it starts at
 %% label 1) and return all of its native code, for assert_stream: the body, the
@@ -948,25 +947,19 @@ compile_opcodes(Backend, Opcodes) ->
         fun(_) -> undefined end,
         fun(_) -> false end
     ),
+    <<HeaderSize:32, _Header:HeaderSize/binary, Code/binary>> = Stream,
     case Backend of
         jit_wasm32 ->
             % The module itself, for wasm_stream_extract/1
-            <<HeaderSize:32, _Header:HeaderSize/binary, Module/binary>> = Stream,
-            Module;
+            Code;
         jit_x86_64 ->
             % There is no label 0 in the table, but the function it stands for
-            % is there: lea and ret, 8 bytes. Offsets are relative to the start of
-            % the code
-            <<HeaderSize:32, _Header:HeaderSize/binary, Code/binary>> = Stream,
+            % is there: lea and ret, 8 bytes
             [{1, Start}, {2, _}] = Labels = labels_table(Code, 2),
             End = byte_size(Code) - tables_size(length(Labels)) - 8,
             binary:part(Code, Start, End - Start);
-        jit_aarch64 ->
-            % Offsets are relative to the start of the code
-            <<HeaderSize:32, _Header:HeaderSize/binary, Code/binary>> = Stream,
-            function_code(Code, labels_table(Stream, 3));
         _ ->
-            function_code(Stream, labels_table(Stream, 3))
+            function_code(Code, labels_table(Code, 3))
     end.
 
 %% Label 0 is the function that returns the tables.

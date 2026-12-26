@@ -4989,22 +4989,19 @@ return_labels_and_lines(
     #state{
         stream_module = StreamModule,
         stream = Stream0,
-        offset = CodeOffset,
         labels = Labels
     } = State,
     SortedLines
 ) ->
-    %% Offsets are relative to the start of the code, like those the VM finds from
-    %% the addresses of sites and continuations.
     SortedLabels = lists:keysort(2, [
-        {Label, LabelOffset - CodeOffset}
+        {Label, LabelOffset}
      || {Label, LabelOffset} <- maps:to_list(Labels), is_integer(Label), Label /= 0
     ]),
 
     I2 = jit_x86_64_asm:retq(),
     {_RewriteLEAOffset, I1} = jit_x86_64_asm:leaq_rel32({byte_size(I2), rip}, rax),
     LabelsTable = <<<<Label:16, Offset:32>> || {Label, Offset} <- SortedLabels>>,
-    LinesTable = <<<<Line:16, (Offset - CodeOffset):32>> || {Line, Offset} <- SortedLines>>,
+    LinesTable = <<<<Line:16, Offset:32>> || {Line, Offset} <- SortedLines>>,
     Stream1 = StreamModule:append(
         Stream0,
         <<I1/binary, I2/binary, (length(SortedLabels)):16, LabelsTable/binary,
