@@ -1007,13 +1007,11 @@ static void module_init_import_slots(Module *mod, uint32_t labels_count, ModuleN
         } else if (func->type == GCBIFFunctionType) {
             slot->function = (const void *) (uintptr_t) EXPORTED_FUNCTION_TO_GCBIF(func)->gcbif1_ptr;
         }
-#ifdef JIT_NIF_STUBS
         if (func->type == NIFFunctionType || func->type == LeafNIFFunctionType) {
             slot->function = (const void *) (uintptr_t) EXPORTED_FUNCTION_TO_NIF(func)->nif_ptr;
             slot->call = stubs + JIT_NIF_CALL_STUB_OFFSET;
             slot->tail_call = stubs + JIT_NIF_TAIL_CALL_STUB_OFFSET;
         }
-#endif
     }
 }
 #endif

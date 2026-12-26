@@ -112,8 +112,7 @@ size_before_code({AtomsCount, ImportsCount, LiteralsCount}, WordSize) ->
 
 %% @doc Offset of a field in the slot of an imported function: the addresses to
 %% branch to for a call and for a tail call, the module they belong to (only the VM
-%% reads it), the C function of a BIF, or of a NIF (aarch64), and the arity, that has
-%% 32 bits.
+%% reads it), the C function of a BIF or of a NIF, and the arity, that has 32 bits.
 -spec import_field_offset(import_field()) -> non_neg_integer().
 import_field_offset(call) -> 0;
 import_field_offset(tail_call) -> 8;

@@ -30,7 +30,8 @@
     compile_chunk/3,
     compile_chunk/7,
     compile_chunk/8,
-    compile_opcodes/2
+    compile_opcodes/2,
+    wrong_branch_targets/2
 ]).
 
 -include_lib("eunit/include/eunit.hrl").
@@ -419,7 +420,7 @@ assert_stream(Arch, Dump, Stream) ->
     Actual = stream_code(Arch, Stream),
     case Expected =:= Actual of
         true ->
-            ok;
+            assert_branch_targets(Arch, Dump);
         false ->
             case erlang:system_info(machine) of
                 "BEAM" -> diff_disasm(Arch, Expected, Actual);
@@ -437,7 +438,7 @@ assert_stream(Arch, Dump, Stream, File, _Line) ->
     Actual = stream_code(Arch, Stream),
     case Expected =:= Actual of
         true ->
-            ok;
+            assert_branch_targets(Arch, Dump);
         false ->
             case {erlang:system_info(machine), os:getenv("UPDATE_JIT_TESTS")} of
                 {"BEAM", Value} when Value =/= false ->
@@ -458,6 +459,63 @@ assert_stream(Arch, Dump, Stream, File, _Line) ->
                     ok
             end,
             ?assertEqual(Expected, Actual)
+    end.
+
+%% Code can be wrong and still be what the dump has, as dumps are made from the code
+%% itself. If a branch, or the address of a continuation, is to a place in the dump
+%% that is not the start of an instruction, nor the end of the dump, it is wrong. If
+%% the test does not resolve a branch of x86_64, it is to a place inside of the
+%% instruction itself.
+assert_branch_targets(Arch, Dump) when Arch =:= x86_64 orelse Arch =:= aarch64 ->
+    case erlang:system_info(machine) of
+        "BEAM" -> ?assertEqual([], wrong_branch_targets(Arch, Dump));
+        "ATOM" -> ok
+    end;
+assert_branch_targets(_Arch, _Dump) ->
+    ok.
+
+wrong_branch_targets(Arch, Dump) ->
+    {match, Lines} = re:run(
+        Dump,
+        "^\\s*([0-9a-f]+):\\s+((?:[0-9a-f]{2} )*[0-9a-f]{2}|[0-9a-f]{8})(?:\\s*\\t|  +| *$)(.*)$",
+        [global, multiline, {capture, all_but_first, list}]
+    ),
+    Instructions = [
+        {list_to_integer(Start, 16), length([C || C <- Bytes, C =/= $\s]) div 2, Text}
+     || [Start, Bytes, Text] <- Lines
+    ],
+    {LastStart, LastSize, _} = lists:last(Instructions),
+    End = LastStart + LastSize,
+    Starts = [End | [Start || {Start, _, _} <- Instructions]],
+    [
+        {integer_to_list(Start, 16), Text}
+     || {Start, Size, Text} <- Instructions,
+        Target <- branch_target(Arch, Start + Size, Text),
+        Target >= 0,
+        Target < End,
+        Target =< Start orelse Target >= Start + Size,
+        not lists:member(Target, Starts)
+    ].
+
+%% NextStart is the address of the next instruction. On aarch64, the lowest bit of the
+%% address of an instruction that may raise is a flag (see jit_site_t in jit.h).
+branch_target(aarch64, _NextStart, Text) ->
+    Branches = "^(?:b|bl|b\\.\\w+|cbn?z|tbn?z|adr)\\s(?:.*\\s)?0x([0-9a-f]+)",
+    case re:run(Text, Branches, [{capture, all_but_first, list}]) of
+        {match, [Target]} -> [list_to_integer(Target, 16) band (bnot 1)];
+        nomatch -> []
+    end;
+branch_target(x86_64, NextStart, Text) ->
+    case re:run(Text, "^(?:j\\w+|call)\\s+0x([0-9a-f]+)", [{capture, all_but_first, list}]) of
+        {match, [Target]} ->
+            [list_to_integer(Target, 16)];
+        nomatch ->
+            Lea = "^lea\\s+(-?)0x([0-9a-f]+)\\(%rip\\)",
+            case re:run(Text, Lea, [{capture, all_but_first, list}]) of
+                {match, ["-", Offset]} -> [NextStart - list_to_integer(Offset, 16)];
+                {match, ["", Offset]} -> [NextStart + list_to_integer(Offset, 16)];
+                nomatch -> []
+            end
     end.
 
 -define(IS_HEX_DIGIT(C),
