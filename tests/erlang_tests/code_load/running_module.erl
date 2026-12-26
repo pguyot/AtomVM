@@ -21,7 +21,7 @@
 
 -module(running_module).
 
--export([outer/1]).
+-export([outer/1, imports/1, import_raise/1]).
 
 outer(F) ->
     X = middle(F),
@@ -34,3 +34,27 @@ middle(F) ->
 inner(F) ->
     X = F(),
     {inner, X}.
+
+% Functions of other modules, and NIFs, that this version of the module has not
+% called before, from each kind of call
+imports(X) ->
+    A = test_code_load_running:id(X),
+    B = tail_import(A),
+    C = tail_import_framed(B),
+    D = tail_nif_framed(C),
+    X = binary_to_term(D),
+    {imports, A, B, C}.
+
+tail_import(X) -> test_code_load_running:tail_id(X).
+
+tail_import_framed(X) ->
+    Y = test_code_load_running:id(X),
+    test_code_load_running:tail_id_framed(Y).
+
+tail_nif_framed(X) ->
+    Y = test_code_load_running:id(X),
+    term_to_binary(Y).
+
+import_raise(X) ->
+    Y = test_code_load_running:raise(X),
+    {import_raise, Y}.

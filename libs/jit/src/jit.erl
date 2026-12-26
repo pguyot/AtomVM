@@ -375,7 +375,13 @@ compile0(
             _ ->
                 MSt0b
         end,
-    MSt1 = MMod:jump_table(MSt0c, LabelsCount),
+    MSt0d = MMod:jump_table(MSt0c, LabelsCount),
+    %% Just after the jump table, where the loader finds them
+    MSt1 =
+        case erlang:function_exported(MMod, import_stubs, 1) of
+            true -> MMod:import_stubs(MSt0d);
+            false -> MSt0d
+        end,
     case Mode of
         stream ->
             MSt4 = emit_finalize_loop(Opcodes, MMod, MSt1, State0, #{}, 0),
@@ -753,7 +759,7 @@ emit_pass(<<?OP_CALL_EXT_LAST, Rest0/binary>>, MMod, MSt0, State0) ->
     ?TRACE("OP_CALL_EXT_LAST ~p, ~p, ~p\n", [Arity, Index, NWords]),
     MSt1 = MMod:decrement_reductions_and_maybe_schedule_next(MSt0, live_args(Arity)),
     State1 = record_continuation_line(MMod, MSt1, State0),
-    MSt2 = call_ext_last(MMod, MSt1, Arity, Index, NWords),
+    MSt2 = call_ext_last(MMod, MSt1, Arity, Index, NWords, State1),
     ?ASSERT_ALL_NATIVE_FREE(MSt2),
     emit_pass(Rest3, MMod, MSt2, State1);
 % 9
@@ -1577,7 +1583,7 @@ emit_pass(<<?OP_CALL_EXT_ONLY, Rest0/binary>>, MMod, MSt0, State0) ->
     ?TRACE("OP_CALL_EXT_ONLY ~p, ~p\n", [Arity, Index]),
     MSt1 = MMod:decrement_reductions_and_maybe_schedule_next(MSt0, live_args(Arity)),
     State1 = record_continuation_line(MMod, MSt1, State0),
-    MSt2 = call_ext_last(MMod, MSt1, Arity, Index, ?CALL_EXT_NO_DEALLOC),
+    MSt2 = call_ext_last(MMod, MSt1, Arity, Index, ?CALL_EXT_NO_DEALLOC, State1),
     ?ASSERT_ALL_NATIVE_FREE(MSt2),
     emit_pass(Rest2, MMod, MSt2, State1);
 % 96
@@ -6102,10 +6108,45 @@ op_return_same_module(MMod, MSt0) ->
             {MSt3, undefined}
     end.
 
-%% External calls: backends with the *_direct dispatch branch straight to
-%% the resolved continuation (BIF/NIF returns and cross-module targets)
-%% instead of round-tripping through the scheduler loop.
+%% External calls: backends that export call_import/2 and call_import_last/3
+%% branch to the address that is in the slot of the imported function, whatever
+%% it is.
 call_ext_with_cp(MMod, MSt0, Arity, Index, NWords) ->
+    case erlang:function_exported(MMod, call_import, 2) of
+        true -> MMod:call_import(MSt0, Index);
+        false -> call_ext_with_cp_primitive(MMod, MSt0, Arity, Index, NWords)
+    end.
+
+call_ext_last(MMod, MSt0, Arity, Index, NWords, #state{import_resolver = ImportResolver}) ->
+    case erlang:function_exported(MMod, call_import_last, 3) of
+        true when NWords >= 0 ->
+            FrameWords =
+                case is_exit_bif(ImportResolver(Index)) of
+                    true -> ?CALL_EXT_NO_DEALLOC;
+                    false -> NWords
+                end,
+            MMod:call_import_last(MSt0, Index, FrameWords);
+        true ->
+            MMod:call_import_last(MSt0, Index, NWords);
+        false ->
+            call_ext_last_primitive(MMod, MSt0, Arity, Index, NWords)
+    end.
+
+%% The functions that never return, those of erl_bifs:is_exit_bif/3 of the
+%% compiler of OTP. The number of words that is to be deallocated after them can
+%% be larger than the stack frame, as nothing should use it: see
+%% validate_tail_call/4 in beam_validator.erl, and OTP issue 7152. The number is
+%% right for the other functions, including those that are known to fail.
+is_exit_bif({erlang, error, 1}) -> true;
+is_exit_bif({erlang, error, 2}) -> true;
+is_exit_bif({erlang, exit, 1}) -> true;
+is_exit_bif({erlang, throw, 1}) -> true;
+is_exit_bif(_) -> false.
+
+%% Backends with the *_direct dispatch branch straight to the resolved
+%% continuation (BIF/NIF returns and cross-module targets) instead of
+%% round-tripping through the scheduler loop.
+call_ext_with_cp_primitive(MMod, MSt0, Arity, Index, NWords) ->
     case erlang:function_exported(MMod, call_ext_with_cp_direct, 4) of
         true ->
             %% Backends with the inline fast path branch straight to an
@@ -6119,7 +6160,7 @@ call_ext_with_cp(MMod, MSt0, Arity, Index, NWords) ->
             ])
     end.
 
-call_ext_last(MMod, MSt0, Arity, Index, NWords) ->
+call_ext_last_primitive(MMod, MSt0, Arity, Index, NWords) ->
     case erlang:function_exported(MMod, call_ext_last_direct, 5) of
         true ->
             %% Backends with the inline fast path branch straight to an

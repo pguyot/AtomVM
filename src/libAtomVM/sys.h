@@ -324,7 +324,7 @@ ModuleNativeEntryPoint sys_map_native_code_reloc(const uint8_t *code, size_t cod
  * @details With JIT_CONSTANTS_BEFORE_CODE, the constants (see struct Module, and
  * struct ModuleCodeConstants, that is the last one) are
  * just before this header, and the start of the code is aligned to 4 KiB at
- * least: generated code relies on both, see code_offset/1 in
+ * least: generated code relies on both, see the code_* functions in
  * libs/jit/src/jit_constants.erl.
  */
 struct NativeCodeMapHeader

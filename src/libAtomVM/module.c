@@ -891,6 +891,12 @@ struct ModuleConstantsCounts module_get_constants_counts(const Module *mod)
     };
 }
 
+#ifdef JIT_CONSTANTS_BEFORE_CODE
+#define MODULE_CONSTANTS_IMPORT_SIZE sizeof(struct ImportSlot)
+#else
+#define MODULE_CONSTANTS_IMPORT_SIZE sizeof(const struct ExportedFunction *)
+#endif
+
 // Offset of the imported functions in the constants of a module, also in
 // libs/jit/src/jit_constants.erl. The literals are just after them.
 static uint64_t module_constants_imports_offset(const struct ModuleConstantsCounts *counts)
@@ -901,19 +907,26 @@ static uint64_t module_constants_imports_offset(const struct ModuleConstantsCoun
 
 static uint64_t module_constants_size(const struct ModuleConstantsCounts *counts)
 {
-    _Static_assert(sizeof(const struct ExportedFunction *) == sizeof(term),
-        "imported functions and literals have the same size in the constants of a module");
+    _Static_assert(MODULE_CONSTANTS_IMPORT_SIZE % sizeof(term) == 0,
+        "literals are aligned in the constants of a module");
 
-    return module_constants_imports_offset(counts) + ((uint64_t) counts->imports + counts->literals) * sizeof(term);
+    return module_constants_imports_offset(counts) + (uint64_t) counts->imports * MODULE_CONSTANTS_IMPORT_SIZE
+        + (uint64_t) counts->literals * sizeof(term);
 }
 
 static void module_set_constants(Module *mod, void *constants)
 {
     struct ModuleConstantsCounts counts = module_get_constants_counts(mod);
 
+    uint8_t *imports = (uint8_t *) constants + module_constants_imports_offset(&counts);
+
     mod->constants = constants;
-    mod->imported_funcs = (const struct ExportedFunction **) ((uint8_t *) constants + module_constants_imports_offset(&counts));
-    mod->literals = (term *) (mod->imported_funcs + counts.imports);
+#ifdef JIT_CONSTANTS_BEFORE_CODE
+    mod->import_slots = (struct ImportSlot *) imports;
+#else
+    mod->imported_funcs = (const struct ExportedFunction **) imports;
+#endif
+    mod->literals = (term *) (imports + counts.imports * MODULE_CONSTANTS_IMPORT_SIZE);
 }
 
 static enum ModuleLoadResult module_alloc_constants(Module *mod)
@@ -929,6 +942,11 @@ static enum ModuleLoadResult module_alloc_constants(Module *mod)
     module_set_constants(mod, constants);
 #ifdef JIT_CONSTANTS_BEFORE_CODE
     mod->allocated_constants = constants;
+    mod->imported_funcs = calloc(counts.imports > 0 ? counts.imports : 1, sizeof(const struct ExportedFunction *));
+    if (IS_NULL_PTR(mod->imported_funcs)) {
+        fprintf(stderr, "Cannot allocate memory while loading module (line: %i).\n", __LINE__);
+        return MODULE_ERROR_FAILED_ALLOCATION;
+    }
 #endif
 
     return MODULE_LOAD_OK;
@@ -960,6 +978,29 @@ bool module_move_constants_before_code(Module *mod, ModuleNativeEntryPoint entry
     module_set_constants(mod, constants);
 
     return true;
+}
+
+// The code, that has labels_count labels, does not run yet
+static void module_init_import_slots(Module *mod, uint32_t labels_count, ModuleNativeEntryPoint entry_point)
+{
+    // What import_stubs/1 of the backend emits is after the jump table, that also
+    // has label 0
+    uintptr_t stubs = (uintptr_t) entry_point + JIT_JUMPTABLE_OFFSET + JIT_JUMPTABLE_ENTRY_SIZE * ((uintptr_t) labels_count + 1);
+    uint32_t imports_count = module_get_constants_counts(mod).imports;
+    for (uint32_t i = 0; i < imports_count; i++) {
+        const struct ExportedFunction *func = mod->imported_funcs[i];
+        struct ImportSlot *slot = &mod->import_slots[i];
+        slot->call = stubs;
+        slot->tail_call = stubs + JIT_IMPORT_TAIL_CALL_STUB_OFFSET;
+        slot->module = mod;
+        slot->arity = READ_32_UNALIGNED((const uint8_t *) mod->import_table + i * 12 + 8 + 12);
+        // Instructions that call a BIF read it without looking at its type
+        if (func->type == BIFFunctionType) {
+            slot->function = (const void *) (uintptr_t) EXPORTED_FUNCTION_TO_BIF(func)->bif0_ptr;
+        } else if (func->type == GCBIFFunctionType) {
+            slot->function = (const void *) (uintptr_t) EXPORTED_FUNCTION_TO_GCBIF(func)->gcbif1_ptr;
+        }
+    }
 }
 
 void module_set_code_constants(Module *mod, ModuleNativeEntryPoint entry_point)
@@ -2018,6 +2059,7 @@ COLD_FUNC void module_destroy(Module *module)
     free(module->literals_offsets);
 #ifdef JIT_CONSTANTS_BEFORE_CODE
     free(module->allocated_constants);
+    free(module->imported_funcs);
 #else
     free(module->constants);
 #endif
@@ -3097,6 +3139,9 @@ void module_set_native_code(Module *mod, uint32_t labels_count, ModuleNativeEntr
     mod->native_code_start = (uintptr_t) entry_point;
     // The tables of labels and lines are after the code
     mod->native_code_end = (uintptr_t) entry_point(NULL, NULL, NULL);
+#endif
+#ifdef JIT_CONSTANTS_BEFORE_CODE
+    module_init_import_slots(mod, labels_count, entry_point);
 #endif
     // globalcontext_insert_module does it for a module being loaded, that has no
     // index and may still be destroyed

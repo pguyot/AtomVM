@@ -46,6 +46,7 @@
     ldr_w/2,
     ldr_literal/2,
     ldr_w_literal/2,
+    ldar/2,
     ldar_w/2,
     ldrb/2,
     strb/2,
@@ -348,8 +349,15 @@ ldr_literal(Opcode, Dst, Imm) when
     DstNum = reg_to_num(Dst),
     <<(Opcode bor (((Imm bsr 2) band 16#7FFFF) bsl 5) bor DstNum):32/little>>.
 
-%% Emit a load-acquire register (LDAR) instruction for a 32-bit load from
-%% [BaseReg] (no offset form exists), zero-extending into the 64-bit Dst.
+%% Emit a load-acquire register (LDAR) instruction for a 64-bit load from
+%% [BaseReg] (no offset form exists).
+-spec ldar(aarch64_gpr_register(), aarch64_gpr_register()) -> binary().
+ldar(Dst, BaseReg) when is_atom(Dst), is_atom(BaseReg) ->
+    DstNum = reg_to_num(Dst),
+    BaseRegNum = reg_to_num(BaseReg),
+    <<(16#C8DFFC00 bor (BaseRegNum bsl 5) bor DstNum):32/little>>.
+
+%% Same, for a 32-bit load, zero-extending into the 64-bit Dst.
 -spec ldar_w(aarch64_gpr_register(), aarch64_gpr_register()) -> binary().
 ldar_w(Dst, BaseReg) when is_atom(Dst), is_atom(BaseReg) ->
     DstNum = reg_to_num(Dst),

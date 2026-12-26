@@ -171,7 +171,9 @@ struct Module
     //   first loaded, see module_load_literal
     // imported_funcs and literals point to the last two parts.
     // With JIT_CONSTANTS_BEFORE_CODE, the constants of a module that has native
-    // code are in the memory of this code, see struct NativeCodeMapHeader.
+    // code are in the memory of this code, see struct NativeCodeMapHeader. They
+    // have a struct ImportSlot for each imported function instead of a pointer,
+    // and imported_funcs is allocated on its own.
     uint32_t *constants;
 
     unsigned int *line_refs_offsets;
@@ -231,6 +233,8 @@ struct Module
     // Constants to free with the module, NULL if they only are with its native
     // code
     uint32_t *allocated_constants;
+    // One for each imported function, part of the constants
+    struct ImportSlot *import_slots;
 #endif
 
 #if !defined(AVM_NO_JIT) && !defined(AVM_NO_EMU)
@@ -258,6 +262,32 @@ typedef struct Module Module;
 #endif
 
 #ifdef JIT_CONSTANTS_BEFORE_CODE
+/**
+ * @brief What native code reads to call a function that its module imports
+ *
+ * @details Native code reads one of the two addresses with acquire semantics,
+ * then the module, makes it the current one, and branches to the address. This
+ * is the code that import_stubs/1 of the backend emits in the module itself, that
+ * calls jit_call_import, until the function is known to have native code. It is
+ * the entry point of the function from then on.
+ *
+ * Another thread can be updating the slot: code that reads the address of the
+ * function also reads its module, as the module is written first. Code that reads
+ * the address of the stub reads any of the two modules, which is why the stub
+ * makes its own module the current one again.
+ *
+ * libs/jit/src/jit_constants.erl has the same layout.
+ */
+struct ImportSlot
+{
+    uintptr_t call;
+    uintptr_t tail_call;
+    Module *module;
+    // C function of a BIF, or NULL. It does not change.
+    const void *function;
+    uint32_t arity;
+};
+
 /**
  * @brief What native code reads of the module it belongs to
  *

@@ -92,16 +92,22 @@ typedef struct Module Module;
 #define JIT_PINNED_JIT_STATE_REG "r13"
 #define JIT_PINNED_CTX 1
 #define JIT_PINNED_CTX_REG "r14"
+// Where calls of imported functions resume is after the call, that has the byte
+// just before: see jit_call_import
+#define JIT_CALL_EXT_RESUME_OFFSET 1
+// Size of the instruction that clears the second parameter of call_import
+#define JIT_IMPORT_TAIL_CALL_STUB_OFFSET 2
 #endif
 
 #if defined(__arm64__) || defined(__aarch64__)
 #define JIT_ARCH_TARGET JIT_ARCH_AARCH64
 #define JIT_JUMPTABLE_ENTRY_SIZE 4
 #define JIT_JUMPTABLE_OFFSET 0
-// Calls of functions of other modules that are not tail calls give the offset
-// where they resume to call_ext_direct, instead of the offset of the call, and
-// leave it to set cp. The call includes the code this number of bytes before.
+// Where calls of imported functions resume is after the call, that has the
+// instruction just before: see jit_call_import
 #define JIT_CALL_EXT_RESUME_OFFSET 4
+// Size of the instruction that clears the second parameter of call_import
+#define JIT_IMPORT_TAIL_CALL_STUB_OFFSET 4
 // Generated code can use the return addresses of its call instructions as
 // continuation pointers. See CP_ENCODED in module.h.
 #define JIT_NATIVE_CP 1
@@ -449,6 +455,9 @@ struct ModuleNativeInterface
 
     term (*put_map_assoc_one_gc)(CTXP_ JSP_ term src, term key, term value, uint32_t live);
     term (*put_map_exact_one_gc)(CTXP_ JSP_ term src, term key, term value, uint32_t live);
+#ifdef JIT_CONSTANTS_BEFORE_CODE
+    uintptr_t (*call_import)(CTXP_ JSP_ const void *slot_field, const uint8_t *tail_site);
+#endif
 };
 
 extern const ModuleNativeInterface module_native_interface;

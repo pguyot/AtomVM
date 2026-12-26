@@ -52,8 +52,9 @@
     take_overflows/1,
     rewind_stream/2,
     call_primitive_with_cp/3,
-    call_ext_with_cp_direct/4,
-    call_ext_last_direct/5,
+    import_stubs/1,
+    call_import/2,
+    call_import_last/3,
     supports_inline_tuple2_eq/0,
     supports_select_val_binary_search/0,
     supports_select_val_ranges/0,
@@ -267,14 +268,6 @@
     %% the cold entry; when a later site would reuse one and the label has
     %% since gained a hot entry, a fresh block is emitted instead.
     cold_call_blocks = #{} :: #{non_neg_integer() => {integer(), non_neg_integer()}},
-    %% Post-call VM x0-x3 home reload policy for the NEXT primitive call:
-    %% 'all' reloads x25-x28 (any home may be stale after a GC-capable
-    %% callee); 'x0' reloads only x25 — sound after a function call, where
-    %% only x0 is live by the BEAM calling convention (set by
-    %% call_ext_with_cp_direct, reset by call_func_ptr0). Exception
-    %% continuations re-seed all homes through the dispatcher (see
-    %% continuation_via_dispatcher in jit.c).
-    post_call_xregs = all :: all | x0,
     %% Whether the function has a stack frame at this point: set by jit.erl with
     %% set_frame_state/2. It goes with every offset given to a primitive (see
     %% site_offset/1).
@@ -430,7 +423,6 @@
 -define(CTX_CURRENT_LINE, 16#240).
 % struct Bif { struct ExportedFunction base; union { BifImpl0 bif0_ptr; ... }; }
 % base is at offset 0, so EXPORTED_FUNCTION_TO_BIF(f) == f and bif0_ptr is here.
--define(BIF_BIF0_PTR, 16#8).
 
 %% lr has the address a function continues at when it is done, in the format of
 %% ctx->cp, as long as the function has no stack frame. The opcodes that push a
@@ -445,6 +437,7 @@
 %% a primitive returned.
 -define(LR_REG, r30).
 -define(IP0_REG, r16).
+-define(IP1_REG, r17).
 
 -define(IS_SINT8_T(X), is_integer(X) andalso X >= -128 andalso X =< 127).
 -define(IS_SINT32_T(X), is_integer(X) andalso X >= -16#80000000 andalso X < 16#80000000).
@@ -1512,22 +1505,17 @@ reload_hp_e_code() ->
 %% @private
 %% Everything re-read out of ctx after a call: hp/e unless the primitive is
 %% pure, plus the VM x0-x3 home registers unless the call is cache safe.
-%% After a function call only x0 is live (post_call_xregs = x0): x1-x3 are
-%% dead by the BEAM calling convention and every write refreshes home and
-%% memory together, so their stale homes are never read.
-post_call_reload_code(Reload, CacheSafe, PostCallXRegs) ->
+post_call_reload_code(Reload, CacheSafe) ->
     HPE =
         case Reload of
             none -> <<>>;
             _ -> reload_hp_e_code()
         end,
     XRL =
-        case {CacheSafe, PostCallXRegs} of
-            {true, _} ->
+        case CacheSafe of
+            true ->
                 <<>>;
-            {false, x0} ->
-                jit_aarch64_asm:ldr(r25, {?CTX_REG, 16#58});
-            {false, all} ->
+            false ->
                 <<
                     (jit_aarch64_asm:ldp(r25, r26, {?CTX_REG, 16#58}))/binary,
                     (jit_aarch64_asm:ldp(r27, r28, {?CTX_REG, 16#68}))/binary
@@ -1577,7 +1565,7 @@ return_if_not_equal_to_ctx(
     %% Context-returning primitive is never cache safe, and the x1-x3 homes are
     %% dead here, so reloading all four unconditionally is both correct and
     %% independent of the pre-call state the call site no longer has.
-    RL = post_call_reload_code(here, false, all),
+    RL = post_call_reload_code(here, false),
     Stream1 = StreamModule:append(
         Stream0,
         <<I1/binary, I2/binary, I3/binary, RL/binary, (restore_lr_code(LR))/binary>>
@@ -3059,7 +3047,7 @@ call_func_ptr0(
     %% registers or moved terms. A primitive that can terminate the process
     %% leaves ctx freed, so for those this whole block is deferred to the
     %% dispatch, on the edges where the context is still ours.
-    PostCall = post_call_reload_code(Reload, CacheSafe, State0#state.post_call_xregs),
+    PostCall = post_call_reload_code(Reload, CacheSafe),
     Stream6 =
         case Reload of
             deferred -> Stream6a;
@@ -3083,7 +3071,6 @@ call_func_ptr0(
             stream = Stream6,
             relocations = Relocations1,
             regs = jit_regs:set_masks(Regs1, AvailableRegs3, UsedRegs2),
-            post_call_xregs = all,
             lr = after_call_lr(LR)
         },
         ResultReg
@@ -4256,9 +4243,7 @@ move_imported_bif_to_native_register(
     Bif
 ) ->
     PtrReg = first_avail(jit_regs:available_regs(Regs0)),
-    J1 = load_imported_function_code(State0, PtrReg, Bif),
-    J2 = jit_aarch64_asm:ldr(PtrReg, {PtrReg, ?BIF_BIF0_PTR}),
-    Stream1 = StreamModule:append(Stream0, <<J1/binary, J2/binary>>),
+    Stream1 = StreamModule:append(Stream0, load_imported_bif_code(State0, PtrReg, Bif)),
     Regs1 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs0, PtrReg), reg_bit(PtrReg)),
     {State0#state{stream = Stream1, regs = Regs1}, PtrReg}.
 
@@ -4284,13 +4269,10 @@ move_imported_gcbif_to_native_register(
         {BSt1, R} = call_primitive(BSt0, ?PRIM_TRIM_LIVE_REGS, [ctx, Live]),
         free_native_registers(BSt1, [R])
     end),
-    %% Now load the BIF pointer: bif0_ptr = [exported + BIF0].
     Stream2 = State2#state.stream,
     Avail2 = jit_regs:available_regs(State2#state.regs),
     PtrReg = first_avail(Avail2),
-    J1 = load_imported_function_code(State2, PtrReg, Bif),
-    J2 = jit_aarch64_asm:ldr(PtrReg, {PtrReg, ?BIF_BIF0_PTR}),
-    Stream3 = StreamModule:append(Stream2, <<J1/binary, J2/binary>>),
+    Stream3 = StreamModule:append(Stream2, load_imported_bif_code(State2, PtrReg, Bif)),
     Bit = reg_bit(PtrReg),
     Regs2 = jit_regs:alloc_reg(jit_regs:invalidate_reg(State2#state.regs, PtrReg), Bit),
     {
@@ -4311,29 +4293,20 @@ get_module_catch_labels_base(
     Regs1 = jit_regs:set_contents(Regs0, Reg, catch_labels_base),
     {State#state{stream = Stream1, regs = jit_regs:alloc_reg(Regs1, reg_bit(Reg))}, Reg}.
 
-%% @private Code that loads a constant of the module, at Offset in the block, to
-%% Reg. This code must be appended to the stream as it is in State. Load is ldr,
-%% or ldr_w for the 32 bits of an atom.
-%%
-%% The block is just before the code (see jit_constants:code_offset/1).
+%% @private Code that loads a constant of the module to Reg. This code must be
+%% appended to the stream as it is in State. Load is ldr, or ldr_w for the 32 bits
+%% of an atom. Target is relative to the start of the code (see jit_constants).
 load_constant_code(
-    #state{stream_module = StreamModule, stream = Stream, constants_counts = Counts} = State,
-    Load,
-    Reg,
-    Offset
+    #state{stream_module = StreamModule, stream = Stream} = State, Load, Reg, Target
 ) ->
-    load_before_code_code(
-        State,
-        StreamModule:offset(Stream),
-        Load,
-        Reg,
-        jit_constants:code_offset(Counts) + Offset
-    ).
+    load_before_code_code(State, StreamModule:offset(Stream), Load, Reg, Target).
 
 %% @private Code that loads what the loader knows of the module (see
-%% jit_constants:module_offset/1) to Reg. This code must be at StreamOffset.
+%% jit_constants:code_module_offset/1) to Reg. This code must be at StreamOffset.
 load_module_constant_code(State, StreamOffset, Load, Reg, Constant) ->
-    load_before_code_code(State, StreamOffset, Load, Reg, jit_constants:module_offset(Constant)).
+    load_before_code_code(
+        State, StreamOffset, Load, Reg, jit_constants:code_module_offset(Constant)
+    ).
 
 %% @private Target is relative to the start of the code
 load_before_code_code(#state{offset = CodeOffset}, StreamOffset, Load, Reg, Target) ->
@@ -4353,19 +4326,42 @@ load_before_code_code(#state{offset = CodeOffset}, StreamOffset, Load, Reg, Targ
             >>
     end.
 
-%% @private Code that loads the pointer to an imported function, to be appended
-%% to the stream as it is in State
-load_imported_function_code(#state{constants_counts = Counts} = State, Reg, Index) ->
-    load_constant_code(State, ldr, Reg, jit_constants:import_offset(Counts, ?WORD_SIZE, Index)).
+%% @private Code that loads the C function of an imported BIF, to be appended to
+%% the stream as it is in State
+load_imported_bif_code(#state{constants_counts = Counts} = State, Reg, Index) ->
+    load_constant_code(State, ldr, Reg, jit_constants:code_import_offset(Counts, Index, function)).
+
+%% @private Code that computes the address of a field of the slot of an imported
+%% function. This code must be at StreamOffset.
+import_address_code(
+    #state{offset = CodeOffset, constants_counts = Counts}, StreamOffset, Reg, Index, Field
+) ->
+    Target = jit_constants:code_import_offset(Counts, Index, Field),
+    PC = StreamOffset - CodeOffset,
+    case Target - PC of
+        Rel when Rel >= -1048576 ->
+            jit_aarch64_asm:adr(Reg, Rel);
+        _ ->
+            <<
+                (jit_aarch64_asm:adrp(Reg, (Target bsr 12) - (PC bsr 12)))/binary,
+                (jit_aarch64_asm:add(Reg, Reg, Target band 16#FFF))/binary
+            >>
+    end.
 
 %% @doc Load the term of an atom of the module into a fresh register. This is hot
 %% (every use of an atom that is not a default one).
 -spec get_module_atom_term(state(), non_neg_integer()) -> {state(), aarch64_register()}.
 get_module_atom_term(
-    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State, AtomIndex
+    #state{
+        stream_module = StreamModule,
+        stream = Stream0,
+        regs = Regs0,
+        constants_counts = Counts
+    } = State,
+    AtomIndex
 ) ->
     Reg = first_avail(jit_regs:available_regs(Regs0)),
-    Code = load_constant_code(State, ldr_w, Reg, jit_constants:atom_offset(AtomIndex)),
+    Code = load_constant_code(State, ldr_w, Reg, jit_constants:code_atom_offset(Counts, AtomIndex)),
     Regs1 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs0, Reg), reg_bit(Reg)),
     {State#state{stream = StreamModule:append(Stream0, Code), regs = Regs1}, Reg}.
 
@@ -4391,7 +4387,7 @@ get_module_literal(
     Index
 ) ->
     Reg = first_avail(jit_regs:available_regs(Regs0)),
-    Offset = jit_constants:literal_offset(Counts, ?WORD_SIZE, Index),
+    Offset = jit_constants:code_literal_offset(Counts, Index),
     Code = load_constant_code(State0, ldr, Reg, Offset),
     Regs1 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs0, Reg), reg_bit(Reg)),
     {State1, StubRef} = stub_ref(
@@ -5794,7 +5790,7 @@ dispatch_result_code(ResultReg, CanReturn) ->
     <<
         (jit_aarch64_asm:tbnz(ResultReg, 0, 4 + byte_size(Exit)))/binary,
         Exit/binary,
-        (post_call_reload_code(here, false, all))/binary,
+        (post_call_reload_code(here, false))/binary,
         Continue/binary,
         Branch/binary
     >>.
@@ -5879,195 +5875,132 @@ emit_call_fun_fast_path(State0, FunReg, ArgsCount, T0, T1, T2, T3, T4, T5, T6) -
     true = NWords * 4 =:= byte_size(Code),
     State0#state{stream = StreamModule:append(Stream0, Code)}.
 
-%% OP_CALL_EXT with an inline already-resolved fast path: when the import at
-%% Index has already been resolved and upgraded to a native target
-%% (ModuleNativeFunction), set cp, switch jit_state to the target module and
-%% branch straight to its native entry point, skipping the C round trip
-%% that costs ~3x a BEAM call. Everything else (first call, BIFs, NIFs,
-%% emulated targets) falls through to the usual resolving primitive.
+%% The code that the slots of imported functions have the address of until they
+%% have that of a native function (`struct ImportSlot' in module.h): it calls a
+%% primitive that does the call, whatever the function is, and updates the slot.
+%% It is emitted once, just after the jump table, where the loader expects it.
 %%
-%% Most of what takes the second path is NIFs, which return here and do not
-%% use cp: it is not set. The primitive gets the offset to resume at instead of
-%% the one of the call (the `offset' argument), to set cp when it needs it, and
-%% to find the line of the call, whose last instruction is just before (see
-%% JIT_CALL_EXT_RESUME_OFFSET in jit.h).
--spec call_ext_with_cp_direct(state(), non_neg_integer(), non_neg_integer(), [arg()]) -> state().
-call_ext_with_cp_direct(State0, Primitive, Index, [ctx, jit_state, offset | Args]) ->
-    %% The fast path branches away without a C call: deferred vm-register
-    %% stores must be committed first (the callee reads ctx->x[]).
-    #state{regs = Regs1} = State1 = pending_clear_all(State0),
-    Avail = mask_to_list(jit_regs:available_regs(Regs1)),
-    {State2, CpRewrite} =
-        case length(Avail) >= 3 of
-            true ->
-                [T1, T2, T3 | _] = Avail,
-                emit_call_ext_fast_path(State1, Index, T1, T2, T3);
-            false ->
-                {State1, none}
-        end,
-    {State4, ResumeReg, ResumeOffset, ResumeSize} = reserve_resume_offset(State2),
-    %% jit_call_ext_direct's jit_direct_continuation check (and the NIF's own
-    %% trap protocol, e.g. demonitor([flush])'s invalid_term + Trap-flag
-    %% return) reads remaining_reductions from memory: flush the pinned
-    %% register before the call. Not flushed again after: the NIF/primitive
-    %% may itself have written remaining_reductions=0 to force a reschedule,
-    %% and a post-call flush of our now-stale register would overwrite that
-    %% write (this was a real bug: caught it via test_monitor/test_exit2
-    %% returning stale values after PRIM_PROCESS_SIGNAL_MESSAGES-adjacent
-    %% signal handling).
-    #state{stream_module = StreamModule4, stream = Stream4} = State4,
-    IPreFlush = jit_aarch64_asm:str_w(?REDUCTIONS_REG, ?JITSTATE_REDUCTIONCOUNT),
-    State4b = State4#state{stream = StreamModule4:append(Stream4, IPreFlush)},
-    %% Only x0 is live after the call: reload a single home register.
-    {State5, ResultReg} = call_primitive(
-        State4b#state{post_call_xregs = x0},
-        Primitive,
-        [ctx, jit_state, {free, ResumeReg} | Args]
+%% The sites leave the address of the field of the slot that they have read in r0,
+%% those of tail calls the address of what describes them in r1 (see
+%% call_import_last/3), and the address to return to in lr, that does not depend
+%% on this module. The code for calls is first and clears r1. The one for tail
+%% calls is JIT_IMPORT_TAIL_CALL_STUB_OFFSET (jit.h) after.
+-spec import_stubs(state()) -> state().
+import_stubs(#state{constants_counts = {_, ImportsCount, _}} = State) when ImportsCount > 0 ->
+    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0, frame = Frame, lr = LR} =
+        State,
+    Args = [r0, r1],
+    Clear = jit_aarch64_asm:mov(r1, 0),
+    %% A site that reads the slot while another thread updates it may come here
+    %% after it made the module of the function the current one
+    LoadModule = load_module_constant_code(
+        State, StreamModule:offset(Stream0) + byte_size(Clear), ldr, ?IP0_REG, module
     ),
-    #state{stream_module = StreamModule, stream = Stream5} = State5,
-    Stream6 = StreamModule:append(Stream5, dispatch_result_code(ResultReg, true)),
-    State6 = free_native_register(State5#state{stream = Stream6}, ResultReg),
-    State7 = rewrite_resume_offset(State6, ResumeReg, ResumeOffset, ResumeSize),
-    case CpRewrite of
-        {RewriteOffset, RewriteSize} -> rewrite_cp_offset(State7, RewriteOffset, RewriteSize);
-        none -> State7
-    end.
+    Code = <<
+        Clear/binary,
+        LoadModule/binary,
+        (jit_aarch64_asm:str(?IP0_REG, ?JITSTATE_MODULE))/binary
+    >>,
+    State1 = set_frame_state(State, frameless),
+    State2 = call_primitive_direct(
+        State1#state{
+            stream = StreamModule:append(Stream0, Code),
+            regs = jit_regs:alloc_reg(Regs0, jit_regs:regs_to_mask(Args, fun reg_bit/1))
+        },
+        ?PRIM_CALL_IMPORT,
+        [ctx, jit_state | [{free, Arg} || Arg <- Args]]
+    ),
+    State2#state{frame = Frame, lr = LR};
+import_stubs(State) ->
+    State.
 
-%% @private
-%% Load the offset at which the current call resumes, once it is known, in a
-%% register: the one of the first argument of a primitive after ctx and jit_state,
-%% both pinned, unless it is used. Two instructions are reserved when one may not
-%% be enough, as set_cp/1 does.
-reserve_resume_offset(
-    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State0
-) ->
+%% OP_CALL_EXT: branch to the address that is in the slot of the imported
+%% function, which is the function itself, or the code of import_stubs/1.
+%% Execution continues after this code.
+-spec call_import(state(), non_neg_integer()) -> state().
+call_import(State0, Index) ->
+    %% The function reads ctx->x[]
+    #state{stream_module = StreamModule, stream = Stream0} = State1 = pending_clear_all(State0),
     Offset = StreamModule:offset(Stream0),
-    Nop = jit_aarch64_asm:nop(),
-    Slot =
-        if
-            Offset >= 65536 - ?SET_CP_MAX_SEQUENCE -> <<Nop/binary, Nop/binary>>;
-            true -> Nop
-        end,
-    Avail = jit_regs:available_regs(Regs0),
-    Reg =
-        case Avail band reg_bit(r0) of
-            0 -> first_avail(Avail);
-            _ -> r0
-        end,
-    Regs1 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs0, Reg), reg_bit(Reg)),
-    State1 = State0#state{stream = StreamModule:append(Stream0, Slot), regs = Regs1},
-    {State1, Reg, Offset, byte_size(Slot)}.
+    {CpCode, RewriteDelta, RewriteSize} = set_cp_code(State1, Offset),
+    Branch = branch_to_import_code(State1, Offset + byte_size(CpCode), Index, call),
+    Stream1 = StreamModule:append(Stream0, <<CpCode/binary, Branch/binary>>),
+    rewrite_cp_offset(State1#state{stream = Stream1}, Offset + RewriteDelta, RewriteSize).
 
-%% @private
-rewrite_resume_offset(
-    #state{stream_module = StreamModule, stream = Stream0, offset = CodeOffset} = State0,
-    Reg,
-    RewriteOffset,
-    RewriteSize
-) ->
-    MoveInstr = jit_aarch64_asm:mov(Reg, StreamModule:offset(Stream0) - CodeOffset),
-    %% Hard check, as in rewrite_cp_offset/3
-    true = byte_size(MoveInstr) =< RewriteSize,
-    Stream1 = StreamModule:replace(Stream0, RewriteOffset, MoveInstr),
-    State0#state{stream = Stream1, regs = jit_regs:invalidate_all(State0#state.regs)}.
-
-%% @private
-%% The inline resolved call_ext. The branch to the slow path targets the first
-%% instruction after this block.
-%% Returns the location to rewrite with rewrite_cp_offset/3.
-emit_call_ext_fast_path(State0, Index, T1, T2, T3) ->
-    #state{stream_module = StreamModule, stream = Stream0} = State0,
-    LoadFunc = load_imported_function_code(State0, T1, Index),
-    CheckSize = byte_size(LoadFunc) + 3 * 4,
-    CpOffset = StreamModule:offset(Stream0) + CheckSize,
-    {CpCode, CpRewriteDelta, CpRewriteSize} = set_cp_code(State0, CpOffset),
-    Call = <<
-        % clear any stale continuation, like the *_direct C wrappers
-        (jit_aarch64_asm:str(xzr, ?JITSTATE_CONTINUATION))/binary,
-        % target Module* and native entry point
-        (jit_aarch64_asm:ldp(T3, T1, {T1, 8}))/binary,
-        % make it the current module
-        (jit_aarch64_asm:str(T3, ?JITSTATE_MODULE))/binary,
-        % branch to the callee's native entry
-        (jit_aarch64_asm:br(T1))/binary
-    >>,
-    Check = <<
-        % func, a constant of the module
-        LoadFunc/binary,
-        % func->type must be ModuleNativeFunction (7). The acquire load
-        % pairs with the release store of the in-place
-        % ModuleFunction -> ModuleNativeFunction upgrade in jit.c: seeing the
-        % upgraded type implies seeing the entry_point written before it.
-        (jit_aarch64_asm:ldar_w(T2, T1))/binary,
-        (jit_aarch64_asm:cmp_w(T2, 7))/binary,
-        (jit_aarch64_asm:bcc(ne, 4 + byte_size(CpCode) + byte_size(Call)))/binary
-    >>,
-    CheckSize = byte_size(Check),
-    CpRewriteOffset = CpOffset + CpRewriteDelta,
-    Stream1 = StreamModule:append(Stream0, <<Check/binary, CpCode/binary, Call/binary>>),
-    {State0#state{stream = Stream1}, {CpRewriteOffset, CpRewriteSize}}.
-
-%% OP_CALL_EXT_LAST/OP_CALL_EXT_ONLY with the same inline resolved fast
-%% path as call_ext_with_cp_direct. Tail position: no cp is set here; for
-%% CALL_EXT_LAST (NWords >= 0) the fast path also pops the frame
-%% (lr = e[NWords], e += NWords + 1), like the primitive does with ctx->cp. What
-%% lr has must not depend on this module, which the called function does not know.
--spec call_ext_last_direct(state(), non_neg_integer(), non_neg_integer(), integer(), [arg()]) ->
-    state().
-call_ext_last_direct(State0, Primitive, Index, NWords, Args) ->
-    #state{regs = Regs1} = State1 = pending_clear_all(State0),
-    Avail = mask_to_list(jit_regs:available_regs(Regs1)),
-    State2 =
-        case
-            length(Avail) >= 3 andalso
-                NWords * 8 =< 32760
-        of
-            true ->
-                [T1, T2, T3 | _] = Avail,
-                emit_call_ext_last_fast_path(State1, Index, NWords, T1, T2, T3);
-            false ->
-                State1
-        end,
-    call_primitive_direct(State2, Primitive, Args).
-
-%% @private
-emit_call_ext_last_fast_path(State0, Index, NWords, T1, T2, T3) ->
-    #state{stream_module = StreamModule, stream = Stream0} = State0,
-    FramePop =
+%% OP_CALL_EXT_LAST/OP_CALL_EXT_ONLY: same, in tail position. For CALL_EXT_LAST
+%% (NWords >= 0) the frame is popped (lr = e[NWords], e += NWords + 1). What lr
+%% has must not depend on this module, which the called function does not know.
+%%
+%% The frame is popped whatever the function is. If it is a NIF, an error must
+%% still have this function in its stack trace: this is why the code of
+%% import_stubs/1 gets the address of the 32 bits that follow the branch, which
+%% are twice the number of words that were popped, and 1 if the function has no
+%% frame, so that the primitive puts the frame back. Nothing writes to it before.
+%% NWords is ?CALL_EXT_NO_DEALLOC in a function that has a frame if the called one
+%% never returns: the size of the frame is not known then, see jit:is_exit_bif/1.
+-spec call_import_last(state(), non_neg_integer(), integer()) -> state().
+call_import_last(State0, Index, NWords) ->
+    #state{stream_module = StreamModule, stream = Stream0, frame = Frame} =
+        State1 = pending_clear_all(State0),
+    Offset = StreamModule:offset(Stream0),
+    {FramePop, FrameSize} =
         case NWords >= 0 of
-            true ->
-                <<
-                    % lr = e[NWords]; e += NWords + CP_SIZE_IN_TERMS
-                    (jit_aarch64_asm:ldr(?LR_REG, {?E_REG, NWords * 8}))/binary,
-                    (jit_aarch64_asm:add(?E_REG, ?E_REG, (NWords + 1) * 8))/binary
-                >>;
-            false ->
-                <<>>
+            true -> {frame_pop_code(NWords), NWords + 1};
+            false -> {<<>>, 0}
         end,
-    LoadFunc = load_imported_function_code(State0, T1, Index),
-    CheckSize = byte_size(LoadFunc) + 3 * 4,
-    EncodeLR = encode_lr_code(
-        State0, StreamModule:offset(Stream0) + CheckSize + byte_size(FramePop), T3, T2
-    ),
-    Call = <<
+    EncodeLR =
+        case Frame of
+            framed when NWords < 0 ->
+                %% A function that never returns: lr is not used
+                <<>>;
+            _ ->
+                encode_lr_code(State1, Offset + byte_size(FramePop), r0, r1)
+        end,
+    AdrOffset = Offset + byte_size(FramePop) + byte_size(EncodeLR),
+    Branch = branch_to_import_code(State1, AdrOffset + 4, Index, tail_call),
+    Frameless =
+        case Frame of
+            frameless -> 1;
+            framed -> 0
+        end,
+    Code = <<
         FramePop/binary,
         EncodeLR/binary,
-        % target Module* and native entry; make it the current module
-        (jit_aarch64_asm:ldp(T3, T1, {T1, 8}))/binary,
-        (jit_aarch64_asm:str(T3, ?JITSTATE_MODULE))/binary,
-        (jit_aarch64_asm:br(T1))/binary
+        (jit_aarch64_asm:adr(r1, 4 + byte_size(Branch)))/binary,
+        Branch/binary,
+        (FrameSize * 2 + Frameless):32/little
     >>,
-    Check = <<
-        % func, a constant of the module
-        LoadFunc/binary,
-        % func->type must be ModuleNativeFunction (7); acquire pairs
-        % with the in-place upgrade's release store (see jit.c).
-        (jit_aarch64_asm:ldar_w(T2, T1))/binary,
-        (jit_aarch64_asm:cmp_w(T2, 7))/binary,
-        (jit_aarch64_asm:bcc(ne, 4 + byte_size(Call)))/binary
-    >>,
-    CheckSize = byte_size(Check),
-    State0#state{stream = StreamModule:append(Stream0, <<Check/binary, Call/binary>>)}.
+    State1#state{
+        stream = StreamModule:append(Stream0, Code),
+        regs = jit_regs:invalidate_all(State1#state.regs)
+    }.
+
+%% @private
+%% lr = e[NWords]; e += NWords + CP_SIZE_IN_TERMS
+frame_pop_code(NWords) ->
+    <<
+        (jit_aarch64_asm:ldr(?LR_REG, {?E_REG, NWords * 8}))/binary,
+        (jit_aarch64_asm:add(?E_REG, ?E_REG, (NWords + 1) * 8))/binary
+    >>.
+
+%% @private
+%% Make the module that is in the slot the current one, and branch to the address
+%% that is in Field. The load-acquire pairs with the store-release of
+%% jit_update_import_slot: who sees the address of a function sees its module.
+%% Who sees the one of import_stubs/1 may see any of the two modules.
+branch_to_import_code(State, StreamOffset, Index, Field) ->
+    ModuleOffset =
+        case Field of
+            call -> 16;
+            tail_call -> 8
+        end,
+    <<
+        (import_address_code(State, StreamOffset, r0, Index, Field))/binary,
+        (jit_aarch64_asm:ldar(?IP0_REG, r0))/binary,
+        (jit_aarch64_asm:ldr(?IP1_REG, {r0, ModuleOffset}))/binary,
+        (jit_aarch64_asm:str(?IP1_REG, ?JITSTATE_MODULE))/binary,
+        (jit_aarch64_asm:br(?IP0_REG))/binary
+    >>.
 
 %% Capability marker: the generic layer inlines exact 2-tuple (in)equality
 %% (see jit:emit_tuple2_exact_eq/7) on backends exporting this.
