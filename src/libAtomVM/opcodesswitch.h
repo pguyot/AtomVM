@@ -2015,24 +2015,26 @@ schedule_in:
 #elif JIT_ARCH_TARGET == JIT_ARCH_RISCV32 || JIT_ARCH_TARGET == JIT_ARCH_RISCV64
             // RISC-V pinned-register convention: generated code reads ctx
             // from s1, jit_state from s2, the primitives table from s3 and
-            // keeps ctx->e in s4 (callee-saved, so C primitives preserve
-            // them for free). Same contract as the aarch64 block below;
-            // there are no inline heap operations on RISC-V, so hp is not
-            // pinned and only e is seeded (and, like hp/e on aarch64, only
-            // SEEDED: generated code writes e back to ctx before every C
-            // call). The entry pointer rides in s6.
+            // the constants of the module from s5, and keeps ctx->e in s4
+            // (callee-saved, so C primitives preserve them for free). Same
+            // contract as the aarch64 block below; there are no inline heap
+            // operations on RISC-V, so hp is not pinned and only e is seeded
+            // (and, like hp/e on aarch64, only SEEDED: generated code writes e
+            // back to ctx before every C call). The entry pointer rides in s6.
+            // s5 also changes when generated code branches to another module.
             Context *new_ctx;
             {
                 register Context *pin_ctx __asm__("s1") = ctx;
                 register JITState *pin_js __asm__("s2") = &jit_state;
                 register const ModuleNativeInterface *pin_p __asm__("s3") = &module_native_interface;
                 register term *pin_e __asm__("s4") = ctx->e;
+                register const uint32_t *pin_constants __asm__("s5") = mod->constants;
                 register ModuleNativeEntryPoint entry_reg __asm__("s6") = native_pc;
                 register Context *result_reg __asm__("a0");
                 __asm__ volatile(
                     "jalr ra, s6, 0"
                     : "=r"(result_reg), "+r"(pin_ctx), "+r"(pin_js), "+r"(pin_p),
-                      "+r"(pin_e), "+r"(entry_reg)
+                      "+r"(pin_e), "+r"(pin_constants), "+r"(entry_reg)
                     :
 // Soft-float targets (e.g. rv32imac on esp32c3) have no f registers.
 #if defined(__riscv_flen) && (__riscv_flen > 0)

@@ -31,6 +31,7 @@
 %%   ?LOAD_WORD(Dst, Base, Off) - word-sized load (lw or ld)
 %%   ?STORE_WORD(Base, Src, Off) - word-sized store (sw or sd)
 %%   ?DWARF_CTX_REG - DWARF register constant
+%%   ?CONSTANTS_REG - register that has the address of the constants of the module
 %%   ?ARRAY_OFFSET_FOLD_GUARD(Offset) - guard for move_to_array_element/5 integer fold
 %%   ?ARRAY_OFFSET_FOLD(IndexReg, Offset) - fold offset into index for move_to_array_element/5
 %%
@@ -414,7 +415,10 @@ call_primitive_no_reload(
 %%                  running here, and this Context may already be freed, so
 %%                  nothing of ours is dereferenced on the way out);
 %%   bit 0 set   -- a tagged native entry point: e is reloaded (the Context is
-%%                  still ours) and bit 0 cleared before branching.
+%%                  still ours), as are the constants, since it can be in
+%%                  another module, and bit 0 cleared before branching.
+%%                  jit_state->constants is only up to date in this case: with
+%%                  JIT_NATIVE_STAY, the constants are the ones in the register.
 %% Only bit 0 is a tag here. The other backends clear bits 0 and 1 because
 %% their entry points are 4-aligned and bit 1 carries JIT_NATIVE_STAY; with the
 %% C extension a label lands on any even address, so bit 1 belongs to the
@@ -440,8 +444,11 @@ direct_dispatch(
         end,
     IRet = ?ASM:ret(),
     IReload = ?LOAD_WORD(?E_REG, YBase, YOff),
-    IClearTag = ?ASM:andi(ResultReg, ResultReg, -2),
-    IJump = ?ASM:jr(ResultReg),
+    Branch = <<
+        (?LOAD_WORD(?CONSTANTS_REG, ?JITSTATE_REG, ?JITSTATE_CONSTANTS_OFFSET))/binary,
+        (?ASM:andi(ResultReg, ResultReg, -2))/binary,
+        (?ASM:jr(ResultReg))/binary
+    >>,
     ITest0 = ?ASM:andi(Temp, ResultReg, 1),
     %% Skip the return path when bit 0 is set.
     IBne0 = branch_over(Temp, byte_size(MovRet) + byte_size(IRet)),
@@ -451,12 +458,12 @@ direct_dispatch(
                 %% JIT_NATIVE_STAY is compared as a whole value rather than
                 %% bit-tested, for the alignment reason above. Equal means the
                 %% continuation is this site's own fall-through: skip the
-                %% branch pair and carry on inline.
+                %% branch and carry on inline.
                 ITest1 = ?ASM:addi(Temp, ResultReg, -3),
-                IBeq = branch_over_eq(Temp, byte_size(IClearTag) + byte_size(IJump)),
-                <<ITest1/binary, IBeq/binary, IClearTag/binary, IJump/binary>>;
+                IBeq = branch_over_eq(Temp, byte_size(Branch)),
+                <<ITest1/binary, IBeq/binary, Branch/binary>>;
             false ->
-                <<IClearTag/binary, IJump/binary>>
+                Branch
         end,
     Code =
         <<ITest0/binary, IBne0/binary, MovRet/binary, IRet/binary, IReload/binary, Tail/binary>>,
@@ -549,37 +556,27 @@ call_fun_with_cp_direct(State0, Primitive, Args0) ->
     State6#state{regs = jit_regs:invalidate_all(State6#state.regs)}.
 
 %% @private Code that loads a constant of the module, at Offset, to Reg. Load
-%% makes the last load from a base and an offset. Temp is used if Offset does not
-%% fit the 12-bit immediate.
-load_constant_code(Load, Reg, Temp, Offset) ->
+%% makes the load from a base and an offset.
+load_constant_code(Load, Reg, Offset) when Offset =< 2047 ->
+    Load(Reg, ?CONSTANTS_REG, Offset);
+load_constant_code(Load, Reg, Offset) ->
     Low = ((Offset + 16#800) band 16#FFF) - 16#800,
-    AddHigh =
-        case Offset - Low of
-            0 ->
-                <<>>;
-            High ->
-                <<
-                    (?ASM:lui(Temp, High bsr 12))/binary,
-                    (?ASM:add(Reg, Reg, Temp))/binary
-                >>
-        end,
     <<
-        (?LOAD_WORD(Reg, ?JITSTATE_REG, ?JITSTATE_MODULE_OFFSET))/binary,
-        (?LOAD_WORD(Reg, Reg, ?MODULE_CONSTANTS_OFFSET))/binary,
-        AddHigh/binary,
-        (Load(Reg, Low))/binary
+        (?ASM:lui(Reg, (Offset - Low) bsr 12))/binary,
+        (?ASM:add(Reg, Reg, ?CONSTANTS_REG))/binary,
+        (Load(Reg, Reg, Low))/binary
     >>.
 
 %% @private Code that loads the pointer to an imported function
-load_imported_function_code(#state{constants_counts = Counts}, Reg, Temp, Index) ->
+load_imported_function_code(#state{constants_counts = Counts}, Reg, Index) ->
     Offset = jit_constants:import_offset(Counts, ?WORD_SIZE_BYTES, Index),
-    load_constant_code(fun load_word_code/2, Reg, Temp, Offset).
+    load_constant_code(fun load_word_code/3, Reg, Offset).
 
 %% @private
-load_word_code(Reg, Offset) -> ?LOAD_WORD(Reg, Reg, Offset).
+load_word_code(Reg, Base, Offset) -> ?LOAD_WORD(Reg, Base, Offset).
 
 %% @private
-load_atom_code(Reg, Offset) -> ?LOAD_ATOM(Reg, Reg, Offset).
+load_atom_code(Reg, Base, Offset) -> ?LOAD_ATOM(Reg, Base, Offset).
 
 %% @private
 load_constant(
@@ -587,21 +584,13 @@ load_constant(
 ) ->
     Reg = first_avail(jit_regs:available_regs(Regs0)),
     Regs1 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs0, Reg), reg_bit(Reg)),
-    {Temp, Regs2} =
-        case Offset =< 2047 of
-            true ->
-                {none, Regs1};
-            false ->
-                Temp0 = first_avail(jit_regs:available_regs(Regs1)),
-                {Temp0, jit_regs:invalidate_reg(Regs1, Temp0)}
-        end,
-    Code = load_constant_code(Load, Reg, Temp, Offset),
-    {State0#state{stream = StreamModule:append(Stream0, Code), regs = Regs2}, Reg}.
+    Code = load_constant_code(Load, Reg, Offset),
+    {State0#state{stream = StreamModule:append(Stream0, Code), regs = Regs1}, Reg}.
 
 %% @doc Load the term of an atom of the module into a fresh register. This is hot
 %% (every use of an atom that is not a default one).
 get_module_atom_term(State, AtomIndex) ->
-    load_constant(State, fun load_atom_code/2, jit_constants:atom_offset(AtomIndex)).
+    load_constant(State, fun load_atom_code/3, jit_constants:atom_offset(AtomIndex)).
 
 %% @doc Load a literal of the module into a fresh register, 0 if it is not loaded
 %% yet. A plain load is enough to read what the literal has: the term is
@@ -609,14 +598,14 @@ get_module_atom_term(State, AtomIndex) ->
 %% the architecture orders a load after the one its address depends on.
 get_module_literal_if_loaded(#state{constants_counts = Counts} = State, Index) ->
     Offset = jit_constants:literal_offset(Counts, ?WORD_SIZE_BYTES, Index),
-    load_constant(State, fun load_word_code/2, Offset).
+    load_constant(State, fun load_word_code/3, Offset).
 
 %% @doc Load the pointer to the function of an imported BIF into a fresh
 %% register.
 move_imported_bif_to_native_register(#state{constants_counts = Counts} = State0, Index) ->
     Offset = jit_constants:import_offset(Counts, ?WORD_SIZE_BYTES, Index),
     {#state{stream_module = StreamModule, stream = Stream0} = State1, Reg} =
-        load_constant(State0, fun load_word_code/2, Offset),
+        load_constant(State0, fun load_word_code/3, Offset),
     Stream1 = StreamModule:append(Stream0, ?LOAD_WORD(Reg, Reg, ?BIF_BIF0_PTR_OFFSET)),
     {State1#state{stream = Stream1}, Reg}.
 
@@ -646,14 +635,14 @@ emit_call_ext_fast_path(StateP, Index, NWords) ->
     FramePopFits =
         (not PopsFrame) orelse
             (NWords + ?CP_SIZE_IN_TERMS) * ?WORD_SIZE_BYTES =< 2047,
-    case length(Avail) >= 4 andalso FramePopFits of
+    case length(Avail) >= 3 andalso FramePopFits of
         false ->
             State0;
         true ->
-            [T0, T1, T2, T3 | _] = Avail,
+            [T1, T2, T3 | _] = Avail,
             Head = <<
                 %% func, a constant of the module
-                (load_imported_function_code(State0, T1, T0, Index))/binary,
+                (load_imported_function_code(State0, T1, Index))/binary,
                 %% func->type is an enum, 32 bits on both widths
                 (?ASM:lw(T2, T1, ?MODULE_FUNCTION_TYPE_OFFSET))/binary,
                 (?ASM:addi(T3, T2, -?MODULE_NATIVE_FUNCTION_TYPE))/binary
@@ -675,6 +664,7 @@ emit_call_ext_fast_path(StateP, Index, NWords) ->
                 (?LOAD_WORD(T2, T1, ?MODULE_FUNCTION_TARGET_OFFSET))/binary,
                 (?LOAD_WORD(T1, T1, ?MODULE_FUNCTION_ENTRY_POINT_OFFSET))/binary,
                 (?STORE_WORD(?JITSTATE_REG, T2, ?JITSTATE_MODULE_OFFSET))/binary,
+                (?LOAD_WORD(?CONSTANTS_REG, T2, ?MODULE_CONSTANTS_OFFSET))/binary,
                 (?ASM:jr(T1))/binary
             >>,
             %% Not ModuleNativeFunction: skip the whole tail and take the
@@ -686,7 +676,7 @@ emit_call_ext_fast_path(StateP, Index, NWords) ->
                 regs = lists:foldl(
                     fun(R, Acc) -> jit_regs:invalidate_reg(Acc, R) end,
                     Regs0,
-                    [T0, T1, T2, T3]
+                    [T1, T2, T3]
                 )
             }
     end.

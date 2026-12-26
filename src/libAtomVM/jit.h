@@ -162,8 +162,9 @@ typedef struct Module Module;
 
 #if defined(__riscv)
 // Pinned-register convention (see the aarch64 block for the general
-// contract): ctx in s1, jit_state in s2, the primitives table in s3 and
-// ctx->e in s4 — all callee-saved. ctx takes s1, the only RVC-addressable
+// contract): ctx in s1, jit_state in s2, the primitives table in s3,
+// ctx->e in s4 and the address of the constants of the module in s5 — all
+// callee-saved. ctx takes s1, the only RVC-addressable
 // callee-saved base besides the frame pointer, so compressed argument
 // loads survive. There are no inline heap operations on RISC-V, so hp is
 // not pinned and only e follows the write-back/reload protocol.
@@ -190,10 +191,12 @@ typedef struct Module Module;
 #error Unknown JIT target
 #endif
 
-// Generated code of these backends reads the constants of its module (see
-// struct Module) from jit_state->constants
-#if JIT_ARCH_TARGET == JIT_ARCH_ARM32 || JIT_ARCH_TARGET == JIT_ARCH_ARMV6M \
-    || JIT_ARCH_TARGET == JIT_ARCH_WASM32 || JIT_ARCH_TARGET == JIT_ARCH_XTENSA
+// Generated code of these backends gets the address of the constants of its
+// module (see struct Module) from jit_state->constants. On RISC-V it keeps it in
+// s5, that it loads again when a primitive returns an entry point.
+#if JIT_ARCH_TARGET == JIT_ARCH_ARM32 || JIT_ARCH_TARGET == JIT_ARCH_ARMV6M     \
+    || JIT_ARCH_TARGET == JIT_ARCH_WASM32 || JIT_ARCH_TARGET == JIT_ARCH_XTENSA \
+    || JIT_ARCH_TARGET == JIT_ARCH_RISCV32 || JIT_ARCH_TARGET == JIT_ARCH_RISCV64
 #define JIT_STATE_HAS_CONSTANTS 1
 #endif
 #endif
@@ -252,8 +255,9 @@ struct JITState
     // code ABI (JITSTATE_CPBASE in jit_aarch64.erl).
     uintptr_t cp_base;
 #ifdef JIT_STATE_HAS_CONSTANTS
-    // module->constants, in sync with the module field like cp_base. Its offset
-    // is part of the native code ABI.
+    // module->constants, in sync with the module field like cp_base, except that
+    // calls that RISC-V code makes to another module only change the module. Its
+    // offset is part of the native code ABI.
     const uint32_t *constants;
 #endif
     // Return address into the scheduler loop's native-entry asm block,

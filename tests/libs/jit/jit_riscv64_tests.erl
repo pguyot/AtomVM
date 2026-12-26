@@ -472,8 +472,9 @@ call_primitive_direct_test() ->
         "  24:\t857e                \tmv\ta0,t6\n"
         "  26:\t8082                \tret\n"
         "  28:\t0504ba03          \tld\ts4,80(s1)\n"
-        "  2c:\tffefff93          \tandi\tt6,t6,-2\n"
-        "  30:\t8f82                \tjr\tt6"
+        "  2c:\t03093a83          \tld\ts5,48(s2)\n"
+        "  30:\tffefff93          \tandi\tt6,t6,-2\n"
+        "  34:\t8f82                \tjr\tt6"
     >>,
     ?assertStream(riscv64, Dump, ?BACKEND:stream(State1)).
 
@@ -484,7 +485,7 @@ call_ext_last_direct_test() ->
     ),
     State1 = ?BACKEND:call_ext_last_direct(State0, 7, 3, 2, [ctx, jit_state, 0, 1, 3, 2]),
     Dump =
-        <<"   0:	00093f03          	ld	t5,0(s2)\n   4:	080f3f03          	ld	t5,128(t5)\n   8:	070f3f03          	ld	t5,112(t5)\n   c:	000f2e83          	lw	t4,0(t5)\n  10:	ff9e8e13          	addi	t3,t4,-7\n  14:	020e1363          	bnez	t3,0x3a\n  18:	000efe93          	andi	t4,t4,0\n  1c:	9f76                	add	t5,t5,t4\n  1e:	01d93423          	sd	t4,8(s2)\n  22:	010a3e03          	ld	t3,16(s4)\n  26:	0fc4b023          	sd	t3,224(s1)\n  2a:	0a61                	addi	s4,s4,24\n  2c:	008f3e83          	ld	t4,8(t5)\n  30:	010f3f03          	ld	t5,16(t5)\n  34:	01d93023          	sd	t4,0(s2)\n  38:	8f02                	jr	t5\n  3a:	03800f93          	li	t6,56\n  3e:	9fce                	add	t6,t6,s3\n  40:	000fbf83          	ld	t6,0(t6)\n  44:	1141                	addi	sp,sp,-16\n  46:	e006                	sd	ra,0(sp)\n  48:	4501                	li	a0,0\n  4a:	4585                	li	a1,1\n  4c:	460d                	li	a2,3\n  4e:	4689                	li	a3,2\n  50:	0544b823          	sd	s4,80(s1)\n  54:	9f82                	jalr	t6\n  56:	8faa                	mv	t6,a0\n  58:	6082                	ld	ra,0(sp)\n  5a:	0141                	addi	sp,sp,16\n  5c:	001fff13          	andi	t5,t6,1\n  60:	000f1463          	bnez	t5,0x68\n  64:	857e                	mv	a0,t6\n  66:	8082                	ret\n  68:	0504ba03          	ld	s4,80(s1)\n  6c:	ffefff93          	andi	t6,t6,-2\n  70:	8f82                	jr	t6">>,
+        <<"   0:	070abf83          	ld	t6,112(s5)\n   4:	000faf03          	lw	t5,0(t6)\n   8:	ff9f0e93          	addi	t4,t5,-7\n   c:	020e9563          	bnez	t4,0x36\n  10:	000f7f13          	andi	t5,t5,0\n  14:	9ffa                	add	t6,t6,t5\n  16:	01e93423          	sd	t5,8(s2)\n  1a:	010a3e83          	ld	t4,16(s4)\n  1e:	0fd4b023          	sd	t4,224(s1)\n  22:	0a61                	addi	s4,s4,24\n  24:	008fbf03          	ld	t5,8(t6)\n  28:	010fbf83          	ld	t6,16(t6)\n  2c:	01e93023          	sd	t5,0(s2)\n  30:	080f3a83          	ld	s5,128(t5)\n  34:	8f82                	jr	t6\n  36:	03800f93          	li	t6,56\n  3a:	9fce                	add	t6,t6,s3\n  3c:	000fbf83          	ld	t6,0(t6)\n  40:	1141                	addi	sp,sp,-16\n  42:	e006                	sd	ra,0(sp)\n  44:	4501                	li	a0,0\n  46:	4585                	li	a1,1\n  48:	460d                	li	a2,3\n  4a:	4689                	li	a3,2\n  4c:	0544b823          	sd	s4,80(s1)\n  50:	9f82                	jalr	t6\n  52:	8faa                	mv	t6,a0\n  54:	6082                	ld	ra,0(sp)\n  56:	0141                	addi	sp,sp,16\n  58:	001fff13          	andi	t5,t6,1\n  5c:	000f1463          	bnez	t5,0x64\n  60:	857e                	mv	a0,t6\n  62:	8082                	ret\n  64:	0504ba03          	ld	s4,80(s1)\n  68:	03093a83          	ld	s5,48(s2)\n  6c:	ffefff93          	andi	t6,t6,-2\n  70:	8f82                	jr	t6">>,
     ?assertStream(riscv64, Dump, ?BACKEND:stream(State1)).
 
 call_ext_only_direct_test() ->
@@ -494,7 +495,7 @@ call_ext_only_direct_test() ->
     ),
     State1 = ?BACKEND:call_ext_last_direct(State0, 7, 3, -1, [ctx, jit_state, 0, 1, 3, -1]),
     Dump =
-        <<"   0:	00093f03          	ld	t5,0(s2)\n   4:	080f3f03          	ld	t5,128(t5)\n   8:	070f3f03          	ld	t5,112(t5)\n   c:	000f2e83          	lw	t4,0(t5)\n  10:	ff9e8e13          	addi	t3,t4,-7\n  14:	000e1e63          	bnez	t3,0x30\n  18:	000efe93          	andi	t4,t4,0\n  1c:	9f76                	add	t5,t5,t4\n  1e:	01d93423          	sd	t4,8(s2)\n  22:	008f3e83          	ld	t4,8(t5)\n  26:	010f3f03          	ld	t5,16(t5)\n  2a:	01d93023          	sd	t4,0(s2)\n  2e:	8f02                	jr	t5\n  30:	03800f93          	li	t6,56\n  34:	9fce                	add	t6,t6,s3\n  36:	000fbf83          	ld	t6,0(t6)\n  3a:	1141                	addi	sp,sp,-16\n  3c:	e006                	sd	ra,0(sp)\n  3e:	4501                	li	a0,0\n  40:	4585                	li	a1,1\n  42:	460d                	li	a2,3\n  44:	56fd                	li	a3,-1\n  46:	0544b823          	sd	s4,80(s1)\n  4a:	9f82                	jalr	t6\n  4c:	8faa                	mv	t6,a0\n  4e:	6082                	ld	ra,0(sp)\n  50:	0141                	addi	sp,sp,16\n  52:	001fff13          	andi	t5,t6,1\n  56:	000f1463          	bnez	t5,0x5e\n  5a:	857e                	mv	a0,t6\n  5c:	8082                	ret\n  5e:	0504ba03          	ld	s4,80(s1)\n  62:	ffefff93          	andi	t6,t6,-2\n  66:	8f82                	jr	t6">>,
+        <<"   0:	070abf83          	ld	t6,112(s5)\n   4:	000faf03          	lw	t5,0(t6)\n   8:	ff9f0e93          	addi	t4,t5,-7\n   c:	020e9063          	bnez	t4,0x2c\n  10:	000f7f13          	andi	t5,t5,0\n  14:	9ffa                	add	t6,t6,t5\n  16:	01e93423          	sd	t5,8(s2)\n  1a:	008fbf03          	ld	t5,8(t6)\n  1e:	010fbf83          	ld	t6,16(t6)\n  22:	01e93023          	sd	t5,0(s2)\n  26:	080f3a83          	ld	s5,128(t5)\n  2a:	8f82                	jr	t6\n  2c:	03800f93          	li	t6,56\n  30:	9fce                	add	t6,t6,s3\n  32:	000fbf83          	ld	t6,0(t6)\n  36:	1141                	addi	sp,sp,-16\n  38:	e006                	sd	ra,0(sp)\n  3a:	4501                	li	a0,0\n  3c:	4585                	li	a1,1\n  3e:	460d                	li	a2,3\n  40:	56fd                	li	a3,-1\n  42:	0544b823          	sd	s4,80(s1)\n  46:	9f82                	jalr	t6\n  48:	8faa                	mv	t6,a0\n  4a:	6082                	ld	ra,0(sp)\n  4c:	0141                	addi	sp,sp,16\n  4e:	001fff13          	andi	t5,t6,1\n  52:	000f1463          	bnez	t5,0x5a\n  56:	857e                	mv	a0,t6\n  58:	8082                	ret\n  5a:	0504ba03          	ld	s4,80(s1)\n  5e:	03093a83          	ld	s5,48(s2)\n  62:	ffefff93          	andi	t6,t6,-2\n  66:	8f82                	jr	t6">>,
     ?assertStream(riscv64, Dump, ?BACKEND:stream(State1)).
 
 call_ext_with_cp_direct_test() ->
@@ -504,7 +505,7 @@ call_ext_with_cp_direct_test() ->
     ),
     State1 = ?BACKEND:call_ext_with_cp_direct(State0, 7, 3, [ctx, jit_state, 0, 1, 3, -2]),
     Dump =
-        <<"   0:	00093f03          	ld	t5,0(s2)\n   4:	000f2f03          	lw	t5,0(t5)\n   8:	0f62                	slli	t5,t5,0x18\n   a:	22800f93          	li	t6,552\n   e:	00000013          	nop\n  12:	01ff6f33          	or	t5,t5,t6\n  16:	0fe4b023          	sd	t5,224(s1)\n  1a:	00093f03          	ld	t5,0(s2)\n  1e:	080f3f03          	ld	t5,128(t5)\n  22:	070f3f03          	ld	t5,112(t5)\n  26:	000f2e83          	lw	t4,0(t5)\n  2a:	ff9e8e13          	addi	t3,t4,-7\n  2e:	000e1e63          	bnez	t3,0x4a\n  32:	000efe93          	andi	t4,t4,0\n  36:	9f76                	add	t5,t5,t4\n  38:	01d93423          	sd	t4,8(s2)\n  3c:	008f3e83          	ld	t4,8(t5)\n  40:	010f3f03          	ld	t5,16(t5)\n  44:	01d93023          	sd	t4,0(s2)\n  48:	8f02                	jr	t5\n  4a:	03800f93          	li	t6,56\n  4e:	9fce                	add	t6,t6,s3\n  50:	000fbf83          	ld	t6,0(t6)\n  54:	1141                	addi	sp,sp,-16\n  56:	e006                	sd	ra,0(sp)\n  58:	4501                	li	a0,0\n  5a:	4585                	li	a1,1\n  5c:	460d                	li	a2,3\n  5e:	56f9                	li	a3,-2\n  60:	0544b823          	sd	s4,80(s1)\n  64:	9f82                	jalr	t6\n  66:	8faa                	mv	t6,a0\n  68:	6082                	ld	ra,0(sp)\n  6a:	0141                	addi	sp,sp,16\n  6c:	001fff13          	andi	t5,t6,1\n  70:	000f1463          	bnez	t5,0x78\n  74:	857e                	mv	a0,t6\n  76:	8082                	ret\n  78:	0504ba03          	ld	s4,80(s1)\n  7c:	ffdf8f13          	addi	t5,t6,-3\n  80:	000f0563          	beqz	t5,0x8a\n  84:	ffefff93          	andi	t6,t6,-2\n  88:	8f82                	jr	t6">>,
+        <<"   0:	00093f03          	ld	t5,0(s2)\n   4:	000f2f03          	lw	t5,0(t5)\n   8:	0f62                	slli	t5,t5,0x18\n   a:	22800f93          	li	t6,552\n   e:	00000013          	nop\n  12:	01ff6f33          	or	t5,t5,t6\n  16:	0fe4b023          	sd	t5,224(s1)\n  1a:	070abf83          	ld	t6,112(s5)\n  1e:	000faf03          	lw	t5,0(t6)\n  22:	ff9f0e93          	addi	t4,t5,-7\n  26:	020e9063          	bnez	t4,0x46\n  2a:	000f7f13          	andi	t5,t5,0\n  2e:	9ffa                	add	t6,t6,t5\n  30:	01e93423          	sd	t5,8(s2)\n  34:	008fbf03          	ld	t5,8(t6)\n  38:	010fbf83          	ld	t6,16(t6)\n  3c:	01e93023          	sd	t5,0(s2)\n  40:	080f3a83          	ld	s5,128(t5)\n  44:	8f82                	jr	t6\n  46:	03800f93          	li	t6,56\n  4a:	9fce                	add	t6,t6,s3\n  4c:	000fbf83          	ld	t6,0(t6)\n  50:	1141                	addi	sp,sp,-16\n  52:	e006                	sd	ra,0(sp)\n  54:	4501                	li	a0,0\n  56:	4585                	li	a1,1\n  58:	460d                	li	a2,3\n  5a:	56f9                	li	a3,-2\n  5c:	0544b823          	sd	s4,80(s1)\n  60:	9f82                	jalr	t6\n  62:	8faa                	mv	t6,a0\n  64:	6082                	ld	ra,0(sp)\n  66:	0141                	addi	sp,sp,16\n  68:	001fff13          	andi	t5,t6,1\n  6c:	000f1463          	bnez	t5,0x74\n  70:	857e                	mv	a0,t6\n  72:	8082                	ret\n  74:	0504ba03          	ld	s4,80(s1)\n  78:	ffdf8f13          	addi	t5,t6,-3\n  7c:	000f0763          	beqz	t5,0x8a\n  80:	03093a83          	ld	s5,48(s2)\n  84:	ffefff93          	andi	t6,t6,-2\n  88:	8f82                	jr	t6">>,
     ?assertStream(riscv64, Dump, ?BACKEND:stream(State1)).
 
 call_fun_with_cp_direct_test() ->
@@ -512,7 +513,7 @@ call_fun_with_cp_direct_test() ->
     {State1, Reg} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
     State2 = ?BACKEND:call_fun_with_cp_direct(State1, 7, [ctx, jit_state, 0, {free, Reg}, 1]),
     Dump =
-        <<"   0:	0584bf83          	ld	t6,88(s1)\n   4:	00093e83          	ld	t4,0(s2)\n   8:	000eae83          	lw	t4,0(t4)\n   c:	0ee2                	slli	t4,t4,0x18\n   e:	15000f13          	li	t5,336\n  12:	00000013          	nop\n  16:	01eeeeb3          	or	t4,t4,t5\n  1a:	0fd4b023          	sd	t4,224(s1)\n  1e:	03800f13          	li	t5,56\n  22:	9f4e                	add	t5,t5,s3\n  24:	000f3f03          	ld	t5,0(t5)\n  28:	1141                	addi	sp,sp,-16\n  2a:	e006                	sd	ra,0(sp)\n  2c:	4501                	li	a0,0\n  2e:	85fe                	mv	a1,t6\n  30:	4605                	li	a2,1\n  32:	0544b823          	sd	s4,80(s1)\n  36:	9f02                	jalr	t5\n  38:	8f2a                	mv	t5,a0\n  3a:	6082                	ld	ra,0(sp)\n  3c:	0141                	addi	sp,sp,16\n  3e:	001f7f93          	andi	t6,t5,1\n  42:	000f9463          	bnez	t6,0x4a\n  46:	857a                	mv	a0,t5\n  48:	8082                	ret\n  4a:	0504ba03          	ld	s4,80(s1)\n  4e:	ffef7f13          	andi	t5,t5,-2\n  52:	8f02                	jr	t5">>,
+        <<"   0:	0584bf83          	ld	t6,88(s1)\n   4:	00093e83          	ld	t4,0(s2)\n   8:	000eae83          	lw	t4,0(t4)\n   c:	0ee2                	slli	t4,t4,0x18\n   e:	16000f13          	li	t5,352\n  12:	00000013          	nop\n  16:	01eeeeb3          	or	t4,t4,t5\n  1a:	0fd4b023          	sd	t4,224(s1)\n  1e:	03800f13          	li	t5,56\n  22:	9f4e                	add	t5,t5,s3\n  24:	000f3f03          	ld	t5,0(t5)\n  28:	1141                	addi	sp,sp,-16\n  2a:	e006                	sd	ra,0(sp)\n  2c:	4501                	li	a0,0\n  2e:	85fe                	mv	a1,t6\n  30:	4605                	li	a2,1\n  32:	0544b823          	sd	s4,80(s1)\n  36:	9f02                	jalr	t5\n  38:	8f2a                	mv	t5,a0\n  3a:	6082                	ld	ra,0(sp)\n  3c:	0141                	addi	sp,sp,16\n  3e:	001f7f93          	andi	t6,t5,1\n  42:	000f9463          	bnez	t6,0x4a\n  46:	857a                	mv	a0,t5\n  48:	8082                	ret\n  4a:	0504ba03          	ld	s4,80(s1)\n  4e:	03093a83          	ld	s5,48(s2)\n  52:	ffef7f13          	andi	t5,t5,-2\n  56:	8f02                	jr	t5">>,
     ?assertStream(riscv64, Dump, ?BACKEND:stream(State2)).
 
 get_list_head_tail_test() ->
@@ -4392,46 +4393,36 @@ module_constants_test_() ->
     [
         {"atom", fun() ->
             Dump = <<
-                "   0:	00093f83          	ld	t6,0(s2)\n"
-                "   4:	080fbf83          	ld	t6,128(t6)\n"
-                "   8:	00cfef83          	lwu	t6,12(t6)"
+                "   0:	00caef83          	lwu	t6,12(s5)"
             >>,
             ?assertStream(riscv64, Dump, constant_code(get_module_atom_term, 3))
         end},
         {"far atom", fun() ->
             Dump = <<
-                "   0:	00093f83          	ld	t6,0(s2)\n"
-                "   4:	080fbf83          	ld	t6,128(t6)\n"
-                "   8:	6f05                	lui	t5,0x1\n"
-                "   a:	9ffa                	add	t6,t6,t5\n"
-                "   c:	fa0fef83          	lwu	t6,-96(t6)"
+                "   0:	6f85                	lui	t6,0x1\n"
+                "   2:	9fd6                	add	t6,t6,s5\n"
+                "   4:	fa0fef83          	lwu	t6,-96(t6) # 0xfa0"
             >>,
             ?assertStream(riscv64, Dump, constant_code(get_module_atom_term, 1000))
         end},
         {"literal", fun() ->
             Dump = <<
-                "   0:	00093f83          	ld	t6,0(s2)\n"
-                "   4:	080fbf83          	ld	t6,128(t6)\n"
-                "   8:	158fbf83          	ld	t6,344(t6)"
+                "   0:	158abf83          	ld	t6,344(s5)"
             >>,
             ?assertStream(riscv64, Dump, constant_code(get_module_literal_if_loaded, 2))
         end},
         {"far literal", fun() ->
             Dump = <<
-                "   0:	00093f83          	ld	t6,0(s2)\n"
-                "   4:	080fbf83          	ld	t6,128(t6)\n"
-                "   8:	6f29                	lui	t5,0xa\n"
-                "   a:	9ffa                	add	t6,t6,t5\n"
-                "   c:	d88fbf83          	ld	t6,-632(t6)"
+                "   0:	6fa9                	lui	t6,0xa\n"
+                "   2:	9fd6                	add	t6,t6,s5\n"
+                "   4:	d88fbf83          	ld	t6,-632(t6) # 0x9d88"
             >>,
             ?assertStream(riscv64, Dump, constant_code(get_module_literal_if_loaded, 5000))
         end},
         {"imported BIF", fun() ->
             Dump = <<
-                "   0:	00093f83          	ld	t6,0(s2)\n"
-                "   4:	080fbf83          	ld	t6,128(t6)\n"
-                "   8:	070fbf83          	ld	t6,112(t6)\n"
-                "   c:	008fbf83          	ld	t6,8(t6)"
+                "   0:	070abf83          	ld	t6,112(s5)\n"
+                "   4:	008fbf83          	ld	t6,8(t6)"
             >>,
             ?assertStream(riscv64, Dump, constant_code(move_imported_bif_to_native_register, 3))
         end}

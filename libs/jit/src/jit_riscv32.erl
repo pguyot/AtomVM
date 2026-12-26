@@ -273,8 +273,9 @@
 % Context offsets (32-bit architecture)
 % ctx->e is 0x28
 % ctx->x is 0x2C
-%% Pinned-register convention: ctx, jit_state, the primitives table and
-%% ctx->e live in callee-saved registers, seeded once per C->native crossing
+%% Pinned-register convention: ctx, jit_state, the primitives table,
+%% ctx->e and the address of the constants of the module live in callee-saved
+%% registers, seeded once per C->native crossing
 %% by the dispatch loop (opcodesswitch.h). C primitives preserve them per
 %% the RISC-V ABI, so generated code never saves, restores or reloads them
 %% around calls; a0/a1/a2 become scratch. ctx takes s1 (x9), the only
@@ -288,6 +289,10 @@
 %% every C call and reloaded after calls that return, except around
 %% primitives listed in jit_prim_pure.hrl.
 -define(E_REG, s4).
+%% Constants of the module that runs, see jit_constants.erl: jit_state->module
+%% never changes without it. C returns the address with an entry point, in
+%% jit_state->constants.
+-define(CONSTANTS_REG, s5).
 %% ctx->heap.heap_ptr, for inline bump allocation.
 -define(HEAP_PTR_OFFSET, 16#C).
 %% ctx->heap_slack_limit, for test_heap (offset asserted in jit.c).
@@ -304,6 +309,7 @@
 -define(JITSTATE_MODULE_OFFSET, 0).
 -define(JITSTATE_CONTINUATION_OFFSET, 16#4).
 -define(JITSTATE_REDUCTIONCOUNT_OFFSET, 16#8).
+-define(JITSTATE_CONSTANTS_OFFSET, 16#18).
 -define(PRIMITIVE(N), {?NATIVE_INTERFACE_REG, N * 4}).
 -define(MODULE_INDEX(ModuleReg), {ModuleReg, 0}).
 -define(MODULE_CATCH_LABELS_BASE_OFFSET, 4).

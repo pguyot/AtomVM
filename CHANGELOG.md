@@ -236,6 +236,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   block of memory: an atom takes three instructions instead of five on aarch64 and two instead of
   five on arm32, and all backends now load literals and the functions of BIFs without calling the
   runtime. A module takes 4 bytes less of RAM per literal on 32-bit systems, and 12 less on 64-bit ones
+- The riscv32 and riscv64 JIT backends keep the address of this block in a register, so that they
+  read an atom, an imported function or a literal with a single instruction
 - The aarch64 JIT reads the operands of tests and computes new terms in the registers of `x0` to
   `x3`, and no longer copies them from or to other registers. It also reads tuples and headers
   without clearing the tag of their pointer first. Native code is 1.4% smaller

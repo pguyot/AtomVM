@@ -336,6 +336,9 @@ _Static_assert(offsetof(JITState, dispatcher_ret) == 0x30,
 
 // Offset of the terms of the atoms, the imported functions and the literals
 _Static_assert(offsetof(Module, constants) == 0x80, "module->constants is 0x80 in jit/src/jit_{aarch64,x86_64,riscv64}.erl");
+#ifdef JIT_STATE_HAS_CONSTANTS
+_Static_assert(offsetof(JITState, constants) == 0x30, "jit_state->constants is 0x30 in jit/src/jit_riscv64.erl");
+#endif
 // Offsets for the resolved call_ext fast path.
 _Static_assert(offsetof(struct ModuleFunction, target) == 0x8, "module_function->target is 0x8 in jit/src/jit_{aarch64,riscv64}.erl");
 _Static_assert(offsetof(struct ModuleFunction, entry_point) == 0x10, "module_function->entry_point is 0x10 in jit/src/jit_{aarch64,riscv64}.erl");
@@ -401,7 +404,7 @@ _Static_assert(offsetof(Module, constants) == 0x44, "module->constants is 0x44 i
 #if JIT_ARCH_TARGET == JIT_ARCH_XTENSA
 _Static_assert(offsetof(JITState, constants) == 0x1C, "jit_state->constants is 0x1C in jit/src/jit_xtensa.erl");
 #else
-_Static_assert(offsetof(JITState, constants) == 0x18, "jit_state->constants is 0x18 in jit/src/jit_{arm32,armv6m,wasm32}.erl");
+_Static_assert(offsetof(JITState, constants) == 0x18, "jit_state->constants is 0x18 in jit/src/jit_{arm32,armv6m,riscv32,wasm32}.erl");
 #endif
 #endif
 // Offsets for the inline resolved call_ext fast path.
@@ -2157,6 +2160,9 @@ static inline uintptr_t jit_direct_continuation(Context *ctx, JITState *jit_stat
             jit_state->continuation_via_dispatcher = false;
             return (uintptr_t) result;
         }
+#ifdef JIT_STATE_HAS_CONSTANTS
+        assert(jit_state->constants == jit_state->module->constants);
+#endif
         return JIT_DIRECT_TAGGED(jit_state, jit_state->continuation);
     }
 #endif
