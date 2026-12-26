@@ -134,6 +134,9 @@
     read_avail_heap_memory/1,
     allocate_frame_fast/2,
     push_frame/2,
+    try_push_frame/3,
+    undo_push_frame/2,
+    store_continuation/2,
     store_y_registers/3,
     load_y_registers/3,
     shift_right_arith/3,
@@ -348,6 +351,7 @@
     | {'(bool)', maybe_free_aarch64_register(), '!=', false}
     | {'(unsigned)', maybe_free_aarch64_register(), '<', aarch64_register()}
     | {{free, aarch64_register()}, '(uint)>=', heap_slack_limit}
+    | frame_overlaps_heap
     | {maybe_free_aarch64_register(), '&', non_neg_integer(), '!=', integer()}
     | {{free, aarch64_register()}, '==', {free, aarch64_register()}}.
 
@@ -2105,6 +2109,15 @@ if_else_block_general(
 %% pass), so the marker carries no information here: strip it.
 if_block_cond(State0, {'(wide)', Cond}) ->
     if_block_cond(State0, Cond);
+if_block_cond(
+    #state{stream_module = StreamModule, stream = Stream0} = State0, frame_overlaps_heap
+) ->
+    %% See try_push_frame/3. Both registers are pinned: there is none to free.
+    I1 = jit_aarch64_asm:cmp(?E_REG, ?HP_REG),
+    % cs (aka hs) = carry set = greater than or equal, unsigned
+    I2 = jit_aarch64_asm:bcc(cs, 0),
+    Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary>>),
+    {State0#state{stream = Stream1}, cs, byte_size(I1)};
 if_block_cond(
     #state{stream_module = StreamModule, stream = Stream0} = State0, {RegOrTuple, '<', 0}
 ) ->
@@ -5516,6 +5529,24 @@ allocate_frame_fast(#state{stream_module = StreamModule, stream = Stream0} = Sta
 push_frame(#state{stream_module = StreamModule, stream = Stream0} = State, StackNeed) ->
     I = jit_aarch64_asm:sub(?E_REG, ?E_REG, (StackNeed + 1) * ?WORD_SIZE),
     set_frame_state(State#state{stream = StreamModule:append(Stream0, I)}, framed).
+
+%% Push a stack frame, without storing lr, and branch to Cold if it overlaps the
+%% heap. The code at Cold must start with undo_push_frame/2: until then e is below hp,
+%% and nothing but this branch may see it.
+-spec try_push_frame(state(), non_neg_integer(), reference()) -> state().
+try_push_frame(State0, StackNeed, Cold) ->
+    State1 = push_frame(State0, StackNeed),
+    jump_to_label_cond(State1, frame_overlaps_heap, Cold).
+
+%% Pop the frame that try_push_frame/3 pushed, before anything else.
+-spec undo_push_frame(state(), non_neg_integer()) -> state().
+undo_push_frame(State, StackNeed) ->
+    append_code(State, jit_aarch64_asm:add(?E_REG, ?E_REG, (StackNeed + 1) * ?WORD_SIZE)).
+
+%% Store lr to its slot in the frame that has just been pushed.
+-spec store_continuation(state(), non_neg_integer()) -> state().
+store_continuation(State, StackNeed) ->
+    append_code(State, jit_aarch64_asm:str(?LR_REG, {?E_REG, StackNeed * ?WORD_SIZE})).
 
 %%-----------------------------------------------------------------------------
 %% @doc Store to several y registers, two of them with each instruction if they are
