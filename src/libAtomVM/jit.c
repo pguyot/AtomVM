@@ -224,19 +224,22 @@ _Static_assert(offsetof(Context, heap.heap_end) == 0x20,
     "heap_end is at ctx+0x20 in 64-bit jit backends");
 _Static_assert(offsetof(Context, heap_slack_limit) == 0x1A0,
     "heap_slack_limit is at ctx+0x1A0 in 64-bit jit backends");
-#if JIT_ARCH_TARGET != JIT_ARCH_XTENSA
+#ifndef JIT_CONSTANTS_BEFORE_CODE
 _Static_assert(offsetof(struct JITState, cp_base) == 0x28,
-    "cp_base is at jit_state+0x28 in 64-bit jit backends");
+    "cp_base is at jit_state+0x28 in jit/src/jit_riscv64.erl");
 #endif
 #endif
 
 // Keep jit_state->cp_base and jit_state->constants in sync with
 // jit_state->module wherever the executing module changes; generated code
-// builds cp values from the first one and reads the second one.
+// builds cp values from the first one and reads the second one. With
+// JIT_CONSTANTS_BEFORE_CODE it has both at a constant distance.
 static inline void jit_state_set_module(JITState *jit_state, Module *mod)
 {
     jit_state->module = mod;
+#ifndef JIT_CONSTANTS_BEFORE_CODE
     jit_state->cp_base = module_cp_base(mod);
+#endif
 #ifdef JIT_STATE_HAS_CONSTANTS
     jit_state->constants = mod->constants;
 #endif
@@ -347,6 +350,10 @@ _Static_assert(offsetof(JITState, constants) == 0x30, "jit_state->constants is 0
 #ifdef JIT_CONSTANTS_BEFORE_CODE
 // Between the constants of a module and its code
 _Static_assert(sizeof(struct NativeCodeMapHeader) == 16, "NATIVE_CODE_MAP_HEADER_SIZE is 16 in jit/src/jit_constants.erl");
+_Static_assert(sizeof(struct ModuleCodeConstants) == 24, "MODULE_CODE_CONSTANTS_SIZE is 24 in jit/src/jit_constants.erl");
+_Static_assert(offsetof(struct ModuleCodeConstants, catch_labels_base) == 0, "catch_labels_base is the first one in jit/src/jit_constants.erl");
+_Static_assert(offsetof(struct ModuleCodeConstants, module) == 8, "module is the second one in jit/src/jit_constants.erl");
+_Static_assert(offsetof(struct ModuleCodeConstants, cp_base) == 16, "cp_base is the third one in jit/src/jit_constants.erl");
 #endif
 // Offsets for the resolved call_ext fast path.
 _Static_assert(offsetof(struct ModuleFunction, target) == 0x8, "module_function->target is 0x8 in jit/src/jit_{aarch64,riscv64}.erl");

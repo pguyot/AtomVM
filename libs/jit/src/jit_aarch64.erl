@@ -400,15 +400,11 @@
 -define(JITSTATE_MODULE, {?JITSTATE_REG, 0}).
 -define(JITSTATE_CONTINUATION, {?JITSTATE_REG, 16#8}).
 -define(JITSTATE_REDUCTIONCOUNT, {?JITSTATE_REG, 16#10}).
-%% module_index << 24, maintained by jit_state_set_module in jit.c
-%% (_Static_assert pins the offset).
--define(JITSTATE_CPBASE, {?JITSTATE_REG, 16#28}).
 %% Dispatcher return address, stored by the scheduler loop's native-entry
 %% asm block once per crossing. What leaves generated code for good loads lr
 %% from here first (see ?LR_REG).
 -define(JITSTATE_DISPATCHER_RET, {?JITSTATE_REG, 16#30}).
 -define(PRIMITIVE(N), {?NATIVE_INTERFACE_REG, N * ?WORD_SIZE}).
--define(MODULE_CATCH_LABELS_BASE(ModuleReg), {ModuleReg, 4}).
 % module->native_code (see _Static_assert in jit.c); used by the inline
 % cross-module return fast path.
 -define(MODULE_NATIVE_CODE, 16#78).
@@ -1987,8 +1983,6 @@ emit_return_to_encoded_stub(State) ->
     [Reg, ModReg, TargetReg | _] = mask_to_list(jit_regs:available_regs(Regs0)),
     Switch = <<
         (jit_aarch64_asm:str(ModReg, ?JITSTATE_MODULE))/binary,
-        (jit_aarch64_asm:and_(Reg, ?LR_REG, bnot 16#FFFFFF))/binary,
-        (jit_aarch64_asm:str(Reg, ?JITSTATE_CPBASE))/binary,
         (jit_aarch64_asm:ubfx(Reg, ?LR_REG, 2, 22))/binary,
         (jit_aarch64_asm:add(TargetReg, TargetReg, Reg))/binary,
         (jit_aarch64_asm:br(TargetReg))/binary
@@ -2011,10 +2005,14 @@ emit_return_to_encoded_stub(State) ->
 %% is called that will return there: replace the address of an instruction of
 %% this one by the module and the offset. This is cp_encode() in module.h.
 encode_lr_code(State, Offset, Temp1, Temp2) ->
+    CodeStart = code_start_code(State, Offset + 4, Temp1),
+    CpBase = load_module_constant_code(
+        State, Offset + 4 + byte_size(CodeStart) + 4, ldr, Temp2, cp_base
+    ),
     Encode = <<
-        (code_start_code(State, Offset + 4, Temp1))/binary,
+        CodeStart/binary,
         (jit_aarch64_asm:sub(Temp1, ?LR_REG, Temp1))/binary,
-        (jit_aarch64_asm:ldr(Temp2, ?JITSTATE_CPBASE))/binary,
+        CpBase/binary,
         (jit_aarch64_asm:add(?LR_REG, Temp2, Temp1, {lsl, 2}))/binary
     >>,
     <<(jit_aarch64_asm:tbnz(?LR_REG, 63, 4 + byte_size(Encode)))/binary, Encode/binary>>.
@@ -4306,9 +4304,10 @@ get_module_catch_labels_base(
     #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State
 ) ->
     Reg = first_avail(jit_regs:available_regs(Regs0)),
-    I1 = jit_aarch64_asm:ldr(Reg, ?JITSTATE_MODULE),
-    I2 = jit_aarch64_asm:ldr_w(Reg, ?MODULE_CATCH_LABELS_BASE(Reg)),
-    Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary>>),
+    Code = load_module_constant_code(
+        State, StreamModule:offset(Stream0), ldr_w, Reg, catch_labels_base
+    ),
+    Stream1 = StreamModule:append(Stream0, Code),
     Regs1 = jit_regs:set_contents(Regs0, Reg, catch_labels_base),
     {State#state{stream = Stream1, regs = jit_regs:alloc_reg(Regs1, reg_bit(Reg))}, Reg}.
 
@@ -4318,19 +4317,27 @@ get_module_catch_labels_base(
 %%
 %% The block is just before the code (see jit_constants:code_offset/1).
 load_constant_code(
-    #state{
-        stream_module = StreamModule,
-        stream = Stream,
-        offset = CodeOffset,
-        constants_counts = Counts
-    },
+    #state{stream_module = StreamModule, stream = Stream, constants_counts = Counts} = State,
     Load,
     Reg,
     Offset
 ) ->
-    %% Both from the start of the code
-    PC = StreamModule:offset(Stream) - CodeOffset,
-    Target = jit_constants:code_offset(Counts) + Offset,
+    load_before_code_code(
+        State,
+        StreamModule:offset(Stream),
+        Load,
+        Reg,
+        jit_constants:code_offset(Counts) + Offset
+    ).
+
+%% @private Code that loads what the loader knows of the module (see
+%% jit_constants:module_offset/1) to Reg. This code must be at StreamOffset.
+load_module_constant_code(State, StreamOffset, Load, Reg, Constant) ->
+    load_before_code_code(State, StreamOffset, Load, Reg, jit_constants:module_offset(Constant)).
+
+%% @private Target is relative to the start of the code
+load_before_code_code(#state{offset = CodeOffset}, StreamOffset, Load, Reg, Target) ->
+    PC = StreamOffset - CodeOffset,
     case Target - PC of
         Rel when Rel >= -1048576, Load =:= ldr ->
             jit_aarch64_asm:ldr_literal(Reg, Rel);
@@ -5793,18 +5800,6 @@ dispatch_result_code(ResultReg, CanReturn) ->
     >>.
 
 %% @private
-%% The code that makes a module the current one, given its address in ModReg:
-%% jit_state_set_module in jit.c, with CP_ENCODED of module.h.
-set_module_code(ModReg, Temp) ->
-    <<
-        (jit_aarch64_asm:str(ModReg, ?JITSTATE_MODULE))/binary,
-        (jit_aarch64_asm:ldr_w(Temp, {ModReg, 0}))/binary,
-        (jit_aarch64_asm:lsl(Temp, Temp, 24))/binary,
-        (jit_aarch64_asm:orr(Temp, Temp, 1 bsl 63))/binary,
-        (jit_aarch64_asm:str(Temp, ?JITSTATE_CPBASE))/binary
-    >>.
-
-%% @private
 %% The inline local-fun resolve; every branch to the slow path targets the first
 %% instruction after this block. Instruction indices in the comments drive the
 %% branch displacements — keep them in sync.
@@ -5812,8 +5807,8 @@ emit_call_fun_fast_path(State0, FunReg, ArgsCount, T0, T1, T2, T3, T4, T5, T6) -
     #state{stream_module = StreamModule, stream = Stream0} = State0,
     NWords =
         case ArgsCount < ?X_HOME_COUNT of
-            true -> 43;
-            false -> 41
+            true -> 39;
+            false -> 37
         end,
     Slow = fun(Idx) -> (NWords - Idx) * 4 end,
     Code = <<
@@ -5875,9 +5870,9 @@ emit_call_fun_fast_path(State0, FunReg, ArgsCount, T0, T1, T2, T3, T4, T5, T6) -
             false ->
                 <<>>
         end)/binary,
-        % 34-38: make it the current module
-        (set_module_code(T3, T2))/binary,
-        % 39-40: branch to the callee's jump-table entry (4 bytes per label)
+        % 34: make it the current module
+        (jit_aarch64_asm:str(T3, ?JITSTATE_MODULE))/binary,
+        % 35-36: branch to the callee's jump-table entry (4 bytes per label)
         (jit_aarch64_asm:add(T4, T4, T5, {lsl, 2}))/binary,
         (jit_aarch64_asm:br(T4))/binary
     >>,
@@ -5982,20 +5977,23 @@ rewrite_resume_offset(
 %% Returns the location to rewrite with rewrite_cp_offset/3.
 emit_call_ext_fast_path(State0, Index, T1, T2, T3) ->
     #state{stream_module = StreamModule, stream = Stream0} = State0,
-    {CpCode, CpRewriteDelta, CpRewriteSize} = set_cp_code(State0),
+    LoadFunc = load_imported_function_code(State0, T1, Index),
+    CheckSize = byte_size(LoadFunc) + 3 * 4,
+    CpOffset = StreamModule:offset(Stream0) + CheckSize,
+    {CpCode, CpRewriteDelta, CpRewriteSize} = set_cp_code(State0, CpOffset),
     Call = <<
         % clear any stale continuation, like the *_direct C wrappers
         (jit_aarch64_asm:str(xzr, ?JITSTATE_CONTINUATION))/binary,
         % target Module* and native entry point
         (jit_aarch64_asm:ldp(T3, T1, {T1, 8}))/binary,
         % make it the current module
-        (set_module_code(T3, T2))/binary,
+        (jit_aarch64_asm:str(T3, ?JITSTATE_MODULE))/binary,
         % branch to the callee's native entry
         (jit_aarch64_asm:br(T1))/binary
     >>,
     Check = <<
         % func, a constant of the module
-        (load_imported_function_code(State0, T1, Index))/binary,
+        LoadFunc/binary,
         % func->type must be ModuleNativeFunction (7). The acquire load
         % pairs with the release store of the in-place
         % ModuleFunction -> ModuleNativeFunction upgrade in jit.c: seeing the
@@ -6004,8 +6002,8 @@ emit_call_ext_fast_path(State0, Index, T1, T2, T3) ->
         (jit_aarch64_asm:cmp_w(T2, 7))/binary,
         (jit_aarch64_asm:bcc(ne, 4 + byte_size(CpCode) + byte_size(Call)))/binary
     >>,
-    CpRewriteOffset = StreamModule:offset(Stream0) + byte_size(Check) + CpRewriteDelta,
-    %% cp_base is still the one of this module when cp is set
+    CheckSize = byte_size(Check),
+    CpRewriteOffset = CpOffset + CpRewriteDelta,
     Stream1 = StreamModule:append(Stream0, <<Check/binary, CpCode/binary, Call/binary>>),
     {State0#state{stream = Stream1}, {CpRewriteOffset, CpRewriteSize}}.
 
@@ -6056,7 +6054,7 @@ emit_call_ext_last_fast_path(State0, Index, NWords, T1, T2, T3) ->
         EncodeLR/binary,
         % target Module* and native entry; make it the current module
         (jit_aarch64_asm:ldp(T3, T1, {T1, 8}))/binary,
-        (set_module_code(T3, T2))/binary,
+        (jit_aarch64_asm:str(T3, ?JITSTATE_MODULE))/binary,
         (jit_aarch64_asm:br(T1))/binary
     >>,
     Check = <<
@@ -6115,19 +6113,20 @@ call_primitive_direct(State0, Primitive, Args) ->
 %% the function, which has a stack frame, but the one of what it calls.
 -spec set_cp(state()) -> {state(), non_neg_integer(), 4 | 8}.
 set_cp(#state{stream_module = StreamModule, stream = Stream0} = State0) ->
-    {Code, RewriteDelta, RewriteSize} = set_cp_code(State0),
-    RewriteOffset = StreamModule:offset(Stream0) + RewriteDelta,
+    Offset = StreamModule:offset(Stream0),
+    {Code, RewriteDelta, RewriteSize} = set_cp_code(State0, Offset),
+    RewriteOffset = Offset + RewriteDelta,
     Stream1 = StreamModule:append(Stream0, Code),
     {State0#state{stream = Stream1, lr = live}, RewriteOffset, RewriteSize}.
 
 %% @private
-%% Code that sets lr, with the location (in this code) and the size of what
-%% rewrite_cp_offset/3 rewrites.
--spec set_cp_code(state()) -> {binary(), non_neg_integer(), 4 | 8}.
-set_cp_code(#state{stream_module = StreamModule, stream = Stream0}) ->
-    % lr = jit_state->cp_base (module_index << 24) | (return offset << 2);
-    % the offset is added once the return point is known.
-    I1 = jit_aarch64_asm:ldr(?LR_REG, ?JITSTATE_CPBASE),
+%% Code that sets lr, to be at Offset, with the location (in this code) and the
+%% size of what rewrite_cp_offset/3 rewrites.
+-spec set_cp_code(state(), non_neg_integer()) -> {binary(), non_neg_integer(), 4 | 8}.
+set_cp_code(State, Offset) ->
+    % lr = cp_base (module_index << 24) | (return offset << 2); the offset is
+    % added once the return point is known.
+    I1 = load_module_constant_code(State, Offset, ldr, ?LR_REG, cp_base),
     % The return offset lies past the whole call sequence (pending stores, inline
     % fast paths, argument marshalling, the call itself and its dispatch tail). A
     % single movk encodes 16 bits, i.e. return offsets up to 16383; two
@@ -6136,7 +6135,7 @@ set_cp_code(#state{stream_module = StreamModule, stream = Stream0}) ->
     % between this site and its return point, enforced in rewrite_cp_offset/3.
     Nop = jit_aarch64_asm:nop(),
     Slot =
-        case StreamModule:offset(Stream0) >= 16384 - ?SET_CP_MAX_SEQUENCE of
+        case Offset >= 16384 - ?SET_CP_MAX_SEQUENCE of
             true -> <<Nop/binary, Nop/binary>>;
             false -> Nop
         end,

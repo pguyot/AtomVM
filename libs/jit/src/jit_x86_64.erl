@@ -92,7 +92,6 @@
     move_imported_gcbif_to_native_register/3,
     move_imported_bif_to_native_register/2,
     get_cp_base/1,
-    get_module_index/1,
     get_module_catch_labels_base/1,
     set_constants_counts/2,
     get_module_atom_term/2,
@@ -296,13 +295,7 @@
 -define(JITSTATE_MODULE, {0, ?JITSTATE_REG}).
 -define(JITSTATE_CONTINUATION, {16#8, ?JITSTATE_REG}).
 -define(JITSTATE_REMAINING_REDUCTIONS, {16#10, ?JITSTATE_REG}).
-% jit_state->cp_base: module_index << 24, precomputed by the C side wherever
-% jit_state->module is set (see _Static_assert in jit.c), so building a cp or
-% a catch term is one load instead of load-module/load-index/shift.
--define(JITSTATE_CPBASE, {16#28, ?JITSTATE_REG}).
 -define(PRIMITIVE(N), {N * ?WORD_SIZE, ?NATIVE_INTERFACE_REG}).
--define(MODULE_INDEX(ModuleReg), {0, ModuleReg}).
--define(MODULE_CATCH_LABELS_BASE(ModuleReg), {4, ModuleReg}).
 % module->native_code (see _Static_assert in jit.c); used by the inline
 % cross-module return fast path.
 -define(MODULE_NATIVE_CODE, 16#78).
@@ -1555,7 +1548,7 @@ jcc_rel32(jae, Offset) -> jit_x86_64_asm:jae_rel32(Offset).
 %% @doc Cross-module return fast path: resolve the caller's module from the cp
 %% in CpReg (ctx->global->modules_by_index[cp >> 24], offsets pinned by
 %% _Static_asserts in jit.c), and when it has native code, update
-%% jit_state->module / cp_base and branch straight to native_code + offset --
+%% jit_state->module and branch straight to native_code + offset --
 %% the work PRIM_RETURN does in C, minus the call round trip. Falls through
 %% (with CpReg freed) when the target module has no native code (emulated),
 %% for the caller to emit the C fallback.
@@ -1581,24 +1574,19 @@ return_cross_module(#state{} = StateP, {free, CpReg}) ->
     % ctx->global, then global->modules_by_index (both at offset 0).
     I3 = jit_x86_64_asm:movq({0, ?CTX_REG}, ModReg),
     I4 = jit_x86_64_asm:movq({0, ModReg}, ModReg),
-    % modules_by_index[idx]: scale the index in place, so it also serves as
-    % the cp_base source below (idx << 24 is then idx * 8 << 21).
+    % modules_by_index[idx]
     I5 = jit_x86_64_asm:shlq(3, IdxReg),
     I6 = jit_x86_64_asm:addq(IdxReg, ModReg),
     I7 = jit_x86_64_asm:movq({0, ModReg}, ModReg),
     I8 = jit_x86_64_asm:movq({?MODULE_NATIVE_CODE, ModReg}, TargetReg),
     I9 = jit_x86_64_asm:testq(TargetReg, TargetReg),
-    % jit_state_set_module: module and cp_base (module_index << 24).
     I11 = jit_x86_64_asm:movq(ModReg, ?JITSTATE_MODULE),
-    I12 = jit_x86_64_asm:shlq(21, IdxReg),
-    I13 = jit_x86_64_asm:movq(IdxReg, ?JITSTATE_CPBASE),
     % native_code + ((cp & 0xFFFFFF) >> 2)
-    I14 = jit_x86_64_asm:andq(16#FFFFFF, CpReg),
-    I15 = jit_x86_64_asm:shrq(2, CpReg),
-    I16 = jit_x86_64_asm:addq(CpReg, TargetReg),
-    I17 = jit_x86_64_asm:jmpq({TargetReg}),
-    Tail =
-        <<I11/binary, I12/binary, I13/binary, I14/binary, I15/binary, I16/binary, I17/binary>>,
+    I12 = jit_x86_64_asm:andq(16#FFFFFF, CpReg),
+    I13 = jit_x86_64_asm:shrq(2, CpReg),
+    I14 = jit_x86_64_asm:addq(CpReg, TargetReg),
+    I15 = jit_x86_64_asm:jmpq({TargetReg}),
+    Tail = <<I11/binary, I12/binary, I13/binary, I14/binary, I15/binary>>,
     % No native code (emulated target): fall through to the C fallback.
     I10 = jit_x86_64_asm:jz(byte_size(Tail) + 2),
     Code =
@@ -3910,40 +3898,17 @@ move_imported_bif_to_native_register(
     {State0#state{stream = Stream1, regs = Regs1}, PtrReg}.
 
 %% module_index << 24 (the high half of a cp or a catch term) in a freshly
-%% allocated register: one load of the precomputed jit_state->cp_base.
+%% allocated register, a constant that is just before the code.
 -spec get_cp_base(state()) -> {state(), x86_64_register()}.
 get_cp_base(
     #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State
 ) ->
     Reg = first_avail(jit_regs:available_regs(Regs0)),
-    I1 = jit_x86_64_asm:movq(?JITSTATE_CPBASE, Reg),
+    I1 = load_module_constant_code(State, movq, Reg, cp_base),
     Stream1 = StreamModule:append(Stream0, I1),
     Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
     {
         State#state{stream = Stream1, regs = jit_regs:alloc_reg(Regs1, reg_bit(Reg))},
-        Reg
-    }.
-
-get_module_index(
-    #state{
-        stream_module = StreamModule,
-        stream = Stream0,
-        regs = Regs0
-    } = State
-) ->
-    Avail = jit_regs:available_regs(Regs0),
-    Reg = first_avail(Avail),
-    Bit = reg_bit(Reg),
-    I1 = jit_x86_64_asm:movq(?JITSTATE_MODULE, Reg),
-    I2 = jit_x86_64_asm:movl(?MODULE_INDEX(Reg), Reg),
-    Code = <<I1/binary, I2/binary>>,
-    Stream1 = StreamModule:append(Stream0, Code),
-    Regs1 = jit_regs:set_contents(Regs0, Reg, module_index),
-    {
-        State#state{
-            stream = Stream1,
-            regs = jit_regs:alloc_reg(Regs1, Bit)
-        },
         Reg
     }.
 
@@ -3958,9 +3923,7 @@ get_module_catch_labels_base(
     Avail = jit_regs:available_regs(Regs0),
     Reg = first_avail(Avail),
     Bit = reg_bit(Reg),
-    I1 = jit_x86_64_asm:movq(?JITSTATE_MODULE, Reg),
-    I2 = jit_x86_64_asm:movl(?MODULE_CATCH_LABELS_BASE(Reg), Reg),
-    Code = <<I1/binary, I2/binary>>,
+    Code = load_module_constant_code(State, movl, Reg, catch_labels_base),
     Stream1 = StreamModule:append(Stream0, Code),
     Regs1 = jit_regs:set_contents(Regs0, Reg, catch_labels_base),
     {
@@ -3976,19 +3939,21 @@ get_module_catch_labels_base(
 %% or movl for the 32 bits of an atom.
 %%
 %% The block is just before the code (see jit_constants:code_offset/1).
-load_constant_code(
-    #state{
-        stream_module = StreamModule,
-        stream = Stream,
-        offset = CodeOffset,
-        constants_counts = Counts
-    },
-    Load,
-    Reg,
-    Offset
+load_constant_code(#state{constants_counts = Counts} = State, Load, Reg, Offset) ->
+    load_before_code_code(State, Load, Reg, jit_constants:code_offset(Counts) + Offset).
+
+%% @private Code that loads what the loader knows of the module (see
+%% jit_constants:module_offset/1) to Reg, to be appended to the stream as it is in
+%% State
+load_module_constant_code(State, Load, Reg, Constant) ->
+    load_before_code_code(State, Load, Reg, jit_constants:module_offset(Constant)).
+
+%% @private Target is relative to the start of the code
+load_before_code_code(
+    #state{stream_module = StreamModule, stream = Stream, offset = CodeOffset}, Load, Reg, Target
 ) ->
     %% From the current address
-    Rel = jit_constants:code_offset(Counts) + Offset - (StreamModule:offset(Stream) - CodeOffset),
+    Rel = Target - (StreamModule:offset(Stream) - CodeOffset),
     %% rip is the address of the next instruction. The size of this one does not
     %% depend on the distance.
     Size = byte_size(jit_x86_64_asm:Load({rip, 0}, Reg)),
@@ -4919,9 +4884,6 @@ emit_call_fun_fast_path(State0, FunReg, ArgsCount, T0, T1, T2, T3, T4, T5, T6) -
     SegF = <<
         Copy/binary,
         (jit_x86_64_asm:movq(T3, ?JITSTATE_MODULE))/binary,
-        (jit_x86_64_asm:movl({0, T3}, T2))/binary,
-        (jit_x86_64_asm:shlq(24, T2))/binary,
-        (jit_x86_64_asm:movq(T2, ?JITSTATE_CPBASE))/binary,
         (jit_x86_64_asm:movq(T5, T0))/binary,
         (jit_x86_64_asm:shlq(2, T0))/binary,
         (jit_x86_64_asm:addq(T5, T0))/binary,
@@ -5051,11 +5013,7 @@ call_ext_fast_path_code(State, Index, T1, T2, T3, Extra, ClearCont) ->
         %% target Module* and native entry point
         (jit_x86_64_asm:movq({8, T1}, T3))/binary,
         (jit_x86_64_asm:movq({16, T1}, T1))/binary,
-        %% jit_state_set_module: module + cp_base (module_index << 24)
         (jit_x86_64_asm:movq(T3, ?JITSTATE_MODULE))/binary,
-        (jit_x86_64_asm:movl({0, T3}, T2))/binary,
-        (jit_x86_64_asm:shlq(24, T2))/binary,
-        (jit_x86_64_asm:movq(T2, ?JITSTATE_CPBASE))/binary,
         %% branch to the callee's native entry
         (jit_x86_64_asm:jmpq({T1}))/binary
     >>,
@@ -5154,18 +5112,14 @@ direct_dispatch(
 
 -spec set_cp(state()) -> {state(), non_neg_integer()}.
 set_cp(State0) ->
-    % get module index (dynamically)
-    {#state{stream_module = StreamModule, stream = Stream0} = State1, Reg} = get_module_index(
-        State0
-    ),
+    % module_index << 24
+    {#state{stream_module = StreamModule, stream = Stream0} = State1, Reg} = get_cp_base(State0),
     Offset = StreamModule:offset(Stream0),
-    % build cp with module_index << 24
-    I1 = jit_x86_64_asm:shlq(24, Reg),
     % next part of cp is instruction offset, after the call.
-    {RewriteOffset, I2} = jit_x86_64_asm:orq_rel32(0, Reg),
-    AddrOffset = Offset + byte_size(I1) + RewriteOffset,
-    I3 = jit_x86_64_asm:movq(Reg, ?CP),
-    Code = <<I1/binary, I2/binary, I3/binary>>,
+    {RewriteOffset, I1} = jit_x86_64_asm:orq_rel32(0, Reg),
+    AddrOffset = Offset + RewriteOffset,
+    I2 = jit_x86_64_asm:movq(Reg, ?CP),
+    Code = <<I1/binary, I2/binary>>,
     Stream1 = StreamModule:append(Stream0, Code),
     State2 = State1#state{stream = Stream1},
     State3 = free_native_register(State2, Reg),

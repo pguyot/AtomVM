@@ -1002,6 +1002,11 @@ int globalcontext_insert_module(GlobalContext *global, Module *module)
     module->module_index = module_index;
     module->catch_labels_base = global->catch_labels_count;
     global->catch_labels_count += module->labels_count;
+#ifdef JIT_CONSTANTS_BEFORE_CODE
+    if (module->native_code != NULL) {
+        module_set_code_constants(module, module->native_code);
+    }
+#endif
 #ifdef NATIVE_MODULES_LEVELS
     if (module->native_code != NULL) {
         insert_native_module(global, module);
