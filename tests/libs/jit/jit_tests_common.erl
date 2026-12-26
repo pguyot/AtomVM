@@ -28,6 +28,7 @@
     compile_chunk/2,
     compile_chunk/3,
     compile_chunk/7,
+    compile_chunk/8,
     compile_opcodes/2
 ]).
 
@@ -844,13 +845,38 @@ compile_chunk(Backend, CodeChunk, TypeResolver) ->
         fun(_) -> false end
     ).
 
-%% Compile with all resolvers specified. The code must be the same with a stream
-%% that changes in place, as the one of code that is compiled at run time.
+%% Compile with all resolvers specified but that of records.
 -spec compile_chunk(
     module(), binary(), fun(), fun(), fun(), fun(), fun()
 ) -> binary().
 compile_chunk(
     Backend, CodeChunk, AtomResolver, LiteralResolver, TypeResolver, ImportResolver, DebugResolver
+) ->
+    compile_chunk(
+        Backend,
+        CodeChunk,
+        AtomResolver,
+        LiteralResolver,
+        TypeResolver,
+        ImportResolver,
+        DebugResolver,
+        fun(_) -> undefined end
+    ).
+
+%% Compile with all resolvers specified. The code must be the same with a stream
+%% that changes in place, as the one of code that is compiled at run time.
+-spec compile_chunk(
+    module(), binary(), fun(), fun(), fun(), fun(), fun(), fun()
+) -> binary().
+compile_chunk(
+    Backend,
+    CodeChunk,
+    AtomResolver,
+    LiteralResolver,
+    TypeResolver,
+    ImportResolver,
+    DebugResolver,
+    RecordResolver
 ) ->
     [Code, Stream] = [
         compile_chunk(
@@ -861,7 +887,8 @@ compile_chunk(
             LiteralResolver,
             TypeResolver,
             ImportResolver,
-            DebugResolver
+            DebugResolver,
+            RecordResolver
         )
      || StreamModule <- [jit_stream_binary, jit_stream_inplace_mock]
     ],
@@ -877,7 +904,8 @@ compile_chunk(
     LiteralResolver,
     TypeResolver,
     ImportResolver,
-    DebugResolver
+    DebugResolver,
+    RecordResolver
 ) ->
     Arch = backend_to_arch(Backend),
     <<16:32, 0:32, _OpcodeMax:32, LabelsCount:32, _FunctionsCount:32, _Opcodes/binary>> = CodeChunk,
@@ -895,8 +923,7 @@ compile_chunk(
         TypeResolver,
         ImportResolver,
         DebugResolver,
-        %% RecordResolver: the harness compiles record-free chunks
-        fun(_) -> undefined end,
+        RecordResolver,
         Backend,
         Stream2
     ),

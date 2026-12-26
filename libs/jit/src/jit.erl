@@ -3603,10 +3603,10 @@ emit_pass(
             %% the generic path, which raises badrecord.
             Rest3 = skip_compact_term(Rest2),
             {FieldAtomIndex, Rest4} = decode_atom(Rest3),
-            {MSt2, Dest, Rest5} = decode_dest(Rest4, MMod, MSt1),
             FieldAtom = AtomResolver(FieldAtomIndex),
             case maps:find(FieldAtom, field_position_map(FieldAtoms)) of
                 {ok, Position} ->
+                    {MSt2, Dest, Rest5} = decode_dest(Rest4, MMod, MSt1),
                     {MSt4, SrcReg} = boxed_ptr_to_native_register(MMod, MSt2, Src),
                     MSt5 = MMod:move_array_element(MSt4, SrcReg, Position, Dest),
                     MSt6 = MMod:free_native_registers(MSt5, [SrcReg, Dest]),
@@ -3615,8 +3615,9 @@ emit_pass(
                 error ->
                     %% Field name not present in the tracked layout — fall back
                     %% to the generic primitive path, which does its own runtime
-                    %% type check. Re-decode from Rest2 (Id, FieldAtomIndex,
-                    %% Dest) using the generic decoder.
+                    %% type check, and decodes from Rest2 (Id, FieldAtomIndex,
+                    %% Dest). Dest is not decoded before: this emits code if it
+                    %% is an extended register.
                     get_record_field_generic(
                         FailLabel, Src, Rest2, MMod, MSt1, State0
                     )

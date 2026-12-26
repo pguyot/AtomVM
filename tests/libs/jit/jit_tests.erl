@@ -2408,16 +2408,45 @@ all_x35(
 ) ->
     ok.
 
+%% The layout of the record is known, and the field is in it or not: if not, the
+%% instruction is compiled as if the layout was not known. The compiler of OTP
+%% refuses this for the records of the module, which are the ones it is known for.
+get_record_field_in_place_test_() ->
+    Atoms = <<
+        -5:32/signed, 16#40, "test", 16#10, "f", 16#30, "rec", 16#50, "field", 16#50, "other"
+    >>,
+    RecordResolver = fun(rec) -> #{fields => [field]} end,
+    % {is_native_record,{f,1},{x,5},{atom,test},{atom,rec}}
+    IsNativeRecord = <<187, 21, 16#53, 16#12, 16#32>>,
+    [
+        in_place_tests(
+            % {get_record_field,{f,0},{x,5},{atom,rec},{atom,Field},{x,17}}
+            <<IsNativeRecord/binary, 191, 5, 16#53, 16#32, Field, 16#0B, 17, 19>>,
+            Atoms,
+            RecordResolver
+        )
+     || Field <- [16#42, 16#52]
+    ].
+
 in_place_tests(Body) ->
     in_place_tests(Body, ?ATOMS_FUNCTION).
 
 in_place_tests(Body, Atoms) ->
+    in_place_tests(Body, Atoms, fun(_) -> undefined end).
+
+in_place_tests(Body, Atoms, RecordResolver) ->
     [
-        {atom_to_list(Backend), ?_assert(is_binary(compile_in_place(Backend, Body, Atoms)))}
+        {
+            atom_to_list(Backend),
+            ?_assert(is_binary(compile_in_place(Backend, Body, Atoms, RecordResolver)))
+        }
      || Backend <- ?IN_PLACE_BACKENDS
     ].
 
 compile_in_place(Backend, Body, Atoms) ->
+    compile_in_place(Backend, Body, Atoms, fun(_) -> undefined end).
+
+compile_in_place(Backend, Body, Atoms, RecordResolver) ->
     jit_tests_common:compile_chunk(
         Backend,
         ?CODE_FUNCTION(Body),
@@ -2425,7 +2454,8 @@ compile_in_place(Backend, Body, Atoms) ->
         fun(_) -> test_literal end,
         jit_precompile:type_resolver(<<>>),
         fun(0) -> {test, test, 1} end,
-        fun(_) -> false end
+        fun(_) -> false end,
+        RecordResolver
     ).
 
 %% The same with code that runs. This module is compiled at run time when AtomVM
