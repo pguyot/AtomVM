@@ -3530,36 +3530,11 @@ static term jit_put_map_assoc(Context *ctx, JITState *jit_state, term src, size_
     if (num_elements == 1) {
         term new_key = kv[0];
         term new_value = kv[1];
-        int low = 0;
-        int high = (int) src_size - 1;
-        int found = -1;
-        while (low <= high) {
-            int mid = low + (high - low) / 2;
-            term k = term_get_map_key(src, mid);
-            if (k == new_key) {
-                found = mid;
-                break;
-            }
-            if (LIKELY(term_is_integer(k) && term_is_integer(new_key))) {
-                if ((avm_int_t) k < (avm_int_t) new_key) {
-                    low = mid + 1;
-                } else {
-                    high = mid - 1;
-                }
-                continue;
-            }
-            TermCompareResult cmp = term_compare(k, new_key, TermCompareExact, ctx->global);
-            if (cmp == TermLessThan) {
-                low = mid + 1;
-            } else if (cmp == TermGreaterThan) {
-                high = mid - 1;
-            } else if (LIKELY(cmp == TermEquals)) {
-                found = mid;
-                break;
-            } else {
-                set_error(ctx, jit_state, 0, OUT_OF_MEMORY_ATOM);
-                return term_invalid_term();
-            }
+        size_t at = 0;
+        int found = term_find_flat_map_pos_or_insert_pos(src, new_key, &at, ctx->global);
+        if (UNLIKELY(found == TERM_MAP_MEMORY_ALLOC_FAIL)) {
+            set_error(ctx, jit_state, 0, OUT_OF_MEMORY_ATOM);
+            return term_invalid_term();
         }
         if (is_shared) {
             // Update of an existing key: share the keys tuple and bulk-copy the
@@ -3576,10 +3551,9 @@ static term jit_put_map_assoc(Context *ctx, JITState *jit_state, term src, size_
             }
             return map;
         }
-        // Insert of a new key at the binary-search insertion point `low`. Keys
+        // Insert of a new key at the binary-search insertion point. Keys
         // and values are each contiguous, so the unchanged head/tail ranges are
         // bulk-copied and only the inserted slot is written individually.
-        size_t at = (size_t) low;
         term map = term_alloc_map(src_size + 1, &ctx->heap);
         term *dst_keys = term_to_term_ptr(term_get_map_keys(map));
         const term *src_keys = term_to_const_term_ptr(term_get_map_keys(src));
@@ -3724,36 +3698,11 @@ static term jit_put_map_assoc_one(Context *ctx, JITState *jit_state, term src, t
 
     // Flat map: binary-search the position, then block-copy (same layout
     // tricks as the num_elements == 1 path of jit_put_map_assoc).
-    int low = 0;
-    int high = (int) src_size - 1;
-    int found = -1;
-    while (low <= high) {
-        int mid = low + (high - low) / 2;
-        term k = term_get_map_key(src, mid);
-        if (k == key) {
-            found = mid;
-            break;
-        }
-        if (LIKELY(term_is_integer(k) && term_is_integer(key))) {
-            if ((avm_int_t) k < (avm_int_t) key) {
-                low = mid + 1;
-            } else {
-                high = mid - 1;
-            }
-            continue;
-        }
-        TermCompareResult cmp = term_compare(k, key, TermCompareExact, ctx->global);
-        if (cmp == TermLessThan) {
-            low = mid + 1;
-        } else if (cmp == TermGreaterThan) {
-            high = mid - 1;
-        } else if (LIKELY(cmp == TermEquals)) {
-            found = mid;
-            break;
-        } else {
-            set_error(ctx, jit_state, 0, OUT_OF_MEMORY_ATOM);
-            return term_invalid_term();
-        }
+    size_t at = 0;
+    int found = term_find_flat_map_pos_or_insert_pos(src, key, &at, ctx->global);
+    if (UNLIKELY(found == TERM_MAP_MEMORY_ALLOC_FAIL)) {
+        set_error(ctx, jit_state, 0, OUT_OF_MEMORY_ATOM);
+        return term_invalid_term();
     }
     if (found >= 0) {
         // Update: share the keys tuple, bulk-copy values, overwrite one.
@@ -3770,8 +3719,7 @@ static term jit_put_map_assoc_one(Context *ctx, JITState *jit_state, term src, t
         term kv[2] = { key, value };
         return jit_map_build_hash(ctx, src, src_size, 1, kv);
     }
-    // Insert at the binary-search insertion point `low`.
-    size_t at = (size_t) low;
+    // Insert at the binary-search insertion point.
     term map = term_alloc_map(src_size + 1, &ctx->heap);
     term *dst_keys = term_to_term_ptr(term_get_map_keys(map));
     const term *src_keys = term_to_const_term_ptr(term_get_map_keys(src));

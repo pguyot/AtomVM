@@ -3420,6 +3420,18 @@ static inline int term_map_key_pos(term map, term key, GlobalContext *global);
  */
 int term_find_map_pos(term map, term key, GlobalContext *global);
 
+/**
+ * @brief Find the position of a key in a flat map, or where to insert it.
+ *
+ * @param map the map to search, that is not backed by a trie
+ * @param key the key to find
+ * @param[out] insert_pos if TERM_MAP_NOT_FOUND is returned, set to the position
+ * \p key would have in the map
+ * @param global the global context
+ * @return the same as term_find_map_pos
+ */
+int term_find_flat_map_pos_or_insert_pos(term map, term key, size_t *insert_pos, GlobalContext *global);
+
 static inline int term_map_key_pos(term map, term key, GlobalContext *global)
 {
     if (UNLIKELY(term_is_map_hash(map))) {

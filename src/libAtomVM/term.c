@@ -2061,57 +2061,70 @@ static inline TermCompareResult small_integers_order(term a, term b)
     return (avm_int_t) a < (avm_int_t) b ? TermLessThan : TermGreaterThan;
 }
 
-// Same as term_compare(k, key, TermCompareExact, global), without a call for
-// - small integers,
+// The words of a boxed term. Unlike term_to_const_term_ptr, this is part of the
+// offset of the loads that follow.
+static inline const term *boxed_words(term t)
+{
+    return (const term *) (t - TERM_PRIMARY_BOXED);
+}
+
+// Compare as term_compare(k, key, TermCompareExact, global) does, for
+// - small integers, or a small integer and an atom,
 // - tuples, if their sizes are different, if they have the same elements, or if
-//   the first two elements that are different words are small integers, or a
-//   small integer and an atom.
-static inline TermCompareResult flat_map_compare_keys(term k, term key, GlobalContext *global)
+//   the first two elements that are different words are as above.
+// Return false for other terms, which need term_compare.
+// key_tuple is the words of key if it is a tuple, or NULL.
+static inline bool flat_map_compare_keys(term k, term key, const term *key_tuple, TermCompareResult *result)
 {
     if (k == key) {
-        return TermEquals;
+        *result = TermEquals;
+        return true;
     }
-    if (term_is_integer(k) && term_is_integer(key)) {
-        return small_integers_order(k, key);
-    }
-    if (term_is_tuple(k) && term_is_tuple(key)) {
-        const term *k_ptr = term_to_const_term_ptr(k);
-        const term *key_ptr = term_to_const_term_ptr(key);
-        if (k_ptr[0] != key_ptr[0]) {
-            // A smaller tuple comes first, and the size is in the high bits.
-            return k_ptr[0] < key_ptr[0] ? TermLessThan : TermGreaterThan;
+    if (key_tuple) {
+        if (!term_is_boxed(k)) {
+            return false;
         }
-        size_t arity = term_get_size_from_boxed_header(key_ptr[0]);
+        const term *k_words = boxed_words(k);
+        if (k_words[0] != key_tuple[0]) {
+            // A smaller tuple comes first, and the size is in the high bits.
+            *result = k_words[0] < key_tuple[0] ? TermLessThan : TermGreaterThan;
+            return (k_words[0] & TERM_BOXED_TAG_MASK) == TERM_BOXED_TUPLE;
+        }
+        size_t arity = term_get_size_from_boxed_header(key_tuple[0]);
         size_t i = 1;
-        while (i <= arity && k_ptr[i] == key_ptr[i]) {
+        while (i <= arity && k_words[i] == key_tuple[i]) {
             i++;
         }
         if (i > arity) {
-            return TermEquals;
+            *result = TermEquals;
+            return true;
         }
-        term k_elem = k_ptr[i];
-        term key_elem = key_ptr[i];
-        if (term_is_integer(k_elem)) {
-            if (term_is_integer(key_elem)) {
-                return small_integers_order(k_elem, key_elem);
-            }
-            if (term_is_atom(key_elem)) {
-                return TermLessThan;
-            }
-        } else if (term_is_atom(k_elem) && term_is_integer(key_elem)) {
-            return TermGreaterThan;
-        }
+        k = k_words[i];
+        key = key_tuple[i];
     }
-    return term_compare(k, key, TermCompareExact, global);
+    if (term_is_integer(k)) {
+        if (term_is_integer(key)) {
+            *result = small_integers_order(k, key);
+            return true;
+        }
+        *result = TermLessThan;
+        return term_is_atom(key);
+    }
+    *result = TermGreaterThan;
+    return term_is_atom(k) && term_is_integer(key);
 }
 
-static NOINLINE int flat_map_binary_search(const term *keys, size_t size, term key, GlobalContext *global)
+// Search keys[low] to keys[high - 1]. insert_pos may be NULL.
+static NOINLINE int flat_map_binary_search_any_key(const term *keys, size_t low, size_t high, term key, size_t *insert_pos, GlobalContext *global)
 {
-    size_t low = 1;
-    size_t high = size + 1;
+    const term *key_tuple = term_is_tuple(key) ? boxed_words(key) : NULL;
     while (low < high) {
         size_t mid = low + (high - low) / 2;
-        switch (flat_map_compare_keys(keys[mid], key, global)) {
+        TermCompareResult result;
+        if (!flat_map_compare_keys(keys[mid], key, key_tuple, &result)) {
+            result = term_compare(keys[mid], key, TermCompareExact, global);
+        }
+        switch (result) {
             case TermLessThan:
                 low = mid + 1;
                 break;
@@ -2124,7 +2137,47 @@ static NOINLINE int flat_map_binary_search(const term *keys, size_t size, term k
                 return TERM_MAP_MEMORY_ALLOC_FAIL;
         }
     }
+    if (insert_pos) {
+        *insert_pos = low - 1;
+    }
     return TERM_MAP_NOT_FOUND;
+}
+
+// Same as above for all the keys, but this does not call any function and does
+// not use the stack as long as term_compare is not needed. The search then
+// continues above, from the range that is left.
+static NOINLINE int flat_map_binary_search(const term *keys, size_t size, term key, size_t *insert_pos, GlobalContext *global)
+{
+    const term *key_tuple = term_is_tuple(key) ? boxed_words(key) : NULL;
+    size_t low = 1;
+    size_t high = size + 1;
+    while (low < high) {
+        size_t mid = low + (high - low) / 2;
+        TermCompareResult result;
+        if (!flat_map_compare_keys(keys[mid], key, key_tuple, &result)) {
+            return flat_map_binary_search_any_key(keys, low, high, key, insert_pos, global);
+        }
+        if (result == TermEquals) {
+            return (int) mid - 1;
+        }
+        if (result == TermLessThan) {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    if (insert_pos) {
+        *insert_pos = low - 1;
+    }
+    return TERM_MAP_NOT_FOUND;
+}
+
+int term_find_flat_map_pos_or_insert_pos(term map, term key, size_t *insert_pos, GlobalContext *global)
+{
+    TERM_DEBUG_ASSERT(!term_is_map_hash(map));
+
+    const term *keys = term_to_const_term_ptr(term_get_map_keys(map));
+    return flat_map_binary_search(keys, term_get_size_from_boxed_header(keys[0]), key, insert_pos, global);
 }
 
 // Any key, in a small map
@@ -2178,13 +2231,6 @@ static NOINLINE int flat_map_scan(const term *keys, size_t size, term key, Globa
     return TERM_MAP_NOT_FOUND;
 }
 
-// The words of a boxed term. Unlike term_to_const_term_ptr, this is part of the
-// offset of the loads that follow.
-static inline const term *boxed_words(term t)
-{
-    return (const term *) (t - TERM_PRIMARY_BOXED);
-}
-
 static inline bool is_tuple_of_two(term t)
 {
     return term_is_boxed(t) && boxed_words(t)[0] == ((2 << 6) | TERM_BOXED_TUPLE);
@@ -2206,7 +2252,7 @@ int term_find_map_pos(term map, term key, GlobalContext *global)
     if ((key & TERM_PRIMARY_MASK) == TERM_PRIMARY_IMMED) {
         if (term_is_integer(key)) {
             if (size > TERM_MAP_LINEAR_SCAN_MAX) {
-                return flat_map_binary_search(keys, size, key, global);
+                return flat_map_binary_search(keys, size, key, NULL, global);
             }
             // Stop at the first word that is not less than the key, or at the
             // last one if there is none. If this is another small integer, the
@@ -2236,7 +2282,7 @@ int term_find_map_pos(term map, term key, GlobalContext *global)
     }
 
     if (size > TERM_MAP_LINEAR_SCAN_MAX) {
-        return flat_map_binary_search(keys, size, key, global);
+        return flat_map_binary_search(keys, size, key, NULL, global);
     }
 
     // Keys such as {Tag, N}, which are frequent in the maps of a compiler.
