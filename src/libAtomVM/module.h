@@ -274,11 +274,7 @@ typedef struct Module Module;
  * import_stubs/1 emits, that calls the NIF. They do not change, as the loader
  * knows which imported functions are NIFs.
  *
- * On x86_64, native code also reads the module, after the address, and makes it
- * the current one. Another thread can be updating the slot: code that reads the
- * address of the function also reads its module, as the module is written first.
- * Code that reads the address of the stub reads any of the two modules, which is
- * why the stub makes its own module the current one again.
+ * Native code does not read the module: there is no current module to update.
  *
  * libs/jit/src/jit_constants.erl has the same layout.
  */
@@ -590,19 +586,23 @@ static inline const struct ExportedFunction *module_resolve_function(Module *mod
 /*
  * With JIT_NATIVE_CP (see jit.h), a continuation pointer is one of:
  * - encoded, as built by make_cp(), with this bit set;
- * - native: the address a call instruction of native code returns to, with this
- *   bit clear as in any user space address.
+ * - native: the address in native code to return to, with this bit clear as in any
+ *   user space address.
  *
  * A native one does not tell which module it is in, which is found from the
  * address (see globalcontext_get_module_by_native_cp()). The code that returns
  * to it does not have to, whatever this module is: there is no current module to
  * update (see struct JITState).
  *
- * Only call instructions make native ones, and only return instructions use
- * them, for the processor to predict the latter. A function that C code
- * resolves, and is then branched to, gets an encoded one.
+ * On aarch64, only call instructions make native ones, and only return
+ * instructions use them, for the processor to predict the latter. A function that C
+ * code resolves, and is then branched to, gets an encoded one.
  *
- * Both kinds have the TERM_PRIMARY_CP tag, as instructions are 4 bytes long.
+ * On x86_64, native code makes native ones for all calls that are not tail calls,
+ * also of functions that C code resolves, and uses them with indirect jumps.
+ *
+ * Both kinds have the TERM_PRIMARY_CP tag. Instructions are 4 bytes long on aarch64.
+ * On x86_64, the backend aligns those that functions return to.
  */
 #ifdef JIT_NATIVE_CP
 #define CP_ENCODED ((cp_t) 1 << 63)

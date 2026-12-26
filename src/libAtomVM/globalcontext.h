@@ -124,7 +124,7 @@ struct ProcessesIndexShard
     int deleted; // tombstones
 };
 
-#if !defined(AVM_NO_JIT) && (defined(__arm64__) || defined(__aarch64__))
+#if !defined(AVM_NO_JIT) && (defined(__arm64__) || defined(__aarch64__) || defined(__x86_64__))
 // Links a module has at most to the next ones, by address of their native code.
 // One module out of 4 has a second link, one out of 16 a third one, etc.
 #define NATIVE_MODULES_LEVELS 5

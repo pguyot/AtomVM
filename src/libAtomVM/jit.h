@@ -99,6 +99,14 @@ typedef struct Module Module;
 // for calls and for tail calls: see struct ImportSlot
 #define JIT_IMPORT_CALL_STUB_OFFSET 0
 #define JIT_IMPORT_TAIL_CALL_STUB_OFFSET 2
+// Generated code uses the addresses that functions return to as continuation
+// pointers. See CP_ENCODED in module.h.
+#define JIT_NATIVE_CP 1
+// Bits of a site (see jit_site_t). Instructions have any address, that does not use
+// the highest bit. Generated code does not tell if the function has a stack frame.
+#define JIT_SITE_FRAMELESS 0
+// Only the module of the site is known. Generated code does not set this bit.
+#define JIT_SITE_MODULE_ONLY ((uintptr_t) 1 << 63)
 #endif
 
 #if defined(__arm64__) || defined(__aarch64__)
@@ -392,6 +400,16 @@ struct JITState
 // that generated code of a target does not call abort (see jit_unused_primitive).
 #define JIT_PRIMITIVES_COUNT 113
 
+// The field of the slot that a call of an imported function has read. On x86_64 the
+// instruction that reads it tells which one it is, see jit_call_import.
+#if JIT_ARCH_TARGET == JIT_ARCH_X86_64
+#define JIT_SLOT_FIELD_PARAM_
+#define JIT_SLOT_FIELD_ARG_
+#else
+#define JIT_SLOT_FIELD_PARAM_ const void *slot_field,
+#define JIT_SLOT_FIELD_ARG_ slot_field,
+#endif
+
 struct ModuleNativeInterface
 {
     // Helpers
@@ -513,7 +531,7 @@ struct ModuleNativeInterface
     term (*put_map_assoc_one_gc)(CTXP_ JSP_ term src, term key, term value, uint32_t live);
     term (*put_map_exact_one_gc)(CTXP_ JSP_ term src, term key, term value, uint32_t live);
     // Only called by code of the targets with JIT_CONSTANTS_BEFORE_CODE
-    uintptr_t (*call_import)(CTXP_ JSP_ MODP_ const void *slot_field, const uint8_t *tail_site JIT_NIF_RESULT_PARAM);
+    uintptr_t (*call_import)(CTXP_ JSP_ MODP_ JIT_SLOT_FIELD_PARAM_ const uint8_t *tail_site JIT_NIF_RESULT_PARAM);
 };
 
 extern const ModuleNativeInterface module_native_interface;

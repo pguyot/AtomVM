@@ -190,7 +190,7 @@ static bool stack_walk_next(struct StackWalk *walk, Module **mod, size_t *mod_of
             if (found_mod->native_code != NULL) {
                 // The line and the function are those of the call instruction.
                 // The next one can be in another function or at another line.
-                found_offset -= 4;
+                found_offset -= JIT_CALL_EXT_RESUME_OFFSET;
             }
 #endif
         } else if (!walk->skip_catch_labels && term_is_catch_label(*walk->ct)) {

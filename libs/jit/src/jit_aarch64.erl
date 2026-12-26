@@ -2979,39 +2979,6 @@ set_args(
     }.
 
 %% @private
-%% Arguments of a primitive. Primitives read ctx and jit_state from x21 and x19 and
-%% do not take them as parameters. Nothing says which module the code that calls
-%% them is in: those that need it get it as the first one, or get the address of
-%% the site, for the offset argument (see jit_site_t in jit.h).
-primitive_args(Primitive, Args) ->
-    Args1 = [A || A <- Args, A =/= ctx, A =/= jit_state],
-    case prim_needs_module(Primitive) of
-        true -> [module | Args1];
-        false -> Args1
-    end.
-
-prim_needs_module(?PRIM_CALL_EXT) -> true;
-prim_needs_module(?PRIM_CALL_EXT_DIRECT) -> true;
-prim_needs_module(?PRIM_GET_IMPORTED_BIF) -> true;
-prim_needs_module(?PRIM_GET_IMPORTED_GCBIF) -> true;
-prim_needs_module(?PRIM_MODULE_LOAD_LITERAL) -> true;
-prim_needs_module(?PRIM_MODULE_GET_ATOM_TERM_BY_ID) -> true;
-prim_needs_module(?PRIM_TERM_ALLOC_FUN) -> true;
-prim_needs_module(?PRIM_PROCESS_SIGNAL_MESSAGES) -> true;
-prim_needs_module(?PRIM_WAIT_TIMEOUT) -> true;
-prim_needs_module(?PRIM_WAIT_TIMEOUT_TRAP_HANDLER) -> true;
-prim_needs_module(?PRIM_RAISE) -> true;
-prim_needs_module(?PRIM_RAW_RAISE) -> true;
-prim_needs_module(?PRIM_BITSTRING_COPY_MODULE_STR) -> true;
-prim_needs_module(?PRIM_BITSTRING_MATCH_MODULE_STR) -> true;
-prim_needs_module(?PRIM_RECORD_DEF_ARITY) -> true;
-prim_needs_module(?PRIM_IS_RECORD_ACCESSIBLE) -> true;
-prim_needs_module(?PRIM_PUT_RECORD) -> true;
-prim_needs_module(?PRIM_PUT_RECORD_RESOLVED) -> true;
-prim_needs_module(?PRIM_CALL_IMPORT) -> true;
-prim_needs_module(_) -> false.
-
-%% @private
 %% Code of arguments, some of which are addresses relative to the instruction that
 %% computes them, to be at StreamOffset.
 position_dependent_code(_State, _StreamOffset, [], Acc) ->
@@ -6246,6 +6213,7 @@ return_labels_and_lines(
     State#state{stream = Stream1}.
 
 -include("jit_prim_pure.hrl").
+-include("jit_prim_module.hrl").
 
 reg_bit(r0) -> ?REG_BIT_R0;
 reg_bit(r1) -> ?REG_BIT_R1;

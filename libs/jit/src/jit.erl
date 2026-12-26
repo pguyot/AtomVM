@@ -6023,79 +6023,46 @@ op_return(MMod, MSt0, #state{tail_cache = TC} = State0) ->
             false ->
                 op_return_same_module(MMod, MSt0)
         end,
-    {MSt5, CpRegOrUndef} = MSt5T,
+    MSt5 =
+        case MSt5T of
+            {MSt5a, undefined} -> MSt5a;
+            {MSt5a, CpReg} -> MMod:free_native_registers(MSt5a, [CpReg])
+        end,
     % Different module: resolve through the return primitive; backends with
     % direct dispatch branch straight to the caller's native code instead of
-    % round-tripping through the scheduler loop. Backends exporting
-    % return_cross_module resolve the caller's module and branch to its native
-    % code inline first, leaving the primitive as the emulated-target fallback;
-    % the whole tail (inline resolve + fallback) is position-independent and
-    % register-deterministic (all-free invariant at OP_RETURN), so it is
+    % round-tripping through the scheduler loop. This is position-independent
+    % and register-deterministic (all-free invariant at OP_RETURN), so it is
     % emitted once and shared through the tail cache.
-    CrossModule =
-        CpRegOrUndef =/= undefined andalso
-            erlang:function_exported(MMod, return_cross_module, 2),
-    TailCacheKey = {call_primitive_last, ?PRIM_RETURN, CrossModule},
+    TailCacheKey = {call_primitive_last, ?PRIM_RETURN},
     case tail_cache_find(TailCacheKey, TC) of
         false ->
             Offset = MMod:offset(MSt5),
-            MSt5b =
-                case CrossModule of
-                    true ->
-                        MMod:return_cross_module(MSt5, {free, CpRegOrUndef});
-                    false when CpRegOrUndef =/= undefined ->
-                        MMod:free_native_registers(MSt5, [CpRegOrUndef]);
-                    false ->
-                        MSt5
-                end,
             MSt6 =
                 case erlang:function_exported(MMod, call_primitive_direct, 3) of
                     true ->
-                        MMod:call_primitive_direct(MSt5b, ?PRIM_RETURN_DIRECT, [ctx, jit_state]);
+                        MMod:call_primitive_direct(MSt5, ?PRIM_RETURN_DIRECT, [ctx, jit_state]);
                     false ->
-                        MMod:call_primitive_last(MSt5b, ?PRIM_RETURN, [ctx, jit_state])
+                        MMod:call_primitive_last(MSt5, ?PRIM_RETURN, [ctx, jit_state])
                 end,
             State1 = State0#state{tail_cache = tail_cache_store(TailCacheKey, Offset, TC)};
         {TailCacheKey, Offset} ->
-            % The shared tail expects cp in the same (deterministically
-            % allocated) register it was emitted with; only the state-side
-            % ownership is released here.
-            MSt5c =
-                case CpRegOrUndef of
-                    undefined -> MSt5;
-                    _ -> MMod:free_native_registers(MSt5, [CpRegOrUndef])
-                end,
-            MSt6 = MMod:jump_to_offset(MSt5c, Offset),
+            MSt6 = MMod:jump_to_offset(MSt5, Offset),
             State1 = State0
     end,
     {MSt6, State1}.
 
 %% Emit OP_RETURN's intra-module fast path for backends whose cp stores a code
 %% offset: compare the cp's module against the executing one and, when they
-%% match, jump straight to the continuation. Returns the cp register (64-bit,
-%% consumed by the cross-module tail) or undefined.
+%% match, jump straight to the continuation. Returns the cp register (64-bit, to
+%% be freed) or undefined.
 op_return_same_module(MMod, MSt0) ->
     case MMod:word_size() of
         8 ->
             % 64-bit: cp packs (module_index << 24) | (offset << 2) in one word.
             {MSt1, CpReg0} = MMod:move_to_native_register(MSt0, cp),
-            {MSt2, ModuleIndexReg, CpShift} =
-                case erlang:function_exported(MMod, get_cp_base, 1) of
-                    true ->
-                        % cp_base is module_index << 24: one load, then
-                        % compare against cp >> 24 << 24... shift the base
-                        % down instead so the cp extraction is shared.
-                        {MSt2a, BaseReg} = MMod:get_cp_base(MSt1),
-                        {MSt2b, BaseShifted} = MMod:shift_right(
-                            MSt2a, {free, BaseReg}, 24
-                        ),
-                        {MSt2b, BaseShifted, 24};
-                    false ->
-                        {MSt2a, IdxReg} = MMod:get_module_index(MSt1),
-                        {MSt2a, IdxReg, 24}
-                end,
+            {MSt2, ModuleIndexReg} = MMod:get_module_index(MSt1),
             % Extract module index from cp (upper 8 bits: cp >> 24)
-            {MSt3, CpReg1} = MMod:shift_right(MSt2, CpReg0, CpShift),
+            {MSt3, CpReg1} = MMod:shift_right(MSt2, CpReg0, 24),
             % Compare extracted module index with current module index
             MSt4 = MMod:if_block(
                 MSt3,

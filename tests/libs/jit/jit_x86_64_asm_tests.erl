@@ -1140,6 +1140,15 @@ jmpq_test_() ->
         ?_assertAsmEqual(<<16#41, 16#FF, 16#E1>>, "jmp *%r9", jit_x86_64_asm:jmpq({r9})),
         ?_assertAsmEqual(<<16#41, 16#FF, 16#E2>>, "jmp *%r10", jit_x86_64_asm:jmpq({r10})),
         ?_assertAsmEqual(<<16#41, 16#FF, 16#E3>>, "jmp *%r11", jit_x86_64_asm:jmpq({r11})),
+        % jmpq through an address relative to the next instruction
+        ?_assertAsmEqual(
+            <<16#FF, 16#25, 16#10, 0, 0, 0>>, "jmp *0x10(%rip)", jit_x86_64_asm:jmpq({rip, 16})
+        ),
+        ?_assertAsmEqual(
+            <<16#FF, 16#25, 16#00, 16#F0, 16#FF, 16#FF>>,
+            "jmp *-0x1000(%rip)",
+            jit_x86_64_asm:jmpq({rip, -4096})
+        ),
         % jmpq memory-indirect with zero offset
         ?_assertAsmEqual(<<16#FF, 16#22>>, "jmp *(%rdx)", jit_x86_64_asm:jmpq({0, rdx})),
         ?_assertAsmEqual(<<16#FF, 16#20>>, "jmp *(%rax)", jit_x86_64_asm:jmpq({0, rax})),

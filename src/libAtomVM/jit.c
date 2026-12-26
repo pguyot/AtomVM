@@ -378,7 +378,9 @@ static term jit_create_stacktrace(Context *ctx, JITState *jit_state, jit_site_t 
         offset = 0;
     } else {
         offset = (site & ~(jit_site_t) JIT_SITE_FRAMELESS) - (uintptr_t) mod->native_code;
+#if JIT_SITE_FRAMELESS != 0
         frame = (site & JIT_SITE_FRAMELESS) != 0 ? StacktraceFrameNone : StacktraceFramePresent;
+#endif
     }
 #else
     offset = site;
@@ -446,7 +448,7 @@ _Static_assert(offsetof(Context, bs) == 0xE8, "ctx->bs is 0xE8 in jit/src/jit_{a
 _Static_assert(offsetof(Context, bs_offset) == 0xF0, "ctx->bs_offset is 0xF0 in jit/src/jit_{aarch64,x86_64,riscv64}.erl");
 
 #ifndef JIT_NATIVE_CP
-_Static_assert(offsetof(JITState, module) == 0x0, "jit_state->module is 0x0 in jit/src/jit_{x86_64,riscv64}.erl");
+_Static_assert(offsetof(JITState, module) == 0x0, "jit_state->module is 0x0 in jit/src/jit_riscv64.erl");
 #endif
 _Static_assert(offsetof(JITState, continuation) == 0x8, "jit_state->continuation is 0x8 in jit/src/jit_{aarch64,x86_64,riscv64}.erl");
 _Static_assert(offsetof(JITState, remaining_reductions) == 0x10, "jit_state->remaining_reductions is 0x10 in jit/src/jit_{aarch64,x86_64,riscv64}.erl");
@@ -2331,7 +2333,10 @@ static inline uintptr_t jit_direct_continuation(Context *ctx, JITState *jit_stat
 static uintptr_t jit_call_fun_direct(Context *ctx, JITState *jit_state, jit_site_t site, term fun, unsigned int args_count)
 {
     jit_state->continuation = 0;
+#if JIT_ARCH_TARGET == JIT_ARCH_AARCH64
+    // See CP_ENCODED
     assert(!cp_is_native(ctx->cp));
+#endif
 #ifndef JIT_JUMPTABLE_IS_DATA
     const term *boxed_value = term_to_const_term_ptr(fun);
     term index_or_function = boxed_value[2];
@@ -2353,6 +2358,8 @@ static uintptr_t jit_call_fun_direct(Context *ctx, JITState *jit_state, jit_site
         }
     }
 #endif
+    // The function may be emulated
+    jit_encode_cp(ctx);
     Context *result = jit_call_fun(ctx, jit_state, site, fun, args_count);
     return jit_direct_continuation(ctx, jit_state, result);
 }
@@ -2586,6 +2593,22 @@ __attribute__((destructor)) static void jit_print_half_updated_slots(void)
 }
 #endif
 
+// Address that a slot has for a function with native code
+static inline uintptr_t jit_slot_entry_point(const struct ModuleFunction *jump)
+{
+    uintptr_t entry_point = (uintptr_t) jump->entry_point;
+#if JIT_ARCH_TARGET == JIT_ARCH_X86_64
+    // This is a jump of the jump table: go where it goes, which is relative to the
+    // next instruction
+    const uint8_t *instruction = (const uint8_t *) entry_point;
+    assert(instruction[0] == 0xE9);
+    int32_t distance;
+    memcpy(&distance, instruction + 1, sizeof(distance));
+    entry_point += JIT_JUMPTABLE_ENTRY_SIZE + (intptr_t) distance;
+#endif
+    return entry_point;
+}
+
 // Once an imported function is known to have native code, make the next calls
 // branch to it. Several threads may do it at the same time: they write the same.
 static inline void jit_update_import_slot(Module *mod, struct ImportSlot *slot, int index)
@@ -2594,7 +2617,7 @@ static inline void jit_update_import_slot(Module *mod, struct ImportSlot *slot, 
     const struct ExportedFunction *func = jit_imported_function(mod, index, &type);
     if (type == ModuleNativeFunction) {
         const struct ModuleFunction *jump = EXPORTED_FUNCTION_TO_MODULE_FUNCTION(func);
-        uintptr_t entry_point = (uintptr_t) jump->entry_point;
+        uintptr_t entry_point = jit_slot_entry_point(jump);
 #if defined(HAVE_ATOMIC)
         // See struct ImportSlot for the order
         atomic_store_explicit((Module * _Atomic *) &slot->module, jump->target, memory_order_relaxed);
@@ -2617,7 +2640,7 @@ static inline int jit_import_slot_index(const Module *mod, const void *slot_fiel
     return ((uintptr_t) slot_field - (uintptr_t) mod->import_slots) / sizeof(struct ImportSlot);
 }
 
-#ifdef JIT_NATIVE_CP
+#if JIT_ARCH_TARGET == JIT_ARCH_AARCH64
 // Tells whether result, for a tail call, is that the caller resumes where ctx->cp
 // says. A result with bit 0 clear is another process, and this one may not exist any
 // more.
@@ -2647,13 +2670,32 @@ static inline jit_site_t jit_import_tail_site(const Module *mod, const uint8_t *
     return site;
 }
 
+#ifdef JIT_NATIVE_CP
+// Result for the code of import_stubs/1 to return to ctx->cp, that is
+// return_address. On aarch64 this is with a return instruction, as it has the
+// address of a call instruction.
+static inline uintptr_t jit_return_after_import(JITState *jit_state, cp_t return_address)
+{
+#if JIT_ARCH_TARGET == JIT_ARCH_X86_64
+    return JIT_DIRECT_TAGGED(jit_state, return_address);
+#else
+    UNUSED(jit_state);
+    UNUSED(return_address);
+    return (uintptr_t) JIT_NATIVE_STAY;
+#endif
+}
+#endif
+
 // Call of an imported function that is not known to have native code: the first
 // one, and all those of BIFs, NIFs (without JIT_NIF_STUBS), and functions of
 // modules that are emulated. slot_field is the field of the slot that the code of
-// the call has read.
+// the call has read. On x86_64, it is found from the instruction that has read it
+// and branched, which has the distance to the field in its last 4 bytes. This
+// instruction is just before tail_site or, for a call that is not a tail call, just
+// before ctx->cp.
 //
-// With JIT_NATIVE_CP, the result is JIT_NATIVE_STAY to return to ctx->cp, which
-// has the address of a call instruction.
+// With JIT_NATIVE_CP, the result of a call that is not a tail call is that of
+// jit_return_after_import if there is no function to branch to.
 //
 // For a tail call, tail_site is as described in jit_import_tail_site. For another
 // call it is NULL, and ctx->cp is where it resumes.
@@ -2666,9 +2708,16 @@ static inline jit_site_t jit_import_tail_site(const Module *mod, const uint8_t *
 // called function never returns, as described in
 // https://github.com/erlang/otp/issues/7152: native code does not remove anything
 // from the stack then.
-static JIT_INLINE_IN_SHIM uintptr_t jit_call_import(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, const void *slot_field, const uint8_t *tail_site)
+static JIT_INLINE_IN_SHIM uintptr_t jit_call_import(Context *ctx, JITState *jit_state JIT_MODULE_PARAM, JIT_SLOT_FIELD_PARAM_ const uint8_t *tail_site)
 {
     Module *mod = JIT_CURRENT_MODULE;
+#if JIT_ARCH_TARGET == JIT_ARCH_X86_64
+    const uint8_t *slot_field = tail_site != NULL ? tail_site : (const uint8_t *) (uintptr_t) ctx->cp;
+    int32_t distance;
+    memcpy(&distance, slot_field - sizeof(distance), sizeof(distance));
+    slot_field += distance;
+    assert(slot_field >= (const uint8_t *) mod->import_slots);
+#endif
     int index = jit_import_slot_index(mod, slot_field);
     struct ImportSlot *slot = &mod->import_slots[index];
     int arity = slot->arity;
@@ -2693,7 +2742,7 @@ static JIT_INLINE_IN_SHIM uintptr_t jit_call_import(Context *ctx, JITState *jit_
             // jit_call_ext_direct has encoded it if the function was not
             // resolved, as if it were one to branch to
             ctx->cp = return_address;
-            return result;
+            return jit_return_after_import(jit_state, return_address);
 #else
             return JIT_DIRECT_TAGGED(jit_state, (uintptr_t) mod->native_code + resume_site);
 #endif
@@ -2707,7 +2756,7 @@ static JIT_INLINE_IN_SHIM uintptr_t jit_call_import(Context *ctx, JITState *jit_
         jit_state->continuation = 0;
         result = jit_call_ext_last_direct(ctx, jit_state JIT_MODULE_ARG, site, arity, index,
             frame_size > 0 ? frame_size - CP_SIZE_IN_TERMS : CALL_EXT_NO_DEALLOC);
-#ifdef JIT_NATIVE_CP
+#if JIT_ARCH_TARGET == JIT_ARCH_AARCH64
         if (jit_import_returns(ctx, result)) {
             return (uintptr_t) JIT_NATIVE_STAY;
         }
@@ -4276,16 +4325,16 @@ static JIT_ENTRY_SHIM uintptr_t jit_call_ext_direct_pin(MODP_ jit_site_t a1, int
     return jit_call_ext_direct(ctx, jit_state JIT_MODULE_ARG, a1, a2, a3, a4);
 }
 
-static JIT_ENTRY_SHIM uintptr_t jit_call_import_pin(MODP_ const void *a1, const uint8_t *a2 JIT_NIF_RESULT_PARAM)
+static JIT_ENTRY_SHIM uintptr_t jit_call_import_pin(MODP_ JIT_SLOT_FIELD_PARAM_ const uint8_t *a1 JIT_NIF_RESULT_PARAM)
 {
     CTX_READ();
     JS_READ();
 #ifdef JIT_NIF_STUBS
     if (nif_result != JIT_NIF_NOT_CALLED) {
-        return jit_finish_import_nif(ctx, jit_state JIT_MODULE_ARG, a1, a2, nif_result);
+        return jit_finish_import_nif(ctx, jit_state JIT_MODULE_ARG, slot_field, a1, nif_result);
     }
 #endif
-    return jit_call_import(ctx, jit_state JIT_MODULE_ARG, a1, a2);
+    return jit_call_import(ctx, jit_state JIT_MODULE_ARG, JIT_SLOT_FIELD_ARG_ a1);
 }
 
 static JIT_ENTRY_SHIM uintptr_t jit_return_direct_pin(void)

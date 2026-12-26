@@ -25,7 +25,10 @@
 -endif.
 
 -include("jit/include/jit.hrl").
+-include("jit/src/term.hrl").
+-include("jit/src/default_atoms.hrl").
 -include("jit/src/opcodes.hrl").
+-include("jit/src/primitives.hrl").
 -include("jit_tests_common.hrl").
 
 %% Called with the name of the module, for the compiler not to know the result
@@ -392,7 +395,7 @@ verify_is_function_typed_optimization_x86_64_test() ->
     % for call
     % b6:	ff 62 10             	jmp    *0x10(%rdx)
     % b9:	48 8b 47 60          	mov    0x60(%rdi),%rax
-    % bd:	4c 8b 1d xx xx xx xx 	mov    xx(%rip),%r11
+    % bd:	4c 8d 1d xx xx xx xx 	lea    xx(%rip),%r11
     % ...
 
     % As opposed to:
@@ -420,14 +423,14 @@ verify_is_function_typed_optimization_x86_64_test() ->
     % 10c:	48 c7 c1 8b 01 00 00 	mov    $0x18b,%rcx
     % 113:	4d 89 d8             	mov    %r11,%r8
     % 116:	ff e0                	jmpq   *%rax
-    % 118:	4c 8b 1d xx xx xx xx 	mov    xx(%rip),%r11
+    % 118:	4c 8d 1d xx xx xx xx 	lea    xx(%rip),%r11
     % ...
 
     ?assertMatch(
         {_, 10},
         binary:match(
             CompiledCode,
-            <<16#ff, 16#63, 16#10, 16#49, 16#8b, 16#46, 16#60, 16#4c, 16#8b, 16#1d>>
+            <<16#ff, 16#63, 16#10, 16#49, 16#8b, 16#46, 16#60, 16#4c, 16#8d, 16#1d>>
         )
     ),
     ok.
@@ -1651,15 +1654,16 @@ wasm32_void_primitives_check() ->
     Actual = [I || {I, _} <- Members, jit_wasm32:primitive_returns_void(I)],
     ?assertEqual(Expected, Actual).
 
-%% Nothing tells primitives which module calls them on aarch64: generated code gives
-%% its own to those that have it as a parameter (MODP_ in jit.h), before the others.
-aarch64_primitives_with_module_match_native_interface_test() ->
+%% Nothing tells primitives which module calls them on aarch64 and x86_64: generated
+%% code gives its own to those that have it as a parameter (MODP_ in jit.h), before
+%% the others.
+primitives_with_module_match_native_interface_test() ->
     case erlang:system_info(machine) of
-        "BEAM" -> aarch64_primitives_with_module_check();
+        "BEAM" -> primitives_with_module_check();
         _ -> ok
     end.
 
-aarch64_primitives_with_module_check() ->
+primitives_with_module_check() ->
     {ok, Header} = file:read_file(jit_header_path()),
     Members = native_interface_members(Header),
     {match, Matches} = re:run(
@@ -1675,8 +1679,39 @@ aarch64_primitives_with_module_check() ->
         re:run(P, "MODP_|CTX_JS_MOD_PARAMS") =/= nomatch
     ],
     ?assert(length(Expected) > 10),
-    Actual = [I || {I, _} <- Members, aarch64_primitive_gets_module(I)],
-    ?assertEqual(Expected, Actual).
+    [
+        ?assertEqual({Backend, Expected}, {Backend, [I || {I, _} <- Members, GetsModule(I)]})
+     || {Backend, GetsModule} <- [
+            {jit_aarch64, fun aarch64_primitive_gets_module/1},
+            {jit_x86_64, fun x86_64_primitive_gets_module/1}
+        ]
+    ].
+
+%% On aarch64 and x86_64, generated code gives addresses to the VM, which subtracts the
+%% one of the start of the code, and looks for the result in the tables of labels and
+%% lines. In a module there is a header before the code in the stream.
+offsets_from_start_of_code_test_() ->
+    [
+        {
+            atom_to_list(Backend),
+            ?_assertEqual(code_after_header(Backend, 0), code_after_header(Backend, 20))
+        }
+     || Backend <- [jit_aarch64, jit_x86_64]
+    ].
+
+code_after_header(Backend, HeaderSize) ->
+    Header = jit_stream_binary:append(jit_stream_binary:new(0), <<0:(HeaderSize * 8)>>),
+    State0 = Backend:new(?JIT_VARIANT_PIC, jit_stream_binary, Header),
+    State1 = Backend:jump_table(State0, 1),
+    State2 = Backend:add_label(State1, 1),
+    Line = {10, Backend:offset(State2)},
+    State3 = Backend:call_primitive_last(State2, ?PRIM_RAISE_ERROR, [
+        ctx, jit_state, offset, ?BADARG_ATOM
+    ]),
+    State4 = Backend:add_label(State3, 0),
+    State5 = Backend:return_labels_and_lines(State4, [Line]),
+    <<_:HeaderSize/binary, Code/binary>> = Backend:stream(Backend:update_branches(State5)),
+    Code.
 
 %% Whether the code of a call loads the address of the module to r0 first
 aarch64_primitive_gets_module(Primitive) ->
@@ -1687,6 +1722,16 @@ aarch64_primitive_gets_module(Primitive) ->
     ),
     <<_LoadPrimitive:4/binary, First:4/binary, _/binary>> = jit_aarch64:stream(State1),
     First =:= LoadModule.
+
+%% Same, to rdi
+x86_64_primitive_gets_module(Primitive) ->
+    State0 = jit_x86_64:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State1 = jit_x86_64:call_primitive_last(State0, Primitive, [ctx, jit_state]),
+    LoadModule = jit_x86_64_asm:movq(
+        {rip, jit_constants:code_module_offset(module) - 7}, rdi
+    ),
+    binary:longest_common_prefix([LoadModule, jit_x86_64:stream(State1)]) =:=
+        byte_size(LoadModule).
 
 %% The struct member list, as {Index, ReturnType}, in declaration order --
 %% which is the primitive numbering in jit/src/primitives.hrl.
@@ -2701,7 +2746,7 @@ stack_frame_hot_path_test_() ->
      || {Backend, Arch, Range, Dump} <- [
             {jit_aarch64, aarch64, {16#174, 16#190}, stack_frame_hot_path_aarch64()},
             {jit_arm32, arm32, {16#38, 16#68}, stack_frame_hot_path_arm32()},
-            {jit_x86_64, x86_64, {16#6b, 16#96}, stack_frame_hot_path_x86_64()}
+            {jit_x86_64, x86_64, {16#69, 16#94}, stack_frame_hot_path_x86_64()}
         ]
     ].
 
@@ -2736,7 +2781,7 @@ stack_frame_hot_path_x86_64() ->
     <<
         "   0:	49 8d 47 f0          	lea    -0x10(%r15),%rax\n"
         "   4:	4c 39 e0             	cmp    %r12,%rax\n"
-        "   7:	0f 8c b6 00 00 00    	jl     0xc3\n"
+        "   7:	0f 8c 3b 00 00 00    	jl     0x48\n"
         "   d:	49 83 ef 10          	sub    $0x10,%r15\n"
         "  11:	49 8b 86 e0 00 00 00 	mov    0xe0(%r14),%rax\n"
         "  18:	49 89 47 08          	mov    %rax,0x8(%r15)\n"
@@ -2831,8 +2876,8 @@ update_record_dump_test_() ->
             {jit_aarch64, aarch64, copy, 2, {16#174, 16#1a4}, update_record_copy_aarch64()},
             {jit_arm32, arm32, reuse, 1, {16#38, 16#94}, update_record_reuse_arm32()},
             {jit_arm32, arm32, copy, 2, {16#38, 16#74}, update_record_copy_arm32()},
-            {jit_x86_64, x86_64, reuse, 1, {16#6b, 16#bf}, update_record_reuse_x86_64()},
-            {jit_x86_64, x86_64, copy, 2, {16#6b, 16#a9}, update_record_copy_x86_64()}
+            {jit_x86_64, x86_64, reuse, 1, {16#69, 16#bd}, update_record_reuse_x86_64()},
+            {jit_x86_64, x86_64, copy, 2, {16#69, 16#a7}, update_record_copy_x86_64()}
         ]
     ].
 
@@ -2982,7 +3027,7 @@ exact_compare_atom_dump_test_() ->
      || {Backend, Arch, Range, Dump} <- [
             {jit_aarch64, aarch64, {16#174, 16#198}, exact_compare_atom_aarch64()},
             {jit_arm32, arm32, {16#38, 16#60}, exact_compare_atom_arm32()},
-            {jit_x86_64, x86_64, {16#6b, 16#9b}, exact_compare_atom_x86_64()}
+            {jit_x86_64, x86_64, {16#69, 16#9d}, exact_compare_atom_x86_64()}
         ]
     ].
 
@@ -3015,18 +3060,20 @@ exact_compare_atom_arm32() ->
 
 exact_compare_atom_x86_64() ->
     <<
-        "   0:	8b 05 e3 3e ff ff    	mov    -0xc11d(%rip),%eax        # 0xffffffffffff3ee9\n"
+        "   0:	8b 05 e5 3e ff ff    	mov    -0xc11b(%rip),%eax        # 0xffffffffffff3eeb\n"
         "   6:	4d 8b 5e 58          	mov    0x58(%r14),%r11\n"
         "   a:	49 39 c3             	cmp    %rax,%r11\n"
         "   d:	74 02                	je     0x11\n"
-        "   f:	eb ca                	jmp    0xffffffffffffffdb\n"
-        "  11:	8b 05 d2 3e ff ff    	mov    -0xc12e(%rip),%eax        # 0xffffffffffff3ee9\n"
+        "   f:	eb c8                	jmp    0xffffffffffffffd9\n"
+        "  11:	8b 05 d4 3e ff ff    	mov    -0xc12c(%rip),%eax        # 0xffffffffffff3eeb\n"
         "  17:	4d 8b 5e 60          	mov    0x60(%r14),%r11\n"
         "  1b:	49 39 c3             	cmp    %rax,%r11\n"
         "  1e:	75 02                	jne    0x22\n"
-        "  20:	eb b9                	jmp    0xffffffffffffffdb\n"
+        "  20:	eb b7                	jmp    0xffffffffffffffd9\n"
         "  22:	49 8b 86 e0 00 00 00 	mov    0xe0(%r14),%rax\n"
-        "  29:	4c 8b 1d 4d ff ff ff 	mov    -0xb3(%rip),%r11        # 0xffffffffffffff7d"
+        "  29:	48 85 c0             	test   %rax,%rax\n"
+        "  2c:	0f 8c 0d 00 00 00    	jl     0x3f\n"
+        "  32:	ff e0                	jmp    *%rax"
     >>.
 
 %% is_tagged_tuple {f,1} {x,0} 3 {atom,1} and select_tuple_arity {x,1} {f,1} with the
@@ -3048,7 +3095,7 @@ tuple_header_dump_test_() ->
      || {Backend, Arch, Range, Dump} <- [
             {jit_aarch64, aarch64, {16#174, 16#1b4}, tuple_header_aarch64()},
             {jit_arm32, arm32, {16#38, 16#90}, tuple_header_arm32()},
-            {jit_x86_64, x86_64, {16#6b, 16#cf}, tuple_header_x86_64()}
+            {jit_x86_64, x86_64, {16#69, 16#d1}, tuple_header_x86_64()}
         ]
     ].
 
@@ -3104,29 +3151,31 @@ tuple_header_x86_64() ->
         "   4:	49 89 c3             	mov    %rax,%r11\n"
         "   7:	41 80 e3 03          	and    $0x3,%r11b\n"
         "   b:	41 80 fb 02          	cmp    $0x2,%r11b\n"
-        "   f:	75 ca                	jne    0xffffffffffffffdb\n"
+        "   f:	75 c8                	jne    0xffffffffffffffd9\n"
         "  11:	48 83 e0 fc          	and    $0xfffffffffffffffc,%rax\n"
         "  15:	4c 8b 18             	mov    (%rax),%r11\n"
         "  18:	49 81 fb c0 00 00 00 	cmp    $0xc0,%r11\n"
         "  1f:	74 02                	je     0x23\n"
-        "  21:	eb b8                	jmp    0xffffffffffffffdb\n"
+        "  21:	eb b6                	jmp    0xffffffffffffffd9\n"
         "  23:	48 8b 40 08          	mov    0x8(%rax),%rax\n"
-        "  27:	44 8b 1d bb 3e ff ff 	mov    -0xc145(%rip),%r11d        # 0xffffffffffff3ee9\n"
+        "  27:	44 8b 1d bd 3e ff ff 	mov    -0xc143(%rip),%r11d        # 0xffffffffffff3eeb\n"
         "  2e:	4c 39 d8             	cmp    %r11,%rax\n"
         "  31:	74 02                	je     0x35\n"
-        "  33:	eb a6                	jmp    0xffffffffffffffdb\n"
+        "  33:	eb a4                	jmp    0xffffffffffffffd9\n"
         "  35:	49 8b 46 60          	mov    0x60(%r14),%rax\n"
         "  39:	48 83 e0 fc          	and    $0xfffffffffffffffc,%rax\n"
         "  3d:	48 8b 00             	mov    (%rax),%rax\n"
         "  40:	48 3d 80 00 00 00    	cmp    $0x80,%rax\n"
         "  46:	75 02                	jne    0x4a\n"
-        "  48:	eb 91                	jmp    0xffffffffffffffdb\n"
+        "  48:	eb 8f                	jmp    0xffffffffffffffd9\n"
         "  4a:	48 3d c0 00 00 00    	cmp    $0xc0,%rax\n"
         "  50:	75 02                	jne    0x54\n"
-        "  52:	eb 87                	jmp    0xffffffffffffffdb\n"
-        "  54:	eb 85                	jmp    0xffffffffffffffdb\n"
+        "  52:	eb 85                	jmp    0xffffffffffffffd9\n"
+        "  54:	eb 83                	jmp    0xffffffffffffffd9\n"
         "  56:	49 8b 86 e0 00 00 00 	mov    0xe0(%r14),%rax\n"
-        "  5d:	4c 8b 1d 19 ff ff ff 	mov    -0xe7(%rip),%r11        # 0xffffffffffffff7d"
+        "  5d:	48 85 c0             	test   %rax,%rax\n"
+        "  60:	0f 8c 0d 00 00 00    	jl     0x73\n"
+        "  66:	ff e0                	jmp    *%rax"
     >>.
 
 %% is_ge {f,1} {tr,{x,0},integer} {integer,3} and is_ge {f,1} {integer,3} {tr,{x,1},integer}:
@@ -3144,7 +3193,7 @@ integer_and_literal_dump_test_() ->
      || {Backend, Arch, Range, Dump} <- [
             {jit_aarch64, aarch64, {16#174, 16#1cc}, integer_and_literal_aarch64()},
             {jit_arm32, arm32, {16#38, 16#98}, integer_and_literal_arm32()},
-            {jit_x86_64, x86_64, {16#6b, 16#e1}, integer_and_literal_x86_64()}
+            {jit_x86_64, x86_64, {16#69, 16#df}, integer_and_literal_x86_64()}
         ]
     ].
 
@@ -3215,11 +3264,11 @@ integer_and_literal_x86_64() ->
         "  1f:	41 83 e3 3f          	and    $0x3f,%r11d\n"
         "  23:	49 83 fb 08          	cmp    $0x8,%r11\n"
         "  27:	74 02                	je     0x2b\n"
-        "  29:	eb b0                	jmp    0xffffffffffffffdb\n"
+        "  29:	eb ae                	jmp    0xffffffffffffffd9\n"
         "  2b:	e9 08 00 00 00       	jmp    0x38\n"
         "  30:	48 83 f8 3f          	cmp    $0x3f,%rax\n"
         "  34:	7d 02                	jge    0x38\n"
-        "  36:	eb a3                	jmp    0xffffffffffffffdb\n"
+        "  36:	eb a1                	jmp    0xffffffffffffffd9\n"
         "  38:	49 8b 46 60          	mov    0x60(%r14),%rax\n"
         "  3c:	49 89 c3             	mov    %rax,%r11\n"
         "  3f:	41 80 e3 0f          	and    $0xf,%r11b\n"
@@ -3231,11 +3280,11 @@ integer_and_literal_x86_64() ->
         "  57:	41 83 e3 3f          	and    $0x3f,%r11d\n"
         "  5b:	49 83 fb 08          	cmp    $0x8,%r11\n"
         "  5f:	75 05                	jne    0x66\n"
-        "  61:	e9 75 ff ff ff       	jmp    0xffffffffffffffdb\n"
+        "  61:	e9 73 ff ff ff       	jmp    0xffffffffffffffd9\n"
         "  66:	e9 0b 00 00 00       	jmp    0x76\n"
         "  6b:	48 83 f8 3f          	cmp    $0x3f,%rax\n"
         "  6f:	7e 05                	jle    0x76\n"
-        "  71:	e9 65 ff ff ff       	jmp    0xffffffffffffffdb"
+        "  71:	e9 63 ff ff ff       	jmp    0xffffffffffffffd9"
     >>.
 
 %% is_ge {f,1} {x,0} {x,1}: the operands are tested and compared where they are.

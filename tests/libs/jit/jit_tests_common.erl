@@ -955,10 +955,12 @@ compile_opcodes(Backend, Opcodes) ->
             Module;
         jit_x86_64 ->
             % There is no label 0 in the table, but the function it stands for
-            % is there: lea and ret, 8 bytes.
-            [{1, Start}, {2, _}] = Labels = labels_table(Stream, 2),
-            End = byte_size(Stream) - tables_size(length(Labels)) - 8,
-            binary:part(Stream, Start, End - Start);
+            % is there: lea and ret, 8 bytes. Offsets are relative to the start of
+            % the code
+            <<HeaderSize:32, _Header:HeaderSize/binary, Code/binary>> = Stream,
+            [{1, Start}, {2, _}] = Labels = labels_table(Code, 2),
+            End = byte_size(Code) - tables_size(length(Labels)) - 8,
+            binary:part(Code, Start, End - Start);
         jit_aarch64 ->
             % Offsets are relative to the start of the code
             <<HeaderSize:32, _Header:HeaderSize/binary, Code/binary>> = Stream,

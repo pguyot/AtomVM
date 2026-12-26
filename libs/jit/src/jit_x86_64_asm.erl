@@ -1024,6 +1024,8 @@ popq(Reg) ->
         {1, Index} -> <<16#41, (16#58 + Index)>>
     end.
 
+jmpq({rip, Offset}) when ?IS_SINT32_T(Offset) ->
+    <<16#FF, 16#25, Offset:32/little>>;
 jmpq({0, Reg}) ->
     {REX_B, MODRM_RM} = x86_64_x_reg(Reg),
     (case {REX_B, MODRM_RM} of
