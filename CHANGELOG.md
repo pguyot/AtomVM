@@ -274,6 +274,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   32-bit targets
 - Fixed stacktraces of errors raised by NIFs: the function that called the NIF was missing, unless
   it was a tail call, and functions that catch exceptions could be there twice
+- Fixed the lines of calls in stacktraces with modules compiled to native code when they are called,
+  or precompiled with DWARF: it could be the one of the next line
 
 ## [0.7.0-beta.0] - 2026-09-28
 
