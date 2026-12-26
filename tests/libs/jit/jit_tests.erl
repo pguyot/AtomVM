@@ -2285,7 +2285,7 @@ stack_frame_hot_path_test_() ->
             )
         end}
      || {Backend, Arch, Range, Dump} <- [
-            {jit_aarch64, aarch64, {16#90, 16#ac}, stack_frame_hot_path_aarch64()},
+            {jit_aarch64, aarch64, {16#98, 16#b4}, stack_frame_hot_path_aarch64()},
             {jit_arm32, arm32, {16#38, 16#68}, stack_frame_hot_path_arm32()},
             {jit_x86_64, x86_64, {16#6b, 16#99}, stack_frame_hot_path_x86_64()}
         ]
@@ -2352,10 +2352,10 @@ type_test_of_literal_test_() ->
     ].
 
 type_test_of_literal_dump_test() ->
-    Code = function_code(jit_aarch64, type_test_of_literal_body(?OP_IS_MAP), {16#a4, 16#c8}),
+    Code = function_code(jit_aarch64, type_test_of_literal_body(?OP_IS_MAP), {16#ac, 16#d0}),
     Dump =
         <<
-            "   0:	58fa1da7 	ldr	x7, 0xffffffffffff43b4\n"
+            "   0:	58fa1d67 	ldr	x7, 0xffffffffffff43ac\n"
             "   4:	b4000987 	cbz	x7, 0x134\n"
             "   8:	3707fd87 	tbnz	w7, #0, 0xffffffffffffffb8\n"
             "   c:	f85fe0e8 	ldur	x8, [x7, #-2]\n"
@@ -2379,10 +2379,10 @@ loop_registers_test_() ->
         {integer_to_list(Arity) ++ " arguments", fun() ->
             Body =
                 <<?OP_IS_NONEMPTY_LIST, 21, 3, ?OP_GET_TL, 3, 3, ?OP_CALL_ONLY, Arity:4, 0:4, 37>>,
-            ?assertStream(aarch64, Dump, function_code(jit_aarch64, Body, {16#90, End}))
+            ?assertStream(aarch64, Dump, function_code(jit_aarch64, Body, {16#98, End}))
         end}
      || {Arity, End, Dump} <- [
-            {2, 16#a8, <<
+            {2, 16#b0, <<
                 "   0:	370ffe79 	tbnz	w25, #1, 0xffffffffffffffcc\n"
                 "   4:	927ef727 	and	x7, x25, #0xfffffffffffffffc\n"
                 "   8:	f94000f9 	ldr	x25, [x7]\n"
@@ -2390,7 +2390,7 @@ loop_registers_test_() ->
                 "  10:	f1000718 	subs	x24, x24, #0x1\n"
                 "  14:	54ffff61 	b.ne	0x0"
             >>},
-            {5, 16#ac, <<
+            {5, 16#b4, <<
                 "   0:	f9403eab 	ldr	x11, [x21, #120]\n"
                 "   4:	370ffe59 	tbnz	w25, #1, 0xffffffffffffffcc\n"
                 "   8:	927ef727 	and	x7, x25, #0xfffffffffffffffc\n"
@@ -2414,8 +2414,8 @@ update_record_dump_test_() ->
             ?assertStream(Arch, Dump, function_code(Backend, Body, AtomChunk, <<>>, Range))
         end}
      || {Backend, Arch, Hint, Atom, Range, Dump} <- [
-            {jit_aarch64, aarch64, reuse, 1, {16#90, 16#dc}, update_record_reuse_aarch64()},
-            {jit_aarch64, aarch64, copy, 2, {16#90, 16#c0}, update_record_copy_aarch64()},
+            {jit_aarch64, aarch64, reuse, 1, {16#98, 16#e4}, update_record_reuse_aarch64()},
+            {jit_aarch64, aarch64, copy, 2, {16#98, 16#c8}, update_record_copy_aarch64()},
             {jit_arm32, arm32, reuse, 1, {16#38, 16#94}, update_record_reuse_arm32()},
             {jit_arm32, arm32, copy, 2, {16#38, 16#74}, update_record_copy_arm32()},
             {jit_x86_64, x86_64, reuse, 1, {16#6b, 16#bf}, update_record_reuse_x86_64()},
@@ -2567,7 +2567,7 @@ exact_compare_atom_dump_test_() ->
             )
         end}
      || {Backend, Arch, Range, Dump} <- [
-            {jit_aarch64, aarch64, {16#90, 16#b8}, exact_compare_atom_aarch64()},
+            {jit_aarch64, aarch64, {16#98, 16#c0}, exact_compare_atom_aarch64()},
             {jit_arm32, arm32, {16#38, 16#60}, exact_compare_atom_arm32()},
             {jit_x86_64, x86_64, {16#6b, 16#9b}, exact_compare_atom_x86_64()}
         ]
@@ -2575,10 +2575,10 @@ exact_compare_atom_dump_test_() ->
 
 exact_compare_atom_aarch64() ->
     <<
-        "   0:	18f9f627 	ldr	w7, 0xffffffffffff3ec4\n"
+        "   0:	18f9f5e7 	ldr	w7, 0xffffffffffff3ebc\n"
         "   4:	eb07033f 	cmp	x25, x7\n"
         "   8:	54fffe21 	b.ne	0xffffffffffffffcc\n"
-        "   c:	18f9f5c7 	ldr	w7, 0xffffffffffff3ec4\n"
+        "   c:	18f9f587 	ldr	w7, 0xffffffffffff3ebc\n"
         "  10:	eb07035f 	cmp	x26, x7\n"
         "  14:	54fffdc0 	b.eq	0xffffffffffffffcc\n"
         "  18:	b7f8005e 	tbnz	x30, #63, 0x20\n"
@@ -2634,7 +2634,7 @@ tuple_header_dump_test_() ->
             )
         end}
      || {Backend, Arch, Range, Dump} <- [
-            {jit_aarch64, aarch64, {16#90, 16#d0}, tuple_header_aarch64()},
+            {jit_aarch64, aarch64, {16#98, 16#d8}, tuple_header_aarch64()},
             {jit_arm32, arm32, {16#38, 16#90}, tuple_header_arm32()},
             {jit_x86_64, x86_64, {16#6b, 16#cf}, tuple_header_x86_64()}
         ]
@@ -2647,7 +2647,7 @@ tuple_header_aarch64() ->
         "   8:	f10300ff 	cmp	x7, #0xc0\n"
         "   c:	54fffe01 	b.ne	0xffffffffffffffcc\n"
         "  10:	f8406327 	ldur	x7, [x25, #6]\n"
-        "  14:	18f9f588 	ldr	w8, 0xffffffffffff3ec4\n"
+        "  14:	18f9f548 	ldr	w8, 0xffffffffffff3ebc\n"
         "  18:	eb0800ff 	cmp	x7, x8\n"
         "  1c:	54fffd81 	b.ne	0xffffffffffffffcc\n"
         "  20:	f85fe347 	ldur	x7, [x26, #-2]\n"
@@ -2730,7 +2730,7 @@ integer_and_literal_dump_test_() ->
             )
         end}
      || {Backend, Arch, Range, Dump} <- [
-            {jit_aarch64, aarch64, {16#90, 16#e8}, integer_and_literal_aarch64()},
+            {jit_aarch64, aarch64, {16#98, 16#f0}, integer_and_literal_aarch64()},
             {jit_arm32, arm32, {16#38, 16#98}, integer_and_literal_arm32()},
             {jit_x86_64, x86_64, {16#6b, 16#e1}, integer_and_literal_x86_64()}
         ]
@@ -2834,7 +2834,7 @@ operands_in_registers_dump_test_() ->
             ?assertStream(Arch, Dump, function_code(Backend, Body, ?ATOMS_FUNCTION, <<>>, Range))
         end}
      || {Backend, Arch, Range, Dump} <- [
-            {jit_aarch64, aarch64, {16#90, 16#a4}, operands_in_registers_aarch64()}
+            {jit_aarch64, aarch64, {16#98, 16#ac}, operands_in_registers_aarch64()}
         ]
     ].
 
@@ -2859,7 +2859,7 @@ results_in_registers_dump_test_() ->
             ?assertStream(Arch, Dump, function_code(Backend, Body, ?ATOMS_FUNCTION, <<>>, Range))
         end}
      || {Backend, Arch, Range, Dump} <- [
-            {jit_aarch64, aarch64, {16#90, 16#d4}, results_in_registers_aarch64()}
+            {jit_aarch64, aarch64, {16#98, 16#dc}, results_in_registers_aarch64()}
         ]
     ].
 

@@ -80,8 +80,9 @@ code_offsets_test_() ->
         ?_assertEqual(-148, jit_constants:code_atom_offset({4, 2, 1}, 1)),
         ?_assertEqual(-128, jit_constants:code_import_offset({4, 2, 1}, 0, call)),
         ?_assertEqual(-48, jit_constants:code_literal_offset({4, 2, 1}, 0)),
-        ?_assertEqual(-40, jit_constants:code_module_offset(catch_labels_base)),
-        ?_assertEqual(-32, jit_constants:code_module_offset(module)),
+        ?_assertEqual(-40, jit_constants:code_module_offset(module)),
+        ?_assertEqual(-32, jit_constants:code_module_offset(catch_labels_base)),
+        ?_assertEqual(-28, jit_constants:code_module_offset(code_size)),
         ?_assertEqual(-24, jit_constants:code_module_offset(cp_base))
     ].
 

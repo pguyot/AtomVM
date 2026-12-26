@@ -245,12 +245,26 @@ static inline void jit_state_set_module(JITState *jit_state, Module *mod)
 #endif
 }
 
-// Same, for a function of mod that is called. A native cp does not tell which
-// module it is in, and the called function returns to it.
+// Same, for a function of mod, which has native code, that is called.
 static inline void jit_state_call_module(Context *ctx, JITState *jit_state, Module *mod)
 {
     ctx->cp = cp_encode(ctx->cp, jit_state->module);
     jit_state_set_module(jit_state, mod);
+}
+
+// Encode ctx->cp for a function that is emulated, or that may be: it has no
+// return instruction for a native one, whatever the module it is in.
+static void jit_encode_cp(Context *ctx)
+{
+#ifdef JIT_NATIVE_CP
+    if (cp_is_native(ctx->cp)) {
+        Module *mod = globalcontext_get_module_by_native_cp(ctx->global, ctx->cp);
+        assert(mod != NULL);
+        ctx->cp = cp_encode(ctx->cp, mod);
+    }
+#else
+    UNUSED(ctx);
+#endif
 }
 
 #ifndef JIT_OFFSET_FRAMELESS
@@ -351,9 +365,10 @@ _Static_assert(offsetof(JITState, constants) == 0x30, "jit_state->constants is 0
 // Between the constants of a module and its code
 _Static_assert(sizeof(struct NativeCodeMapHeader) == 16, "NATIVE_CODE_MAP_HEADER_SIZE is 16 in jit/src/jit_constants.erl");
 _Static_assert(sizeof(struct ModuleCodeConstants) == 24, "MODULE_CODE_CONSTANTS_SIZE is 24 in jit/src/jit_constants.erl");
-_Static_assert(offsetof(struct ModuleCodeConstants, catch_labels_base) == 0, "catch_labels_base is the first one in jit/src/jit_constants.erl");
-_Static_assert(offsetof(struct ModuleCodeConstants, module) == 8, "module is the second one in jit/src/jit_constants.erl");
-_Static_assert(offsetof(struct ModuleCodeConstants, cp_base) == 16, "cp_base is the third one in jit/src/jit_constants.erl");
+_Static_assert(offsetof(struct ModuleCodeConstants, module) == 0, "module is the first one in jit/src/jit_constants.erl");
+_Static_assert(offsetof(struct ModuleCodeConstants, catch_labels_base) == 8, "catch_labels_base is the second one in jit/src/jit_constants.erl");
+_Static_assert(offsetof(struct ModuleCodeConstants, code_size) == 12, "code_size is after catch_labels_base in jit/src/jit_constants.erl");
+_Static_assert(offsetof(struct ModuleCodeConstants, cp_base) == 16, "cp_base is the last one in jit/src/jit_constants.erl");
 #endif
 #ifdef JIT_CONSTANTS_BEFORE_CODE
 _Static_assert(sizeof(struct ImportSlot) == 40, "IMPORT_SLOT_SIZE is 40 in jit/src/jit_constants.erl");
@@ -522,8 +537,13 @@ static Context *jit_return(Context *ctx, JITState *jit_state)
 {
 #ifdef JIT_NATIVE_CP
     if (cp_is_native(ctx->cp)) {
-        // Return address in the module that returns
-        assert(module_contains_native_cp(jit_state->module, ctx->cp));
+        if (!module_contains_native_cp(jit_state->module, ctx->cp)) {
+            // The code there makes its module the current one, but the process
+            // may be scheduled out first
+            Module *caller = globalcontext_get_module_by_native_cp(ctx->global, ctx->cp);
+            assert(caller != NULL);
+            jit_state_set_module(jit_state, caller);
+        }
         jit_state->continuation = (NativeContinuation) (uintptr_t) ctx->cp;
         return ctx;
     }
@@ -1173,6 +1193,7 @@ static Context *jit_call_ext0(Context *ctx, JITState *jit_state, int offset, int
             const struct ModuleFunction *jump = EXPORTED_FUNCTION_TO_MODULE_FUNCTION(func);
             if (jump->target->native_code == NULL) {
                 SMP_MODULE_UNLOCK(jit_state->module);
+                jit_encode_cp(ctx);
 #ifndef AVM_NO_EMU
                 if (module_is_pinned_emu(jump->target)) {
                     // The target is pinned to emulated execution: hand off
@@ -2457,6 +2478,9 @@ static inline void jit_update_import_slot(Module *mod, struct ImportSlot *slot, 
 // one, and all those of BIFs, NIFs, and functions of modules that are emulated.
 // slot_field is the field of the slot that the code of the call has read.
 //
+// With JIT_NATIVE_CP, the result is JIT_NATIVE_STAY to return to ctx->cp, which
+// has the address of a call instruction.
+//
 // For a tail call, tail_site points to the 32 bits that the backend emits after
 // it, aligned or not: twice the number of words the code has removed from the
 // stack, plus 1 if the function has no stack frame. For another call it is NULL,
@@ -2478,11 +2502,24 @@ static JIT_INLINE_IN_SHIM uintptr_t jit_call_import(Context *ctx, JITState *jit_
     int arity = slot->arity;
     uintptr_t result;
     if (tail_site == NULL) {
+#ifdef JIT_NATIVE_CP
+        cp_t return_address = ctx->cp;
+        assert(module_contains_native_cp(mod, return_address));
+        int resume_offset = (uintptr_t) return_address - (uintptr_t) mod->native_code;
+#else
         int resume_offset = cp_to_offset(ctx->cp);
+#endif
         result = jit_call_ext_direct(ctx, jit_state, resume_offset, arity, index, CALL_EXT_NO_DEALLOC_MFA);
         if (LIKELY(result == (uintptr_t) JIT_NATIVE_STAY)) {
             // A NIF or a BIF: the slot remains the same
+#ifdef JIT_NATIVE_CP
+            // jit_call_ext_direct has encoded it if the function was not
+            // resolved, as if it were one to branch to
+            ctx->cp = return_address;
+            return result;
+#else
             return JIT_DIRECT_TAGGED(jit_state, (uintptr_t) mod->native_code + resume_offset);
+#endif
         }
     } else {
         uint32_t site;
@@ -2498,6 +2535,13 @@ static JIT_INLINE_IN_SHIM uintptr_t jit_call_import(Context *ctx, JITState *jit_
         jit_state->continuation = 0;
         result = jit_call_ext_last_direct(ctx, jit_state, offset, arity, index,
             frame_size > 0 ? frame_size - CP_SIZE_IN_TERMS : CALL_EXT_NO_DEALLOC);
+#ifdef JIT_NATIVE_CP
+        // The caller resumes, where ctx->cp says. A result with bit 0 clear is
+        // another process, and this one may not exist any more.
+        if ((result & 1) != 0 && cp_is_native(ctx->cp) && (result & ~(uintptr_t) 3) == (uintptr_t) ctx->cp) {
+            return (uintptr_t) JIT_NATIVE_STAY;
+        }
+#endif
     }
     jit_update_import_slot(mod, slot, index);
     return result;
@@ -3065,6 +3109,7 @@ static Context *jit_apply(Context *ctx, JITState *jit_state, int offset, term mo
                 jit_state->continuation = JIT_CONTINUATION_FOR_LABEL(jit_state->module, target_label);
                 return ctx;
             }
+            jit_encode_cp(ctx);
 #ifndef AVM_NO_EMU
             if (module_is_pinned_emu(target_module)) {
                 // The target is pinned to emulated execution: hand off to
@@ -3817,10 +3862,29 @@ static void jit_set_tuple_element(Context *ctx, term tuple, uint32_t position, t
 // use the profile, and reserve the pinned registers in the build that
 // generates it, including when linking with LTO: on aarch64,
 // -ffixed-x19 -ffixed-x21.
+#if defined(JIT_NATIVE_CP) && !defined(NDEBUG)
+// The current module must be the one of the code that called the shim. After a
+// tail call, the return address is not in the code of a module.
+static NOINLINE void jit_assert_current_module(const Context *ctx, const JITState *jit_state, const void *return_address)
+{
+    Module *mod = globalcontext_get_module_by_native_cp(ctx->global, (cp_t) (uintptr_t) return_address);
+    if (UNLIKELY(mod != NULL && mod != jit_state->module)) {
+        fprintf(stderr, "current module is %i, but %p is in %i\n", jit_state->module->module_index, return_address, mod->module_index);
+        AVM_ABORT();
+    }
+}
+#define JS_READ()                                                   \
+    register JITState *jit_state __asm__(JIT_PINNED_JIT_STATE_REG); \
+    register Context *current_ctx __asm__(JIT_PINNED_CTX_REG);      \
+    __asm__ volatile(""                                             \
+                     : "=r"(jit_state), "=r"(current_ctx));         \
+    jit_assert_current_module(current_ctx, jit_state, __builtin_return_address(0))
+#else
 #define JS_READ()                                                   \
     register JITState *jit_state __asm__(JIT_PINNED_JIT_STATE_REG); \
     __asm__ volatile(""                                             \
                      : "=r"(jit_state))
+#endif
 #define CTX_READ()                                     \
     register Context *ctx __asm__(JIT_PINNED_CTX_REG); \
     __asm__ volatile(""                                \

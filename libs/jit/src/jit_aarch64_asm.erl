@@ -1249,13 +1249,22 @@ tbnz(Rt, Bit, Offset) when Offset >= -32768 andalso Offset < 32768 ->
     >>.
 
 %% Emit a compare instruction
--spec cmp(aarch64_gpr_register(), aarch64_gpr_register() | integer()) -> binary().
+-spec cmp(
+    aarch64_gpr_register(),
+    aarch64_gpr_register() | {aarch64_gpr_register(), lsr, 0..63} | integer()
+) -> binary().
 cmp(Rn, Rm) when is_atom(Rn), is_atom(Rm) ->
     RnNum = reg_to_num(Rn),
     RmNum = reg_to_num(Rm),
     %% AArch64 CMP (shifted register) encoding: CMP Rn, Rm
     %% This is SUBS XZR, Rn, Rm: 11101011000mmmmm000000nnnnn11111
     <<(16#EB00001F bor (RmNum bsl 16) bor (RnNum bsl 5)):32/little>>;
+cmp(Rn, {Rm, lsr, Shift}) when is_atom(Rn), is_atom(Rm), Shift >= 0, Shift =< 63 ->
+    RnNum = reg_to_num(Rn),
+    RmNum = reg_to_num(Rm),
+    <<
+        (16#EB40001F bor (RmNum bsl 16) bor (Shift bsl 10) bor (RnNum bsl 5)):32/little
+    >>;
 cmp(Rn, Imm) when is_atom(Rn), is_integer(Imm), Imm >= 0, Imm =< 4095 ->
     RnNum = reg_to_num(Rn),
     %% AArch64 CMP (immediate) encoding: CMP Rn, #imm

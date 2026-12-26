@@ -1873,7 +1873,7 @@ import_stubs_test() ->
     ?BACKEND:assert_all_native_free(State),
     Dump = <<
         "   0:	31 f6                	xor    %esi,%esi\n"
-        "   2:	48 8b 05 d7 ff ff ff 	mov    -0x29(%rip),%rax        # 0xffffffffffffffe0\n"
+        "   2:	48 8b 05 cf ff ff ff 	mov    -0x31(%rip),%rax        # 0xffffffffffffffd8\n"
         "   9:	49 89 45 00          	mov    %rax,0x0(%r13)\n"
         "   d:	50                   	push   %rax\n"
         "   e:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
