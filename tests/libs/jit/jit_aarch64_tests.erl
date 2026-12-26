@@ -2043,10 +2043,11 @@ call_ext_with_cp_direct_far_test_() ->
     [
         {integer_to_list(Start), fun() ->
             State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
-            State1 = lists:foldl(
-                fun(_, AccState) -> ?BACKEND:debugger(AccState) end,
-                State0,
-                lists:seq(1, Start div 4)
+            % A single append: one per instruction is quadratic
+            Filler = binary:copy(jit_aarch64_asm:nop(), Start div 4),
+            % element 3 of #state{} is the stream
+            State1 = setelement(
+                3, State0, jit_stream_binary:append(?BACKEND:stream(State0), Filler)
             ),
             Start = ?BACKEND:offset(State1),
             State2 = call_ext_with_cp_direct(State1),
