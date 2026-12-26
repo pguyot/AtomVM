@@ -551,6 +551,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   x16 on, for lack of native registers: as few as 3 on armv6m, 5 on arm32 and 6 on x86_64
 - Fixed `garbage_collect/1` and `group_leader/2` corrupting the memory of a process that is running,
   returning from a native function that waits for a signal, or taking a message in a `receive`
+- Fixed a `receive` that raises an error, for example `timeout_value`: the next one did not look at the
+  messages that were already in the mailbox
 
 ## [0.7.0-beta.0] - 2026-09-28
 

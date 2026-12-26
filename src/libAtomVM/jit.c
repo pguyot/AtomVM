@@ -700,6 +700,8 @@ static Context *jit_handle_error(Context *ctx, JITState *jit_state, jit_site_t s
             ctx, jit_state, site, false, UNDEFINED_ATOM, UNDEFINED_ATOM, 0);
     }
 
+    context_abandon_receive(ctx);
+
     // Copy exception fields to x registers
     ctx->x[0] = context_exception_class(ctx);
     ctx->x[1] = ctx->exception_reason;
@@ -2085,8 +2087,7 @@ static void jit_timeout(Context *ctx)
 {
     TRACE("jit_timeout: ctx->process_id=%" PRId32 "\n", ctx->process_id);
     context_update_flags(ctx, ~WaitingTimeoutExpired, NoFlags);
-    ctx->mailbox.receive_has_match_clauses = false;
-    mailbox_reset(&ctx->mailbox);
+    mailbox_receive_end(&ctx->mailbox);
 }
 
 static void jit_mailbox_next(Context *ctx)

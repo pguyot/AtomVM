@@ -400,6 +400,15 @@ void mailbox_enqueue_message(Context *c, MailboxMessage *m);
 void mailbox_reset(Mailbox *mbox);
 
 /**
+ * @brief End a receive that does not take a message.
+ *
+ * @details The next receive starts from the first message. To be called from
+ * the process only.
+ * @param mbox the mailbox to work with
+ */
+void mailbox_receive_end(Mailbox *mbox);
+
+/**
  * @brief Reserve the receive marker at the current end of the mailbox.
  * @returns true if the marker was taken; false when one is already live, in
  * which case the receive scans from the start as it always did.
