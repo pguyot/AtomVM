@@ -207,6 +207,11 @@ typedef uintptr_t NativeContinuation;
 typedef ModuleNativeEntryPoint NativeContinuation;
 #endif
 
+// Returned by primitives whose callers in native code go on when they get their
+// own context, when an error was raised and caught in the same process:
+// execution continues at the catch handler, jit_state->continuation.
+#define JIT_CONTEXT_ERROR_CAUGHT ((Context *) 1)
+
 struct SchedulerCaches;
 
 struct JITState

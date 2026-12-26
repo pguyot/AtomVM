@@ -508,6 +508,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed functions that end with a call to `process_info/2` on another process, `demonitor/2` with
   `flush` or another native function that waits for a signal: after an earlier call in the same
   function, the result was returned to that call instead of to the caller of the function
+- Fixed native code losing the `out_of_memory` error of a process that exceeds `max_heap_size` when it
+  processes a `garbage_collect/1` or `group_leader/2` signal in a `receive` within a `try` or `catch`
 - Fixed a crash of native code calling `process_info/2` on another process, or another native
   function that waits for a signal, through a fun or `apply`
 - Fixed emulated code of a VM that also runs precompiled native code: a function that ends with a call

@@ -624,6 +624,7 @@ compile_erlang(test_refc_binaries)
 compile_erlang(test_sub_binaries)
 compile_erlang(test_throw_call_ext_last)
 compile_erlang(test_trap_call_ext_last)
+compile_erlang(test_receive_signal_error)
 compile_erlang(test_return_address)
 compile_erlang(test_return_address_other)
 compile_erlang(test_trap_fun_apply)
@@ -1263,6 +1264,7 @@ set(erlang_test_beams
     test_sub_binaries.beam
     test_throw_call_ext_last.beam
     test_trap_call_ext_last.beam
+    test_receive_signal_error.beam
     test_return_address.beam
     test_return_address_other.beam
     test_trap_fun_apply.beam
