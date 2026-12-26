@@ -2898,10 +2898,10 @@ overwritten_register_aarch64() ->
         "   8:	d503201f 	nop\n"
         "   c:	aa0703fa 	mov	x26, x7\n"
         "  10:	d503201f 	nop\n"
-        "  14:	aa1603e7 	mov	x7, x22\n"
-        "  18:	910042d6 	add	x22, x22, #0x10\n"
-        "  1c:	f94006e8 	ldr	x8, [x23, #8]\n"
-        "  20:	a90020fa 	stp	x26, x8, [x7]"
+        "  14:	f94006e7 	ldr	x7, [x23, #8]\n"
+        "  18:	a8811eda 	stp	x26, x7, [x22], #16\n"
+        "  1c:	d1003edb 	sub	x27, x22, #0xf\n"
+        "  20:	d503201f 	nop"
     >>.
 
 %% update_record {atom,Hint} 3 {x,0} {x,1} {list,[2,{x,2}]} and return. With the
@@ -2916,8 +2916,8 @@ update_record_dump_test_() ->
             ?assertStream(Arch, Dump, function_code(Backend, Body, AtomChunk, <<>>, Range))
         end}
      || {Backend, Arch, Hint, Atom, Range, Dump} <- [
-            {jit_aarch64, aarch64, reuse, 1, {16#174, 16#1c0}, update_record_reuse_aarch64()},
-            {jit_aarch64, aarch64, copy, 2, {16#174, 16#1a4}, update_record_copy_aarch64()},
+            {jit_aarch64, aarch64, reuse, 1, {16#174, 16#1b0}, update_record_reuse_aarch64()},
+            {jit_aarch64, aarch64, copy, 2, {16#174, 16#194}, update_record_copy_aarch64()},
             {jit_arm32, arm32, reuse, 1, {16#38, 16#94}, update_record_reuse_arm32()},
             {jit_arm32, arm32, copy, 2, {16#38, 16#74}, update_record_copy_arm32()},
             {jit_x86_64, x86_64, reuse, 1, {16#69, 16#bd}, update_record_reuse_x86_64()},
@@ -2934,34 +2934,26 @@ update_record_reuse_aarch64() ->
         "  10:	b27f00e7 	orr	x7, x7, #0x2\n"
         "  14:	aa0703fa 	mov	x26, x7\n"
         "  18:	f90032a7 	str	x7, [x21, #96]\n"
-        "  1c:	1400000c 	b	0x4c\n"
-        "  20:	aa1603e8 	mov	x8, x22\n"
-        "  24:	910082d6 	add	x22, x22, #0x20\n"
-        "  28:	d2801809 	mov	x9, #0xc0\n"
-        "  2c:	f9000109 	str	x9, [x8]\n"
-        "  30:	a940a8e9 	ldp	x9, x10, [x7, #8]\n"
-        "  34:	a900a909 	stp	x9, x10, [x8, #8]\n"
-        "  38:	f9400ce9 	ldr	x9, [x7, #24]\n"
-        "  3c:	f9000d09 	str	x9, [x8, #24]\n"
-        "  40:	f900091b 	str	x27, [x8, #16]\n"
-        "  44:	b27f011a 	orr	x26, x8, #0x2\n"
-        "  48:	f90032ba 	str	x26, [x21, #96]"
+        "  1c:	14000008 	b	0x3c\n"
+        "  20:	d2801808 	mov	x8, #0xc0\n"
+        "  24:	f94004e9 	ldr	x9, [x7, #8]\n"
+        "  28:	a88226c8 	stp	x8, x9, [x22], #32\n"
+        "  2c:	f9400ce8 	ldr	x8, [x7, #24]\n"
+        "  30:	a93f22db 	stp	x27, x8, [x22, #-16]\n"
+        "  34:	d1007ada 	sub	x26, x22, #0x1e\n"
+        "  38:	f90032ba 	str	x26, [x21, #96]"
     >>.
 
 update_record_copy_aarch64() ->
     <<
         "   0:	927ef727 	and	x7, x25, #0xfffffffffffffffc\n"
-        "   4:	aa1603e8 	mov	x8, x22\n"
-        "   8:	910082d6 	add	x22, x22, #0x20\n"
-        "   c:	d2801809 	mov	x9, #0xc0\n"
-        "  10:	f9000109 	str	x9, [x8]\n"
-        "  14:	a940a8e9 	ldp	x9, x10, [x7, #8]\n"
-        "  18:	a900a909 	stp	x9, x10, [x8, #8]\n"
-        "  1c:	f9400ce9 	ldr	x9, [x7, #24]\n"
-        "  20:	f9000d09 	str	x9, [x8, #24]\n"
-        "  24:	f900091b 	str	x27, [x8, #16]\n"
-        "  28:	b27f011a 	orr	x26, x8, #0x2\n"
-        "  2c:	d503201f 	nop"
+        "   4:	d2801808 	mov	x8, #0xc0\n"
+        "   8:	f94004e9 	ldr	x9, [x7, #8]\n"
+        "   c:	a88226c8 	stp	x8, x9, [x22], #32\n"
+        "  10:	f9400ce8 	ldr	x8, [x7, #24]\n"
+        "  14:	a93f22db 	stp	x27, x8, [x22, #-16]\n"
+        "  18:	d1007ada 	sub	x26, x22, #0x1e\n"
+        "  1c:	d503201f 	nop"
     >>.
 
 update_record_reuse_arm32() ->
@@ -3364,7 +3356,7 @@ results_in_registers_dump_test_() ->
             ?assertStream(Arch, Dump, function_code(Backend, Body, ?ATOMS_FUNCTION, <<>>, Range))
         end}
      || {Backend, Arch, Range, Dump} <- [
-            {jit_aarch64, aarch64, {16#174, 16#1b8}, results_in_registers_aarch64()}
+            {jit_aarch64, aarch64, {16#174, 16#1a8}, results_in_registers_aarch64()}
         ]
     ].
 
@@ -3375,16 +3367,118 @@ results_in_registers_aarch64() ->
         "   8:	924014f0 	and	x16, x7, #0x3f\n"
         "   c:	f100b21f 	cmp	x16, #0x2c\n"
         "  10:	54fffde1 	b.ne	0xffffffffffffffcc\n"
-        "  14:	aa1603e7 	mov	x7, x22\n"
-        "  18:	910042d6 	add	x22, x22, #0x10\n"
-        "  1c:	a90064fa 	stp	x26, x25, [x7]\n"
-        "  20:	b24000fb 	orr	x27, x7, #0x1\n"
-        "  24:	d503201f 	nop\n"
-        "  28:	aa1603e7 	mov	x7, x22\n"
-        "  2c:	910062d6 	add	x22, x22, #0x18\n"
-        "  30:	d2801008 	mov	x8, #0x80\n"
-        "  34:	a90064e8 	stp	x8, x25, [x7]\n"
-        "  38:	f90008fb 	str	x27, [x7, #16]\n"
-        "  3c:	b27f00fa 	orr	x26, x7, #0x2\n"
-        "  40:	d503201f 	nop"
+        "  14:	a88166da 	stp	x26, x25, [x22], #16\n"
+        "  18:	d1003edb 	sub	x27, x22, #0xf\n"
+        "  1c:	d503201f 	nop\n"
+        "  20:	d2801007 	mov	x7, #0x80\n"
+        "  24:	a881e6c7 	stp	x7, x25, [x22], #24\n"
+        "  28:	f81f82db 	stur	x27, [x22, #-8]\n"
+        "  2c:	d1005ada 	sub	x26, x22, #0x16\n"
+        "  30:	d503201f 	nop"
     >>.
+
+%% On aarch64, the first store of a term advances the heap pointer (x22), and the last
+%% instruction computes the term from it. Between them there must be no call, hence no
+%% branch: what a call gives has to be loaded before.
+built_terms_test_() ->
+    X0 = <<16#03>>,
+    X1 = <<16#13>>,
+    X5 = <<16#53>>,
+    X17 = <<16#0B, 17>>,
+    Y1 = <<16#14>>,
+    Atom = <<16#12>>,
+    Bignum = <<16#D9, 16#7FFFFFFFFFFFFFFF:64>>,
+    Literal = fun(Index) -> <<16#47, (Index bsl 4)>> end,
+    Tuple = fun(Dest, Elements) ->
+        <<?OP_PUT_TUPLE2, Dest/binary, 16#17, (compact_literal(length(Elements)))/binary,
+            (iolist_to_binary(Elements))/binary>>
+    end,
+    Update = fun(Size, Updates) ->
+        <<?OP_UPDATE_RECORD, 16#22, (compact_literal(Size))/binary, X0/binary, X1/binary, 16#17,
+            (compact_literal(2 * length(Updates)))/binary,
+            <<
+                <<(compact_literal(Index))/binary, Value/binary>>
+             || {Index, Value} <- Updates
+            >>/binary>>
+    end,
+    Around = fun(Before, Term, After) ->
+        lists:duplicate(Before, X0) ++ [Term] ++ lists:duplicate(After, X5)
+    end,
+    [
+        {
+            lists:flatten(io_lib:format("~s ~p", [Name, Words])),
+            ?_assertEqual(Words, built_term_words(Body))
+        }
+     || {Name, Words, Body} <-
+            [
+                {"list", 2, <<?OP_PUT_LIST, Head/binary, Tail/binary, X1/binary>>}
+             || Head <- [X0, Y1, X17, Atom, Literal(0), Bignum],
+                Tail <- [X0, X5, X17, Literal(1), Bignum]
+            ] ++
+                [
+                    {"tuple", Before + 1 + After + 1, Tuple(Dest, Around(Before, Term, After))}
+                 || Before <- [0, 1, 2, 3],
+                    After <- [0, 1, 2, 3],
+                    Term <- [X0, X17, Y1, Atom, Literal(0), Bignum],
+                    Dest <- [X0, X5, X17, Y1]
+                ] ++
+                [
+                    {"tuple of literals", Size + 1,
+                        Tuple(X0, [Literal(Index) || Index <- lists:seq(1, Size)])}
+                 || Size <- lists:seq(1, 8)
+                ] ++
+                [
+                    {"wide tuple", Size + 1, Tuple(X1, Around(Size - 1, Literal(0), 0))}
+                 || Size <- [30, 31, 32, 61, 62]
+                ] ++
+                %% These are not built by build_term/4
+                [
+                    {"wide tuple", none, Tuple(X1, Around(Size - 1, Literal(0), 0))}
+                 || Size <- [63, 64, 600]
+                ] ++
+                [
+                    {"tuple of literals", none,
+                        Tuple(X0, [Literal(Index) || Index <- lists:seq(1, Size)])}
+                 || Size <- [9, 15]
+                ] ++
+                [
+                    {"record", Size + 1, Update(Size, [{Index, Value} || Index <- Indexes])}
+                 || Size <- [2, 3, 4, 5, 62],
+                    Value <- [X0, Literal(0), Bignum],
+                    Indexes <- [[1], [2], [Size], [1, 2]]
+                ] ++
+                [{"record", none, Update(63, [{2, X0}])}]
+    ].
+
+compact_literal(Value) when Value < 16 -> <<Value:4, 0:4>>;
+compact_literal(Value) when Value < 2048 -> <<(Value bsr 8):3, 1:2, 0:3, (Value band 16#FF)>>.
+
+%% The number of words of the term that Body builds, a single one
+built_term_words(Body) ->
+    Stream = function_stream(jit_aarch64, <<Body/binary, 19>>, ?ATOMS_FUNCTION, <<>>),
+    <<InfoSize:32, _Info:InfoSize/binary, Code/binary>> = Stream,
+    Instructions = [I || <<I:32/little>> <= binary:part(Code, 0, byte_size(Code) band (bnot 3))],
+    case lists:dropwhile(fun(I) -> advance(I) =:= false end, Instructions) of
+        [First | Tail] ->
+            {Between, [Last | Tail1]} = lists:splitwith(
+                fun(I) -> I band 16#FFC003E0 =/= 16#D10002C0 end, Tail
+            ),
+            %% Branches and calls
+            [] = [I || I <- Between, (I bsr 26) band 7 =:= 5],
+            [] = [I || I <- Between ++ Tail1, advance(I) =/= false],
+            Bytes = advance(First),
+            %% The tag is 1 for a list and 2 for the others
+            Tag = Bytes - ((Last bsr 10) band 16#FFF),
+            true = Tag =:= 1 orelse Tag =:= 2,
+            %% Two words with an stp, one with the stur that ends a term of an odd size
+            Pairs = length([I || I <- [First | Between], I band 16#FE4003E0 =:= 16#A80002C0]),
+            Singles = length([I || I <- Between, I band 16#FFE00FE0 =:= 16#F80002C0]),
+            Bytes = (2 * Pairs + Singles) * 8,
+            Bytes div 8;
+        [] ->
+            none
+    end.
+
+%% The bytes that a post-indexed stp adds to x22
+advance(I) when I band 16#FFC003E0 =:= 16#A88002C0 -> ((I bsr 15) band 16#7F) * 8;
+advance(_) -> false.

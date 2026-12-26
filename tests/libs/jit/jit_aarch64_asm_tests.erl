@@ -286,6 +286,26 @@ ldur_test_() ->
         ?_assertError(function_clause, jit_aarch64_asm:ldur(r8, {r7, -257}))
     ].
 
+stur_test_() ->
+    [
+        ?_assertAsmEqual(
+            <<16#F81F82C7:32/little>>, "stur x7, [x22, #-8]", jit_aarch64_asm:stur(r7, {r22, -8})
+        ),
+        ?_assertAsmEqual(
+            <<16#F80062D9:32/little>>, "stur x25, [x22, #6]", jit_aarch64_asm:stur(r25, {r22, 6})
+        ),
+        ?_assertAsmEqual(
+            <<16#F80FF0E8:32/little>>, "stur x8, [x7, #255]", jit_aarch64_asm:stur(r8, {r7, 255})
+        ),
+        ?_assertAsmEqual(
+            <<16#F81000FF:32/little>>,
+            "stur xzr, [x7, #-256]",
+            jit_aarch64_asm:stur(xzr, {r7, -256})
+        ),
+        ?_assertError(function_clause, jit_aarch64_asm:stur(r8, {r7, 256})),
+        ?_assertError(function_clause, jit_aarch64_asm:stur(r8, {r7, -257}))
+    ].
+
 ldr_test_() ->
     [
         ?_assertAsmEqual(
