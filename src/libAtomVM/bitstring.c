@@ -988,6 +988,7 @@ term bitstring_private_append(Context *ctx, term src, size_t total_bits)
 
     if (heap == &fragment) {
         memory_heap_append_heap(&ctx->heap, &fragment);
+        context_fragment_attached(ctx);
     }
 
     return result;

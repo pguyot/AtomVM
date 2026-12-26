@@ -874,6 +874,15 @@ void test_termmap_champ(void)
     globalcontext_destroy(glb);
 }
 
+static void attach_fragment(Context *ctx, size_t size)
+{
+    Heap fragment;
+    enum MemoryGCResult res = memory_init_heap(&fragment, size);
+    assert(res == MEMORY_GC_OK);
+    memory_heap_append_heap(&ctx->heap, &fragment);
+    context_fragment_attached(ctx);
+}
+
 // heap_slack_limit is what native code tests to skip the primitive: if it was
 // not set after a collection or when a fragment is attached, the heap would not
 // be shrunk or the fragment would not be merged.
@@ -935,7 +944,7 @@ static void test_heap_slack_limit(void)
 
     // Attached fragment
     ctx->heap_slack_limit = HEAP_SLACK_LIMIT_CHECKED;
-    context_fragment_attached(ctx);
+    attach_fragment(ctx, 3);
     assert(ctx->heap_slack_limit == HEAP_SLACK_LIMIT_UNCHECKED);
 
     // New root fragment: the stack is in another one
@@ -943,12 +952,38 @@ static void test_heap_slack_limit(void)
     assert(res == MEMORY_GC_OK);
     assert(ctx->heap.root->next != NULL);
     assert(ctx->heap_slack_limit == HEAP_SLACK_LIMIT_NO_STACK);
-    context_fragment_attached(ctx);
+    attach_fragment(ctx, 3);
     assert(ctx->heap_slack_limit == HEAP_SLACK_LIMIT_NO_STACK);
     res = memory_ensure_free(ctx, 1);
     assert(res == MEMORY_GC_OK);
     assert(ctx->heap.root->next == NULL);
     assert(ctx->heap_slack_limit == HEAP_SLACK_LIMIT_UNCHECKED);
+
+    context_destroy(ctx);
+    globalcontext_destroy(glb);
+}
+
+static void test_fragments_size(void)
+{
+    GlobalContext *glb = globalcontext_new();
+    Context *ctx = context_new(glb);
+
+    attach_fragment(ctx, 3);
+    assert(ctx->fragments_size == 3);
+    attach_fragment(ctx, 4);
+    assert(ctx->fragments_size == 7);
+
+    // A function that attached nothing
+    context_fragment_maybe_attached(ctx, ctx->heap.root->next);
+    assert(ctx->fragments_size == 7);
+
+    // Fragments that a collection merged do not count any more
+    enum MemoryGCResult res = memory_ensure_free(ctx, 1);
+    assert(res == MEMORY_GC_OK);
+    assert(ctx->heap.root->next == NULL);
+    context_fragment_maybe_attached(ctx, NULL);
+    attach_fragment(ctx, 5);
+    assert(ctx->fragments_size == 5);
 
     context_destroy(ctx);
     globalcontext_destroy(glb);
@@ -973,6 +1008,7 @@ int main(int argc, char **argv)
     test_fullsweep_after_large();
     test_generational_gc_fragment_swap();
     test_heap_slack_limit();
+    test_fragments_size();
 
     return EXIT_SUCCESS;
 }

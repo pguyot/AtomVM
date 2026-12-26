@@ -246,10 +246,10 @@ struct Context
     // here (see the _Static_asserts in jit.c).
     Message *forward_pending;
 
-    // Words of the fragments that native code attached to the heap since they
-    // were last merged into it (see jit_attach_fragment). It is only reset
-    // when fragments are attached or a message is received, so it means
-    // nothing when the heap has no fragments. Emulated code does not use it.
+    // Words of the fragments that were attached to the heap since they were
+    // last merged into it (see context_fragment_attached). It is only reset
+    // when a fragment is attached, so it means nothing when the heap has no
+    // fragments.
     size_t fragments_size;
 
 #ifdef AVM_ENABLE_MSACC
@@ -482,15 +482,34 @@ static inline term *context_stack_base(const Context *ctx)
 }
 
 /**
- * @brief To be called when a fragment is attached to the heap of a process
+ * @brief To be called after a fragment is attached to the heap of a process
  *
- * @details The next test_heap merges it, if there is enough free space.
+ * @details The next test_heap merges it, if there is enough free space. Its words
+ * are counted in \c fragments_size.
  * @param ctx a valid context.
  */
 static inline void context_fragment_attached(Context *ctx)
 {
     if (ctx->heap_slack_limit > HEAP_SLACK_LIMIT_UNCHECKED) {
         ctx->heap_slack_limit = HEAP_SLACK_LIMIT_UNCHECKED;
+    }
+    const HeapFragment *fragment = ctx->heap.root->next;
+    // Without other fragments, those counted so far were merged by a collection.
+    size_t previous_size = fragment->next != NULL ? ctx->fragments_size : 0;
+    ctx->fragments_size = previous_size + (fragment->heap_end - fragment->storage);
+}
+
+/**
+ * @brief To be called after a function that may attach a fragment to the heap of
+ * a process, such as \c mailbox_message_dispose with a signal
+ *
+ * @param ctx a valid context.
+ * @param previous the first fragment of the heap before the call, or NULL
+ */
+static inline void context_fragment_maybe_attached(Context *ctx, const HeapFragment *previous)
+{
+    if (ctx->heap.root->next != previous) {
+        context_fragment_attached(ctx);
     }
 }
 

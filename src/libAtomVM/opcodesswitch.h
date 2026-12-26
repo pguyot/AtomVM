@@ -983,11 +983,10 @@ static void destroy_extended_registers(Context *ctx, unsigned int live)
                 }                                                                               \
             }                                                                                   \
             if (dispose_signal) {                                                               \
-                mailbox_message_dispose(signal_message, &ctx->heap);                            \
                 /* Only some signals are attached to the heap */                                \
-                if (ctx->heap.root->next) {                                                     \
-                    context_fragment_attached(ctx);                                             \
-                }                                                                               \
+                const HeapFragment *previous = ctx->heap.root->next;                            \
+                mailbox_message_dispose(signal_message, &ctx->heap);                            \
+                context_fragment_maybe_attached(ctx, previous);                                 \
             }                                                                                   \
             signal_message = next;                                                              \
             if (UNLIKELY(reprocess_outer && signal_message == NULL)) {                          \
@@ -2856,8 +2855,9 @@ schedule_in:
                     scheduler_cancel_timeout(ctx);
                 }
                 PROCESS_SIGNAL_MESSAGES(true);
+                const HeapFragment *previous = ctx->heap.root->next;
                 mailbox_remove_message(&ctx->mailbox, &ctx->heap);
-                context_fragment_attached(ctx);
+                context_fragment_maybe_attached(ctx, previous);
                 ctx->mailbox.receive_has_match_clauses = false;
                 // Cannot GC now as remove_message is GC neutral
                 break;

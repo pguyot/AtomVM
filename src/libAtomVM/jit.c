@@ -1534,49 +1534,23 @@ static term jit_module_load_literal(Context *ctx, JITState *jit_state JIT_MODULE
     return module_load_literal(JIT_CURRENT_MODULE, index, ctx);
 }
 
-// Native code allocates stack frames without looking at the fragments of the
-// heap, unlike emulated code, that merges them there. The other places where
-// they are merged do not include tail calls, so a loop could keep every message
-// it received. Count what is attached, for jit_merge_fragments.
-static inline void jit_count_fragment(Context *ctx, const HeapFragment *previous, size_t size)
-{
-    // Without previous fragments, those counted so far were merged by a
-    // collection.
-    ctx->fragments_size = (previous != NULL ? ctx->fragments_size : 0) + size;
-    context_fragment_attached(ctx);
-}
-
 static inline void jit_attach_fragment(Context *ctx, Heap *heap)
 {
-    jit_count_fragment(ctx, ctx->heap.root->next, heap->heap_end - heap->heap_start);
     memory_heap_append_heap(&ctx->heap, heap);
-}
-
-// Count the fragment that a function may have attached, previous being the first
-// one before the call.
-static inline void jit_count_new_fragment(Context *ctx, const HeapFragment *previous)
-{
-    const HeapFragment *fragment = ctx->heap.root->next;
-    if (fragment != previous) {
-        jit_count_fragment(ctx, previous, fragment->heap_end - fragment->storage);
-    }
+    context_fragment_attached(ctx);
 }
 
 static inline void jit_dispose_message(Context *ctx, Message *message)
 {
-    // The fragment starts at the term, see mailbox_message_to_heap_fragment.
-    jit_count_fragment(ctx, ctx->heap.root->next, message->heap_end - &message->message);
     mailbox_message_dispose(&message->base, &ctx->heap);
+    context_fragment_attached(ctx);
 }
 
-static inline void jit_dispose_signal(Context *ctx, MailboxMessage *signal)
-{
-    // Only some signals are attached to the heap.
-    const HeapFragment *previous = ctx->heap.root->next;
-    mailbox_message_dispose(signal, &ctx->heap);
-    jit_count_new_fragment(ctx, previous);
-}
-
+// Native code allocates stack frames without looking at the fragments of the
+// heap, unlike emulated code, that merges them there. The other places where
+// they are merged do not include tail calls, so a loop could keep every message
+// it received.
+//
 // Merge the fragments when there are more words in them than in the rest of
 // the heap: at worst they double the memory of the process, and as many words
 // were received as the collection can copy. This is a full sweep that shrinks
@@ -2018,7 +1992,10 @@ static Context *jit_process_signal_messages(Context *ctx, JITState *jit_state JI
             }
         }
         if (dispose_signal) {
-            jit_dispose_signal(ctx, signal_message);
+            // Only some signals are attached to the heap.
+            const HeapFragment *previous = ctx->heap.root->next;
+            mailbox_message_dispose(signal_message, &ctx->heap);
+            context_fragment_maybe_attached(ctx, previous);
         }
         signal_message = next;
         if (UNLIKELY(reprocess_outer && signal_message == NULL)) {
@@ -3140,10 +3117,7 @@ static size_t jit_bitstring_get_tail_heap_size(term *bs_bin_ptr, size_t bs_offse
 static term jit_bs_private_append(Context *ctx, term src, size_t total_bits)
 {
     TRACE("jit_bs_private_append: src=%p, total_bits=%zu\n", (void *) src, total_bits);
-    const HeapFragment *previous = ctx->heap.root->next;
-    term result = bitstring_private_append(ctx, src, total_bits);
-    jit_count_new_fragment(ctx, previous);
-    return result;
+    return bitstring_private_append(ctx, src, total_bits);
 }
 
 static term jit_bs_create_bin_wrap(Context *ctx, term byte_binary, size_t total_bits)
