@@ -242,6 +242,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lack of memory
 - Fixed a use-after-free of the exception reason when the heap shrink fails while building a raw
   stacktrace
+- Fixed the construction of a binary with a segment whose size is positive but too large, which raised
+  `badarg` instead of `system_limit`: `<<0:N>>` where `N` is at least `1 bsl 59`, or `1 bsl 27` on
+  32-bit targets
 
 ## [0.7.0-beta.0] - 2026-09-28
 

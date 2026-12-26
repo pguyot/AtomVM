@@ -1053,6 +1053,18 @@ static inline ModuleNativeEntryPoint do_return_native(Module *mod, Context *ctx)
         }                                                  \
     }
 
+// The size of a segment has to be a small integer. A larger one is system_limit, as
+// no binary can have this size, and anything else is badarg.
+#define VERIFY_IS_SEGMENT_SIZE(t, opcode_name, label)                                      \
+    if (UNLIKELY(!term_is_integer(t))) {                                                   \
+        TRACE(opcode_name ": " #t " is not a small integer\n");                            \
+        if (label == 0) {                                                                  \
+            RAISE_ERROR((term_is_pos_boxed_integer(t) ? SYSTEM_LIMIT_ATOM : BADARG_ATOM)); \
+        } else {                                                                           \
+            JUMP_TO_LABEL(mod, label);                                                     \
+        }                                                                                  \
+    }
+
 #define VERIFY_IS_ANY_INTEGER(t, opcode_name, label)        \
     if (UNLIKELY(!term_is_any_integer(t))) {                \
         TRACE(opcode_name ": " #t " is not any integer\n"); \
@@ -5680,7 +5692,7 @@ schedule_in:
                         }
                         case INTEGER_ATOM: {
                             VERIFY_IS_ANY_INTEGER(src, "bs_create_bin/6", fail);
-                            VERIFY_IS_INTEGER(size, "bs_create_bin/6", fail);
+                            VERIFY_IS_SEGMENT_SIZE(size, "bs_create_bin/6", fail);
                             avm_int_t signed_size_value = term_to_int(size);
                             if (UNLIKELY(signed_size_value < 0)) {
                                 if (fail == 0) {
@@ -5714,7 +5726,7 @@ schedule_in:
                             break;
                         }
                         case STRING_ATOM: {
-                            VERIFY_IS_INTEGER(size, "bs_create_bin/6", fail);
+                            VERIFY_IS_SEGMENT_SIZE(size, "bs_create_bin/6", fail);
                             avm_int_t signed_size_value = term_to_int(size);
                             if (UNLIKELY(signed_size_value < 0)) {
                                 if (fail == 0) {
@@ -5749,7 +5761,7 @@ schedule_in:
                                 segment_size = src_bits;
                                 segment_unit = 1;
                             } else {
-                                VERIFY_IS_INTEGER(size, "bs_create_bin/6", fail);
+                                VERIFY_IS_SEGMENT_SIZE(size, "bs_create_bin/6", fail);
                                 avm_int_t signed_size_value = term_to_int(size);
                                 if (UNLIKELY(signed_size_value < 0)) {
                                     if (fail == 0) {
@@ -5762,7 +5774,8 @@ schedule_in:
                                 if (segment_unit != 0
                                     && (size_t) signed_size_value > src_bits / (size_t) segment_unit) {
                                     if (fail == 0) {
-                                        RAISE_ERROR(BADARG_ATOM);
+                                        bool overflows = (size_t) signed_size_value > SIZE_MAX / (size_t) segment_unit;
+                                        RAISE_ERROR((overflows ? SYSTEM_LIMIT_ATOM : BADARG_ATOM));
                                     } else {
                                         JUMP_TO_LABEL(mod, fail);
                                     }
