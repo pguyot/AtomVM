@@ -8974,24 +8974,50 @@ flush_deferred_raises(MMod, MSt0) ->
                 fun({StubRef, SiteOffset, Prim, ExtraArgs}, {Cache, MStA}) ->
                     MStB = MMod:add_label(MStA, StubRef),
                     {MStC, Frame} = enter_site(MMod, MMod:reset_regs_fresh(MStB), SiteOffset),
-                    {MStD, OffsetReg} = move_site_to_native_register(MMod, MStC, SiteOffset),
+                    {MStD, SiteReg} = move_exit_site_to_native_register(MMod, MStC, SiteOffset),
                     Key = {Frame, Prim, ExtraArgs},
                     case Cache of
-                        #{Key := SharedOffset} ->
-                            MStE = MMod:jump_to_offset(MStD, SharedOffset),
-                            {Cache, MMod:free_native_registers(MStE, [OffsetReg])};
+                        #{Key := SharedExit0} ->
+                            {MStE, SharedExit1} = jump_to_shared_exit(
+                                MMod, MStD, SiteReg, SharedExit0
+                            ),
+                            {
+                                Cache#{Key := SharedExit1},
+                                MMod:free_native_registers(MStE, [SiteReg])
+                            };
                         _ ->
-                            SharedOffset = MMod:offset(MStD),
-                            MStE = MMod:call_primitive_last(MStD, Prim, [
-                                ctx, jit_state, {free, OffsetReg} | ExtraArgs
+                            {MStE, SharedExit} = enter_shared_exit(MMod, MStD, SiteReg),
+                            MStF = MMod:call_primitive_last(MStE, Prim, [
+                                ctx, jit_state, {free, SiteReg} | ExtraArgs
                             ]),
-                            {Cache#{Key => SharedOffset}, MStE}
+                            {Cache#{Key => SharedExit}, MStF}
                     end
                 end,
                 {#{}, MSt1},
                 Deferred
             ),
             MStN
+    end.
+
+%% A backend that has these functions has its own form for the outlined exits, that
+%% share the code that calls the primitive: what identifies the site in a register,
+%% what that code starts with, and the jump to it.
+move_exit_site_to_native_register(MMod, MSt, SiteOffset) ->
+    case erlang:function_exported(MMod, move_exit_site_to_native_register, 2) of
+        true -> MMod:move_exit_site_to_native_register(MSt, SiteOffset);
+        false -> move_site_to_native_register(MMod, MSt, SiteOffset)
+    end.
+
+enter_shared_exit(MMod, MSt, SiteReg) ->
+    case erlang:function_exported(MMod, enter_shared_exit, 2) of
+        true -> MMod:enter_shared_exit(MSt, SiteReg);
+        false -> {MSt, MMod:offset(MSt)}
+    end.
+
+jump_to_shared_exit(MMod, MSt, SiteReg, SharedExit) ->
+    case erlang:function_exported(MMod, jump_to_shared_exit, 3) of
+        true -> MMod:jump_to_shared_exit(MSt, SiteReg, SharedExit);
+        false -> {MMod:jump_to_offset(MSt, SharedExit), SharedExit}
     end.
 
 cond_raise_badarg_or_jump_to_fail_label(Cond, 0, MMod, MSt0) ->
