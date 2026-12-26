@@ -4866,7 +4866,7 @@ emit_call_fun_fast_path(State0, FunReg, ArgsCount, T0, T1, T2, T3, T4, T5, T6) -
         (jit_x86_64_asm:addq(8, T0))/binary,
         (jit_x86_64_asm:subq(1, T6))/binary
     >>,
-    LoopBack = jit_x86_64_asm:jnz(-(byte_size(CopyBody) + 2)),
+    LoopBack = jit_x86_64_asm:jnz(-byte_size(CopyBody)),
     Copy = <<
         (jit_x86_64_asm:addq(24, T1))/binary,
         (jit_x86_64_asm:leaq({16#58 + 8 * ArgsCount, ?CTX_REG}, T0))/binary,

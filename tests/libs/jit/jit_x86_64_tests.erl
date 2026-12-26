@@ -1995,6 +1995,31 @@ call_fun_test() ->
     >>,
     ?assertStream(x86_64, Dump, Stream).
 
+%% A loop copies the terms that are in the fun to x registers. Its branch is the only
+%% one that goes backward, and goes to the first of these instructions.
+call_fun_copy_loop_test() ->
+    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    {State1, FunReg} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
+    State2 = ?BACKEND:call_fun_with_cp_direct(State1, ?PRIM_CALL_FUN_DIRECT, [
+        ctx, jit_state, offset, {free, FunReg}, 0
+    ]),
+    ?BACKEND:assert_all_native_free(State2),
+    Stream = ?BACKEND:stream(State2),
+    Sub = jit_x86_64_asm:subq(1, rsi),
+    [{SubOffset, SubSize}] = binary:matches(Stream, Sub),
+    LoopEnd = SubOffset + SubSize + 2,
+    <<_:(LoopEnd - 2)/binary, 16#75, Displacement:8/signed, _/binary>> = Stream,
+    Loop = binary:part(Stream, LoopEnd, Displacement),
+    Dump = <<
+        "   0:	4d 8b 08             	mov    (%r8),%r9\n"
+        "   3:	4c 89 09             	mov    %r9,(%rcx)\n"
+        "   6:	49 83 c0 08          	add    $0x8,%r8\n"
+        "   a:	48 83 c1 08          	add    $0x8,%rcx\n"
+        "   e:	48 83 ee 01          	sub    $0x1,%rsi\n"
+        "  12:	75 ec                	jne    0x0"
+    >>,
+    ?assertStream(x86_64, Dump, Loop).
+
 decrement_reductions_invalidates_cache_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, Reg} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
