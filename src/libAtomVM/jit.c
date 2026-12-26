@@ -1026,6 +1026,7 @@ static Context *jit_schedule_wait_cp(Context *ctx, JITState *jit_state)
     ctx->saved_function_ptr = jit_state->continuation;
     ctx->saved_module = jit_state->module;
     jit_state->remaining_reductions = 0;
+    ctx->waits_in_receive = !context_get_flags(ctx, Trap);
     return scheduler_wait(ctx);
 }
 
@@ -1726,6 +1727,13 @@ static term *jit_extended_register_ptr(Context *ctx, unsigned int index)
 static Context *jit_process_signal_messages(Context *ctx, JITState *jit_state)
 {
     TRACE("jit_process_signal_messages\n");
+    // This is called by the opcodes of a receive. x registers are live in
+    // remove_message, that has clauses and a message to remove. They are not in
+    // the first loop_rec, that comes before the clauses, nor at the end of the
+    // mailbox, where the process waits. Other loop_rec and loop_rec_end look
+    // like remove_message, so a request to collect garbage waits a bit longer.
+    bool x_regs_live = ctx->mailbox.receive_has_match_clauses && mailbox_has_next(&ctx->mailbox);
+    context_signals_begin(ctx);
     MailboxMessage *signal_message = mailbox_process_outer_list(ctx);
     bool handle_error = false;
     bool reprocess_outer = false;
@@ -1740,7 +1748,7 @@ static Context *jit_process_signal_messages(Context *ctx, JITState *jit_state)
                 break;
             }
             case GCSignal: {
-                if (UNLIKELY(memory_ensure_free_opt(ctx, 0, MEMORY_FORCE_SHRINK) != MEMORY_GC_OK)) {
+                if (UNLIKELY(!context_process_gc_signal(ctx, x_regs_live))) {
                     set_error(ctx, jit_state, 0, OUT_OF_MEMORY_ATOM);
                     handle_error = true;
                 }
@@ -1777,10 +1785,7 @@ static Context *jit_process_signal_messages(Context *ctx, JITState *jit_state)
             case SetGroupLeaderSignal: {
                 struct TermSignal *group_leader
                     = CONTAINER_OF(signal_message, struct TermSignal, base);
-                if (UNLIKELY(!context_process_signal_set_group_leader(ctx, group_leader))) {
-                    set_error(ctx, jit_state, 0, OUT_OF_MEMORY_ATOM);
-                    handle_error = true;
-                }
+                context_process_signal_set_group_leader(ctx, group_leader);
                 break;
             }
             case UnlinkIDSignal: {
@@ -1886,8 +1891,13 @@ static Context *jit_process_signal_messages(Context *ctx, JITState *jit_state)
             signal_message = mailbox_process_outer_list(ctx);
         }
     }
+    context_signals_end(ctx);
     if (context_get_flags(ctx, Killed)) {
         return jit_terminate_context(ctx, jit_state);
+    }
+    if (!x_regs_live && !handle_error && UNLIKELY(!context_collect_if_requested(ctx))) {
+        set_error(ctx, jit_state, 0, OUT_OF_MEMORY_ATOM);
+        handle_error = true;
     }
     if (handle_error) {
         Context *next = jit_handle_error(ctx, jit_state, 0);
@@ -2023,6 +2033,7 @@ static Context *jit_wait_timeout_trap_handler(Context *ctx, JITState *jit_state,
         // No message is here.
         // We were signaled for another reason.
         jit_state->remaining_reductions = 0; // force schedule_in
+        ctx->waits_in_receive = true;
         return scheduler_wait(ctx);
     }
 

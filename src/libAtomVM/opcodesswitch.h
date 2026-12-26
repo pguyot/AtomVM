@@ -856,10 +856,13 @@ static void destroy_extended_registers(Context *ctx, unsigned int live)
 
 // We use goto label as values, a GCC extension supported by clang.
 
-#define PROCESS_SIGNAL_MESSAGES() \
+// x_regs_live tells whether x registers may be live where signals are processed.
+#define PROCESS_SIGNAL_MESSAGES(x_regs_live) \
     {                                                                                           \
+        context_signals_begin(ctx);                                                             \
         MailboxMessage *signal_message = mailbox_process_outer_list(ctx);                       \
-        bool handle_error = false;                                                              \
+        /* Creating a stacktrace may collect garbage: errors are set afterwards */              \
+        term signal_error = term_invalid_term();                                                \
         bool reprocess_outer = false;                                                           \
         while (signal_message) {                                                                \
             MailboxMessage *next = signal_message->next;                                       \
@@ -872,9 +875,8 @@ static void destroy_extended_registers(Context *ctx, unsigned int live)
                     break;                                                                      \
                 }                                                                               \
                 case GCSignal: {                                                                \
-                    if (UNLIKELY(memory_ensure_free_opt(ctx, 0, MEMORY_FORCE_SHRINK) != MEMORY_GC_OK)) { \
-                        SET_ERROR(OUT_OF_MEMORY_ATOM);                                          \
-                        handle_error = true;                                                    \
+                    if (UNLIKELY(!context_process_gc_signal(ctx, x_regs_live))) {               \
+                        signal_error = OUT_OF_MEMORY_ATOM;                                      \
                     }                                                                           \
                     break;                                                                      \
                 }                                                                               \
@@ -894,8 +896,7 @@ static void destroy_extended_registers(Context *ctx, unsigned int live)
                     struct ImmediateSignal *trap_exception                                      \
                         = CONTAINER_OF(signal_message, struct ImmediateSignal, base);           \
                     context_update_flags(ctx, ~Trap, NoFlags);                                  \
-                    SET_ERROR(trap_exception->immediate);                                       \
-                    handle_error = true;                                                        \
+                    signal_error = trap_exception->immediate;                                   \
                     break;                                                                      \
                 }                                                                               \
                 case FlushMonitorSignal:                                                        \
@@ -909,10 +910,7 @@ static void destroy_extended_registers(Context *ctx, unsigned int live)
                 case SetGroupLeaderSignal: {                                                    \
                     struct TermSignal *group_leader                                             \
                         = CONTAINER_OF(signal_message, struct TermSignal, base);                \
-                    if (UNLIKELY(!context_process_signal_set_group_leader(ctx, group_leader))) { \
-                        SET_ERROR(OUT_OF_MEMORY_ATOM);                                          \
-                        handle_error = true;                                                    \
-                    }                                                                           \
+                    context_process_signal_set_group_leader(ctx, group_leader);                 \
                     break;                                                                      \
                 }                                                                               \
                 case UnlinkIDSignal: {                                                          \
@@ -997,11 +995,16 @@ static void destroy_extended_registers(Context *ctx, unsigned int live)
                 signal_message = mailbox_process_outer_list(ctx);                               \
             }                                                                                   \
         }                                                                                       \
+        context_signals_end(ctx);                                                               \
         if (context_get_flags(ctx, Killed)) {                                                   \
             goto terminate_context;                                                             \
         }                                                                                       \
-        if (handle_error) {                                                                     \
-            goto handle_error;                                                                  \
+        if (!(x_regs_live) && term_is_invalid_term(signal_error)                                \
+            && UNLIKELY(!context_collect_if_requested(ctx))) {                                  \
+            signal_error = OUT_OF_MEMORY_ATOM;                                                  \
+        }                                                                                       \
+        if (UNLIKELY(!term_is_invalid_term(signal_error))) {                                    \
+            RAISE_ERROR(signal_error);                                                          \
         }                                                                                       \
         if (context_get_flags(ctx, Trap)) {                                                     \
             SCHEDULE_WAIT_ANY(mod);                                                             \
@@ -1893,6 +1896,9 @@ schedule_in:
     }
 #endif
 
+    bool x_regs_live = !ctx->waits_in_receive;
+    ctx->waits_in_receive = false;
+
     // Handle waiting timeout
 #ifndef AVM_NO_EMU
     if (ctx->waiting_with_timeout) {
@@ -1900,7 +1906,7 @@ schedule_in:
     } else {
 #endif
         // Handle signals
-        PROCESS_SIGNAL_MESSAGES();
+        PROCESS_SIGNAL_MESSAGES(x_regs_live);
 #ifndef AVM_NO_EMU
     }
 #endif
@@ -2814,7 +2820,7 @@ schedule_in:
                 if (context_get_flags(ctx, WaitingTimeout | WaitingTimeoutExpired)) {
                     scheduler_cancel_timeout(ctx);
                 }
-                PROCESS_SIGNAL_MESSAGES();
+                PROCESS_SIGNAL_MESSAGES(true);
                 mailbox_remove_message(&ctx->mailbox, &ctx->heap);
                 context_fragment_attached(ctx);
                 ctx->mailbox.receive_has_match_clauses = false;
@@ -2842,7 +2848,7 @@ schedule_in:
 
                 ctx->mailbox.receive_has_match_clauses = true;
                 term ret;
-                PROCESS_SIGNAL_MESSAGES();
+                PROCESS_SIGNAL_MESSAGES(false);
                 if (mailbox_peek(ctx, &ret)) {
                     TRACE_RECEIVE(ctx, ret);
 
@@ -2859,7 +2865,7 @@ schedule_in:
 
                 TRACE("loop_rec_end/1 label=%i\n", label);
 
-                PROCESS_SIGNAL_MESSAGES();
+                PROCESS_SIGNAL_MESSAGES(false);
                 mailbox_next(&ctx->mailbox);
                 pc = mod->labels[label];
                 break;
@@ -2875,6 +2881,7 @@ schedule_in:
                 // after message is enqueued. So we always schedule out
                 // when executing wait/1 and process will be scheduled in
                 // and the outer list will be processed.
+                ctx->waits_in_receive = true;
                 SCHEDULE_WAIT(mod, mod->labels[label]);
                 break;
             }
@@ -2898,7 +2905,7 @@ schedule_in:
                 }
                 TRACE("wait_timeout/2, label: %i, timeout: %li\n", label, (long int) t);
 
-                PROCESS_SIGNAL_MESSAGES();
+                PROCESS_SIGNAL_MESSAGES(false);
                 int needs_to_wait = 0;
                 if (context_get_flags(ctx, WaitingTimeout | WaitingTimeoutExpired) == 0) {
                     if (timeout != INFINITY_ATOM) {
@@ -2919,6 +2926,7 @@ schedule_in:
                         JUMP_TO_ADDRESS(mod->labels[label]);
                     }
                     ctx->waiting_with_timeout = true;
+                    ctx->waits_in_receive = true;
                     SCHEDULE_WAIT(mod, saved_pc);
                 }
 
@@ -2932,7 +2940,7 @@ schedule_in:
                 term timeout;
                 DECODE_COMPACT_TERM(timeout, pc)
                 TRACE("wait_timeout_trap_handler, label: %i\n", label);
-                PROCESS_SIGNAL_MESSAGES();
+                PROCESS_SIGNAL_MESSAGES(false);
                 if (context_get_flags(ctx, WaitingTimeoutExpired)) {
                     // Timer expired -- fall through to timeout.
                     // Any messages in the mailbox are left for the next receive.
@@ -2941,6 +2949,7 @@ schedule_in:
                     if (UNLIKELY(!mailbox_has_next(&ctx->mailbox))) {
                         // No message is here.
                         // We were signaled for another reason.
+                        ctx->waits_in_receive = true;
                         ctx = scheduler_wait(ctx);
                         goto schedule_in;
                     } else {

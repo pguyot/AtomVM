@@ -536,6 +536,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the previous version were kept and hid the new ones, so modules were compiled at each boot
 - Fixed a crash when a VM with the emulator loads a precompiled module whose native code it cannot
   use, for example because it is for another version of the VM: loading the module now fails
+- Fixed `garbage_collect/1` and `group_leader/2` corrupting the memory of a process that is running,
+  returning from a native function that waits for a signal, or taking a message in a `receive`
 
 ## [0.7.0-beta.0] - 2026-09-28
 

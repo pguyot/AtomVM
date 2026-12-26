@@ -492,6 +492,7 @@ struct Test tests[] = {
     TEST_CASE_ATOMVM_ONLY(test_throw_call_ext_last, 0),
     TEST_CASE(test_trap_call_ext_last),
     TEST_CASE(test_receive_signal_error),
+    TEST_CASE(test_garbage_collect_signal),
     TEST_CASE(test_return_address),
     TEST_CASE(test_trap_fun_apply),
     TEST_CASE(test_call_return),

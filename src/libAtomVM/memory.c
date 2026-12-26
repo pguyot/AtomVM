@@ -330,6 +330,15 @@ enum MemoryGCResult memory_ensure_free_with_roots(Context *c, size_t size, size_
             return memory_heap_alloc_new_fragment(&c->heap, size);
         }
     } else {
+        // Signals are processed where the live registers are not known, see
+        // context_signals_begin.
+        assert(!c->processes_signals);
+        if (UNLIKELY(c->gc_requested)) {
+            // The process did not collect garbage when it was asked, as its
+            // roots were not known then. They are now.
+            c->gc_requested = false;
+            alloc_mode = MEMORY_FORCE_SHRINK;
+        }
         // Target heap size depends on:
         // - alloc_mode (MEMORY_FORCE_SHRINK takes precedence)
         // - heap growth strategy

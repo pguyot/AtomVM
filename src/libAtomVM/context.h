@@ -209,6 +209,15 @@ struct Context
 #ifndef AVM_NO_EMU
     bool waiting_with_timeout : 1;
 #endif
+    // Only the process itself accesses these three.
+    // Set when it is scheduled out by a wait of a receive, where none of its x
+    // registers is live, as opposed to a function that traps or a call that
+    // yields.
+    bool waits_in_receive : 1;
+    // Another process asked it to collect garbage, and it did not do it yet.
+    bool gc_requested : 1;
+    // Set when it processes signals, in builds with assertions.
+    bool processes_signals : 1;
 #ifdef ENABLE_ADVANCED_TRACE
     unsigned int trace_calls : 1;
     unsigned int trace_call_args : 1;
@@ -577,6 +586,68 @@ static inline int context_get_flags(Context *ctx, int mask)
 void context_process_kill_signal(Context *ctx, struct TermSignal *signal);
 
 /**
+ * @brief Tell that a process starts to process signals.
+ *
+ * @details Signals are processed where the live x registers are not known, e.g.
+ * when a process that yielded is scheduled in, or by \c remove_message where
+ * heap may be reserved as well. So the functions that process a signal may not
+ * collect garbage in the heap of the process: they can allocate a heap of their
+ * own, or leave terms in the signal, that is attached to the heap afterwards.
+ * This is asserted when memory is requested. The only exception is
+ * \c context_process_gc_signal.
+ *
+ * @param ctx the process that processes signals
+ */
+static inline void context_signals_begin(Context *ctx)
+{
+#ifndef NDEBUG
+    ctx->processes_signals = true;
+#else
+    UNUSED(ctx);
+#endif
+}
+
+/**
+ * @brief Tell that a process is done with signals.
+ *
+ * @param ctx the process that processed signals
+ */
+static inline void context_signals_end(Context *ctx)
+{
+#ifndef NDEBUG
+    ctx->processes_signals = false;
+#else
+    UNUSED(ctx);
+#endif
+}
+
+/**
+ * @brief Process a request to collect garbage.
+ *
+ * @details If x registers may be live, the request is recorded. The process
+ * collects garbage the next time it calls \c context_collect_if_requested or it
+ * requests memory for itself with its roots.
+ *
+ * @param ctx the process that was requested to collect garbage
+ * @param x_regs_live whether x registers may be live
+ * @return \c false if there was not enough memory to collect garbage
+ */
+bool context_process_gc_signal(Context *ctx, bool x_regs_live);
+
+/**
+ * @brief Collect garbage if another process requested it and it was not done yet.
+ *
+ * @details To be called where no x register is live and no heap is reserved.
+ *
+ * @param ctx the process that may have been requested to collect garbage
+ * @return \c false if there was not enough memory to collect garbage
+ */
+static inline bool context_collect_if_requested(Context *ctx)
+{
+    return LIKELY(!ctx->gc_requested) || context_process_gc_signal(ctx, false);
+}
+
+/**
  * @brief Process a process info request signal.
  *
  * @param ctx the context being executed
@@ -606,11 +677,13 @@ void context_process_flush_monitor_signal(Context *ctx, uint64_t ref_ticks, bool
 /**
  * @brief Process set group leader signal
  *
+ * @details The group leader becomes the term in the signal, that has to be
+ * attached to the heap afterwards, with \c mailbox_message_dispose.
+ *
  * @param ctx the context being executed
  * @param signal the message with the group leader term
- * @return \c true if successful, \c false in case of memory error
  */
-bool context_process_signal_set_group_leader(Context *ctx, const struct TermSignal *signal);
+void context_process_signal_set_group_leader(Context *ctx, const struct TermSignal *signal);
 
 /**
  * @brief Process a link exit signal.

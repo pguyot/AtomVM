@@ -153,6 +153,9 @@ Context *context_new(GlobalContext *glb)
     ctx->max_monitor_ref_ticks = 0;
 
     ctx->trap_exit = false;
+    ctx->waits_in_receive = false;
+    ctx->gc_requested = false;
+    ctx->processes_signals = false;
 #ifdef ENABLE_ADVANCED_TRACE
     ctx->trace_calls = 0;
     ctx->trace_call_args = 0;
@@ -224,6 +227,7 @@ void context_release(Context *ctx)
 
     // Process any link/unlink/monitor/demonitor signal that arrived recently
     // Also process ProcessInfoRequestSignal so caller isn't trapped waiting
+    context_signals_begin(ctx);
     MailboxMessage *signal_message = mailbox_process_outer_list_native(&ctx->mailbox);
     while (signal_message) {
         MailboxMessage *next = signal_message->next;
@@ -238,7 +242,7 @@ void context_release(Context *ctx)
             case SetGroupLeaderSignal: {
                 struct TermSignal *group_leader
                     = CONTAINER_OF(signal_message, struct TermSignal, base);
-                (void) context_process_signal_set_group_leader(ctx, group_leader);
+                context_process_signal_set_group_leader(ctx, group_leader);
                 break;
             }
             case MonitorSignal: {
@@ -302,6 +306,9 @@ void context_release(Context *ctx)
         }
         signal_message = next;
     }
+    // What follows can collect garbage: exit_reason is a root and the process
+    // has no registers any more.
+    context_signals_end(ctx);
 
     // When monitor message is sent, process is no longer in the table
     // and is no longer registered either.
@@ -498,15 +505,26 @@ void context_process_signal_trap_answer(Context *ctx, struct TermSignal *signal)
     ctx->x[0] = signal->signal_term;
 }
 
-bool context_process_signal_set_group_leader(Context *ctx, const struct TermSignal *signal)
+void context_process_signal_set_group_leader(Context *ctx, const struct TermSignal *signal)
 {
-    size_t leader_term_size = memory_estimate_usage(signal->signal_term);
-    ctx->group_leader = UNDEFINED_ATOM;
-    if (UNLIKELY(memory_ensure_free_opt(ctx, leader_term_size, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
-        return false;
+    // group_leader is one of the roots when garbage collecting
+    ctx->group_leader = signal->signal_term;
+}
+
+bool context_process_gc_signal(Context *ctx, bool x_regs_live)
+{
+    if (x_regs_live) {
+        ctx->gc_requested = true;
+        return true;
     }
-    ctx->group_leader = memory_copy_term_tree(&ctx->heap, signal->signal_term);
-    return true;
+    // The other roots of the process are known, so it can collect garbage even
+    // if it is processing signals. It does it at once, so that the signals that
+    // follow, e.g. a request for process_info, see the result.
+    bool processes_signals = ctx->processes_signals;
+    ctx->processes_signals = false;
+    enum MemoryGCResult result = memory_ensure_free_opt(ctx, 0, MEMORY_FORCE_SHRINK);
+    ctx->processes_signals = processes_signals;
+    return result == MEMORY_GC_OK;
 }
 
 void context_process_flush_monitor_signal(Context *ctx, uint64_t ref_ticks, bool info)
