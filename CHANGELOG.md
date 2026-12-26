@@ -242,6 +242,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lack of memory
 - Fixed a use-after-free of the exception reason when the heap shrink fails while building a raw
   stacktrace
+- Fixed the flash cache of code compiled at run time writing past the end of a buffer, and losing the
+  module or its number of labels, when the header of its entry spanned two flash pages
 
 ## [0.7.0-beta.0] - 2026-09-28
 
