@@ -1106,11 +1106,6 @@ static Context *jit_raw_raise(Context *ctx, JITState *jit_state JIT_MODULE_PARAM
     return jit_handle_error(ctx, jit_state, jit_module_site(JIT_CURRENT_MODULE));
 }
 
-// Words of fragments a process keeps before a receive, or running out of
-// reductions, merges them into the heap, about the size of the heap of a small
-// process with BEAM (233).
-#define FRAGMENTS_MERGE_THRESHOLD 256
-
 static void jit_merge_fragments(Context *ctx, size_t live);
 
 // Native code does not store the x registers that it knows are not live, even
@@ -1551,33 +1546,15 @@ static inline void jit_dispose_message(Context *ctx, Message *message)
 // they are merged do not include tail calls, so a loop could keep every message
 // it received.
 //
-// Merge the fragments when there are more words in them than in the rest of
-// the heap: at worst they double the memory of the process, and as many words
-// were received as the collection can copy. This is a full sweep that shrinks
-// the heap, as most messages are garbage by then: with other collections the
-// heap is sized for all of them to survive, whatever the growth strategy.
-//
-// To be called where no memory is reserved, and where only the first live x
-// registers are.
+// See memory_merge_fragments. To be called where no memory is reserved, and where
+// only the first live x registers are.
 static NOINLINE void jit_merge_fragments(Context *ctx, size_t live)
 {
-    if (ctx->heap.root->next == NULL) {
-        ctx->fragments_size = 0;
-        return;
-    }
-    size_t used = memory_heap_youngest_size(&ctx->heap) - context_avail_free_memory(ctx);
-    if (ctx->heap.old_heap_start != NULL) {
-        used += ctx->heap.old_heap_ptr - ctx->heap.old_heap_start;
-    }
-    if (ctx->fragments_size <= used) {
-        return;
-    }
-    if (UNLIKELY(memory_ensure_free_with_roots(ctx, MIN_FREE_SPACE_SIZE, live, ctx->x, MEMORY_FORCE_SHRINK) != MEMORY_GC_OK)) {
+    if (UNLIKELY(memory_merge_fragments(ctx, live) != MEMORY_GC_OK)) {
         // Leave no room, so that the next allocation of the process tries
         // again and raises out_of_memory where it can be caught.
         ctx->heap.heap_ptr += context_avail_free_memory(ctx);
     }
-    ctx->fragments_size = 0;
 }
 
 static term jit_alloc_boxed_integer_fragment(Context *ctx, avm_int64_t value)
@@ -2382,7 +2359,8 @@ static NOINLINE Context *jit_direct_nif_error(Context *ctx, JITState *jit_state 
 }
 
 // A NIF left heap fragments (MEMORY_NO_GC allocations): consolidate them
-// before native code resumes, as jit_call_ext0 does.
+// before native code resumes, as jit_call_ext0 does. This is not the rule of
+// memory_merge_fragments, that is for processes that run out of reductions.
 static NOINLINE Context *jit_direct_nif_fragments(Context *ctx, JITState *jit_state, jit_site_t site)
 {
     if (UNLIKELY(memory_ensure_free_with_roots(ctx, 0, 1, ctx->x, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {

@@ -217,14 +217,17 @@ static inline dreg_t dreg_gc_safe_ptr(Context *ctx, dreg_gc_safe_t dreg_gc_safe)
 
 // Merge the fragments of the heap in a call where the process runs out of
 // reductions. A loop may have no other occasion to do so, but it cannot run for
-// ever without a call, or a receive. See jit_schedule_next_cp for native code.
+// ever without a call, or a receive. See jit_schedule_next_cp for native code,
+// that has the same rule: see memory_merge_fragments. Unlike the merges where a
+// function returns, this happens once in a time slice at most, and can be a full
+// sweep.
 static NOINLINE bool merge_fragments_in_call(Context *ctx, uint32_t live)
 {
     // Extended registers always are roots
     if (UNLIKELY(live > MAX_REG)) {
         live = MAX_REG;
     }
-    return memory_ensure_free_with_roots(ctx, 0, live, ctx->x, MEMORY_CAN_SHRINK) == MEMORY_GC_OK;
+    return memory_merge_fragments(ctx, live) == MEMORY_GC_OK;
 }
 
 #define MERGE_FRAGMENTS_IN_CALL(live)                                                              \
@@ -2789,6 +2792,10 @@ schedule_in:
                 ctx->e += n_words + CP_SIZE_IN_TERMS;
                 DEBUG_DUMP_STACK(ctx);
                 // Hopefully, we only need x[0]
+                // Functions can return with fragments many times in a time slice:
+                // do not force a full sweep, that would collapse the old generation
+                // each time, unlike merge_fragments_in_call. This is also true of
+                // the merges after calls of native functions.
                 if (ctx->heap.root->next) {
                     if (UNLIKELY(memory_ensure_free_with_roots(ctx, 0, 1, x_regs, MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
                         RAISE_ERROR(OUT_OF_MEMORY_ATOM);
@@ -3393,7 +3400,8 @@ schedule_in:
                 remaining_reductions--;
                 if (LIKELY(remaining_reductions)) {
                     JUMP_TO_ADDRESS(mod->labels[label]);
-                } else if (ctx->heap.root->next && scheduler_caches.jumps_without_yield < DEFAULT_REDUCTIONS_AMOUNT) {
+                } else if (ctx->heap.root->next && ctx->fragments_size > FRAGMENTS_MERGE_THRESHOLD
+                    && scheduler_caches.jumps_without_yield < DEFAULT_REDUCTIONS_AMOUNT) {
                     // Go on until the next call, that merges the fragments: see
                     // jit_schedule_next_cp
                     scheduler_caches.jumps_without_yield++;

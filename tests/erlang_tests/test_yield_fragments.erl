@@ -32,32 +32,39 @@
 
 -export([start/0, use/1, tail_ext/3, apply_loop/4]).
 
--define(INTEGERS, 20000).
+%% 19 * 1024 + 984: loops with a call for each integer end shortly before they run
+%% out of reductions again, with the fragments of nearly 1024 integers.
+-define(INTEGERS, 20440).
 
 %% The stack of some loops grows with the number of integers, and is copied by
 %% every collection.
 -define(STACK_INTEGERS, 10000).
 
 %% Limits of the size of the heap, in words, for loops where fragments are merged.
-%% A process runs out of reductions after 1024 calls: at any time, it has at most
-%% 1024 integers in fragments, of 2 to 4 words depending on the platform, and less
-%% than 5000 words in all. How many there are at the end of a loop depends on where
-%% it last ran out of reductions, so that all the sizes below can happen.
 %%
-%% The size is read after collections, which make room for all of these words to
-%% survive in both generations. With bounded_free and minimum, this is 10000 words.
+%% A process runs out of reductions after 1024 calls at most. Fragments are merged
+%% then if they have more than 256 words, and more than the rest of the heap, that
+%% is smaller in these loops. An integer is a fragment of 2 to 4 words, depending
+%% on the platform: at any time, there are at most 256 + 1024 * 4 = 4352 words of
+%% fragments, and less than 5000 words with the rest of the heap. How many there are
+%% at the end of a loop depends on where it last ran out of reductions, so that all
+%% the sizes below can happen.
+%%
+%% Merging where a process runs out of reductions shrinks the heap, and leaves no
+%% old generation. The size is read after another collection, at the end of the
+%% loop, that makes room for all of these words to survive in both generations. With
+%% bounded_free and minimum, this is less than 2 * 5000 words.
 %%
 %% With fibonacci, sizes are numbers of a sequence. The old generation has the first
-%% one above 3 * 5000 at most, i.e. 17731. Another collection counts it as used and
-%% wants a quarter of the heap to be free: the size is the first number above
-%% (17731 + 5000) * 4 / 3 at most, i.e. 46422. It does not grow further: the free
-%% words of the young generation do not count.
+%% one above 3 * 5000 at most, i.e. 17731. A quarter of the young generation is to be
+%% free: it has the first number above 5000 * 4 / 3 at most, i.e. 6772.
 %%
 %% When fragments are not merged, there are 50000 words of integers at the end on
-%% 64-bit platforms and 70000 on 32-bit ones. With fibonacci, the first number above
-%% 50000 * 4 / 3 is 75113.
--define(MAX_HEAP_SIZE, 20000).
--define(MAX_FIBONACCI_HEAP_SIZE, 46422).
+%% 64-bit platforms and 70000 on 32-bit ones. When merging them does not shrink the
+%% heap, there is an old generation of 10958 words before the last collection, that
+%% counts them as used: with fibonacci, the size is 28690.
+-define(MAX_HEAP_SIZE, 10000).
+-define(MAX_FIBONACCI_HEAP_SIZE, (17731 + 6772)).
 
 start() ->
     Bin = make_binary(?INTEGERS div 2, <<>>),

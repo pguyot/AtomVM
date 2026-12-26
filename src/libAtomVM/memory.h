@@ -40,6 +40,11 @@ extern "C" {
 #define HEAP_NEED_GC_SHRINK_THRESHOLD_COEFF 64
 #define MIN_FREE_SPACE_SIZE 16
 
+// Words of fragments a process keeps before a receive, or running out of
+// reductions, merges them into the heap, about the size of the heap of a small
+// process with BEAM (233).
+#define FRAGMENTS_MERGE_THRESHOLD 256
+
 #ifndef TYPEDEF_CONTEXT
 #define TYPEDEF_CONTEXT
 typedef struct Context Context;
@@ -272,6 +277,30 @@ term memory_copy_term_tree(Heap *new_heap, term t);
  * @param alloc_mode constraint on allocation of additional memory
  */
 enum MemoryGCResult memory_ensure_free_with_roots(Context *ctx, size_t size, size_t num_roots, term *roots, enum MemoryAllocMode alloc_mode) MUST_CHECK;
+
+/**
+ * @brief Merge the fragments of the heap of a process, if they are large enough
+ *
+ * @details To be called where a process runs out of reductions, in emulated and
+ * in native code, and where native code starts a receive. The collection leaves
+ * \c MIN_FREE_SPACE_SIZE words free: the process must not count on memory that it
+ * ensured before.
+ *
+ * Fragments are merged when they have more than \c FRAGMENTS_MERGE_THRESHOLD
+ * words, that \c context_fragment_attached counts, and more than the rest of the
+ * heap: at worst they double the memory of the process, and as many words were
+ * attached as the collection can copy. This is a full sweep that shrinks the
+ * heap, as most fragments are garbage by then: with other collections, both
+ * generations are sized for all of them to survive, whatever the growth strategy.
+ *
+ * Do not use it where functions return: they can return with fragments much more
+ * often than once in a time slice, and a full sweep each time would always
+ * collapse the old generation. \c MEMORY_CAN_SHRINK is right there.
+ * @param ctx the target context.
+ * @param live number of x registers that are roots, the other ones are not live
+ * @returns \c MEMORY_GC_OK if fragments were merged or did not need to be
+ */
+enum MemoryGCResult memory_merge_fragments(Context *ctx, size_t live) MUST_CHECK;
 
 /**
  * @brief Generational GC write barrier for destructive updates.

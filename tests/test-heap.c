@@ -989,6 +989,63 @@ static void test_fragments_size(void)
     globalcontext_destroy(glb);
 }
 
+// Make a tuple of size words the only term of the process, in x[0]
+static void set_live_tuple(Context *ctx, size_t size)
+{
+    enum MemoryGCResult res = memory_ensure_free_opt(ctx, size, MEMORY_FORCE_SHRINK);
+    assert(res == MEMORY_GC_OK);
+    term tuple = term_alloc_tuple(size - 1, &ctx->heap);
+    for (size_t i = 0; i < size - 1; i++) {
+        term_put_tuple_element(tuple, i, term_nil());
+    }
+    ctx->x[0] = tuple;
+}
+
+static void test_merge_fragments(void)
+{
+    GlobalContext *glb = globalcontext_new();
+    Context *ctx = context_new(glb);
+    ctx->heap_growth_strategy = MinimumHeapGrowth;
+    set_live_tuple(ctx, 400);
+
+    // Not enough words
+    attach_fragment(ctx, FRAGMENTS_MERGE_THRESHOLD);
+    enum MemoryGCResult res = memory_merge_fragments(ctx, 1);
+    assert(res == MEMORY_GC_OK);
+    assert(ctx->heap.root->next != NULL);
+
+    // Not more than the rest of the heap
+    attach_fragment(ctx, 400 - FRAGMENTS_MERGE_THRESHOLD);
+    res = memory_merge_fragments(ctx, 1);
+    assert(res == MEMORY_GC_OK);
+    assert(ctx->heap.root->next != NULL);
+    assert(ctx->fragments_size == 400);
+
+    // More than the rest of the heap: full sweep that shrinks the heap
+    attach_fragment(ctx, 100);
+    res = memory_merge_fragments(ctx, 1);
+    assert(res == MEMORY_GC_OK);
+    assert(ctx->heap.root->next == NULL);
+    assert(ctx->fragments_size == 0);
+    assert(ctx->heap.old_heap_start == NULL);
+    assert(memory_heap_memory_size(&ctx->heap) < 500);
+    assert(term_get_tuple_arity(ctx->x[0]) == 399);
+
+    // Fragments merged by another collection
+    attach_fragment(ctx, 1000);
+    res = memory_ensure_free_with_roots(ctx, 1, 1, ctx->x, MEMORY_CAN_SHRINK);
+    assert(res == MEMORY_GC_OK);
+    assert(ctx->heap.root->next == NULL);
+    size_t gc_count = ctx->gc_count;
+    res = memory_merge_fragments(ctx, 1);
+    assert(res == MEMORY_GC_OK);
+    assert(ctx->gc_count == gc_count);
+    assert(ctx->fragments_size == 0);
+
+    context_destroy(ctx);
+    globalcontext_destroy(glb);
+}
+
 int main(int argc, char **argv)
 {
     UNUSED(argc);
@@ -1009,6 +1066,7 @@ int main(int argc, char **argv)
     test_generational_gc_fragment_swap();
     test_heap_slack_limit();
     test_fragments_size();
+    test_merge_fragments();
 
     return EXIT_SUCCESS;
 }

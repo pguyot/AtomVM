@@ -504,6 +504,27 @@ enum MemoryGCResult memory_ensure_free_with_roots(Context *c, size_t size, size_
     return MEMORY_GC_OK;
 }
 
+enum MemoryGCResult memory_merge_fragments(Context *ctx, size_t live)
+{
+    if (ctx->heap.root->next == NULL) {
+        // Another collection merged what was counted.
+        ctx->fragments_size = 0;
+        return MEMORY_GC_OK;
+    }
+    if (ctx->fragments_size <= FRAGMENTS_MERGE_THRESHOLD) {
+        return MEMORY_GC_OK;
+    }
+    size_t used = memory_heap_youngest_size(&ctx->heap) - context_avail_free_memory(ctx);
+    if (ctx->heap.old_heap_start != NULL) {
+        used += ctx->heap.old_heap_ptr - ctx->heap.old_heap_start;
+    }
+    if (ctx->fragments_size <= used) {
+        return MEMORY_GC_OK;
+    }
+    ctx->fragments_size = 0;
+    return memory_ensure_free_with_roots(ctx, MIN_FREE_SPACE_SIZE, live, ctx->x, MEMORY_FORCE_SHRINK);
+}
+
 static inline void push_to_stack(term **stack, term value)
 {
     *stack = (*stack) - 1;
