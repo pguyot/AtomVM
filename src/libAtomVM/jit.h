@@ -310,7 +310,7 @@ struct ModuleNativeInterface
     Context *(*handle_error)(CTXP_ JSP_ int offset);
     void (*jit_trim_live_regs)(CTXP_ uint32_t live);
     BifImpl0 (*get_imported_bif)(JSP_ uint32_t bif);
-    void (*unused_9)(void);
+    void (*unused_9)(void); // PRIM_UNUSED_9, never called
     Context *(*terminate_context)(CTX_JS_PARAMS);
     TermCompareResult (*term_compare)(CTXP_ JSP_ term t, term other, TermCompareOpts opts);
     bool (*test_heap)(CTXP_ JSP_ uint32_t heap_need, uint32_t live);

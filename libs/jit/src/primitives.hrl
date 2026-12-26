@@ -29,7 +29,9 @@
 -define(PRIM_HANDLE_ERROR, 6).
 -define(PRIM_TRIM_LIVE_REGS, 7).
 -define(PRIM_GET_IMPORTED_BIF, 8).
-% 9 is not used
+% Not a primitive: keeps the place of the ones after it. Rename it to use it, so
+% that primitive_returns_void/1 in jit_wasm32.erl has to be changed as well.
+-define(PRIM_UNUSED_9, 9).
 -define(PRIM_TERMINATE_CONTEXT, 10).
 -define(PRIM_TERM_COMPARE, 11).
 -define(PRIM_TEST_HEAP, 12).

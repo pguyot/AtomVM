@@ -1566,18 +1566,12 @@ wasm32_void_primitives_match_native_interface_test() ->
     end.
 
 wasm32_void_primitives_check() ->
-    case jit_header_path() of
-        {ok, Path} ->
-            {ok, Header} = file:read_file(Path),
-            Members = native_interface_members(Header),
-            ?assert(length(Members) > 50),
-            Expected = [I || {I, <<"void">>} <- Members],
-            Actual = [I || {I, _} <- Members, jit_wasm32:primitive_returns_void(I)],
-            ?assertEqual(Expected, Actual);
-        error ->
-            %% Running without the C sources beside the test (e.g. on AtomVM).
-            ok
-    end.
+    {ok, Header} = file:read_file(jit_header_path()),
+    Members = native_interface_members(Header),
+    ?assert(length(Members) > 50),
+    Expected = [I || {I, <<"void">>} <- Members],
+    Actual = [I || {I, _} <- Members, jit_wasm32:primitive_returns_void(I)],
+    ?assertEqual(Expected, Actual).
 
 %% The struct member list, as {Index, ReturnType}, in declaration order --
 %% which is the primitive numbering in jit/src/primitives.hrl.
@@ -1605,16 +1599,19 @@ split_after(Bin, Needle) ->
         [_] -> {error, not_found}
     end.
 
+%% The header of the source tree of this file, wherever the test runs. The other
+%% paths are for a file that was compiled without its path. Not finding any is a
+%% failure: nothing would be checked.
 jit_header_path() ->
+    Header = "src/libAtomVM/jit.h",
+    SourceTree = filename:join([filename:dirname(?FILE), "..", "..", ".."]),
     Candidates = [
-        "src/libAtomVM/jit.h",
-        "../src/libAtomVM/jit.h",
-        "../../src/libAtomVM/jit.h",
-        "../../../src/libAtomVM/jit.h"
+        filename:join(Dir, Header)
+     || Dir <- [SourceTree, ".", "..", "../..", "../../.."]
     ],
     case [P || P <- Candidates, filelib:is_regular(P)] of
-        [Path | _] -> {ok, Path};
-        [] -> error
+        [Path | _] -> Path;
+        [] -> error({not_found, Candidates})
     end.
 
 %% `/=' must inline the same small-integer fast path `==' does. Both test the
