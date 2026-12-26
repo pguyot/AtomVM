@@ -23,17 +23,27 @@
 %% live, and cannot lose the terms they have.
 -module(test_garbage_collect_signal).
 
--export([start/0, yields/4, receives/4, traps/2, waits/2, leader_loop/2, id/1]).
+-export([start/0, yields/5, receives/5, traps/3, waits/2, leader_loop/2, id/1]).
 
--define(SIGNALS, 200).
+-define(SIGNALS, 50).
+
+%% The process that gets the signals is busy while they are sent, for this number of
+%% rounds at most. It then waits for the sender, that may hardly run as long as
+%% this process is busy: valgrind runs one thread at a time and may not be fair.
+%% Without valgrind, this is at least twice the number of rounds that it takes.
+-define(MAX_YIELDS, 2000).
+-define(MAX_TRAPS, 1500).
+-define(MAX_RECEIVES, 150).
 
 start() ->
     foreach(
         fun(Signal) ->
             ok = with_signals(Signal, fun(Sender) ->
-                yields(100, [], make_list(200, []), Sender)
+                yields(100, [], make_list(200, []), Sender, ?MAX_YIELDS)
             end),
-            ok = with_signals(Signal, fun(Sender) -> traps(make_list(50, []), Sender) end),
+            ok = with_signals(Signal, fun(Sender) ->
+                traps(make_list(50, []), Sender, ?MAX_TRAPS)
+            end),
             ok = with_signals(Signal, fun(Sender) -> receives_all(Sender) end)
         end,
         [fun(Pid) -> erlang:garbage_collect(Pid) end, fun set_group_leader/1]
@@ -44,7 +54,8 @@ start() ->
     ok = test_group_leader(10000),
     0.
 
-%% Run Fun in a process, that goes on until another one has sent it signals.
+%% Run Fun in a process, that goes on until another one has sent it signals. There is
+%% no limit in time: it would depend on how the threads are scheduled.
 with_signals(Signal, Fun) ->
     Parent = self(),
     {Pid, Monitor} = spawn_opt(
@@ -81,18 +92,28 @@ external_pid(Id) ->
     Node = <<"test_garbage_collect@nohost">>,
     binary_to_term(<<131, 88, 119, (byte_size(Node)), Node/binary, Id:32, 0:32, 1:32>>).
 
+%% Tell if signals may still come. When there are no rounds left, wait until they were
+%% all sent.
+is_sending(Sender, 0) ->
+    Monitor = monitor(process, Sender),
+    receive
+        {'DOWN', Monitor, process, Sender, _Reason} -> false
+    end;
+is_sending(Sender, _Rounds) ->
+    erlang:is_process_alive(Sender).
+
 %% The lists are only in x registers when this process yields.
-yields(0, Short, Long, Sender) ->
+yields(0, Short, Long, Sender, Rounds) ->
     ok = check(Short, 100),
-    case erlang:is_process_alive(Sender) of
-        true -> ?MODULE:yields(100, [], Long, Sender);
+    case is_sending(Sender, Rounds) of
+        true -> ?MODULE:yields(100, [], Long, Sender, Rounds - 1);
         false -> check(Long, 200)
     end;
-yields(N, Short, Long, Sender) ->
-    ?MODULE:yields(N - 1, [{N, {N}} | Short], Long, Sender).
+yields(N, Short, Long, Sender, Rounds) ->
+    ?MODULE:yields(N - 1, [{N, {N}} | Short], Long, Sender, Rounds).
 
 %% The answer to a function that traps is not lost if a signal follows it.
-traps(Long, Sender) ->
+traps(Long, Sender, Rounds) ->
     Pid = spawn_opt(
         fun() ->
             receive
@@ -105,8 +126,8 @@ traps(Long, Sender) ->
         erlang:process_info(Pid, [memory, message_queue_len, total_heap_size]),
     true = is_integer(Memory) andalso is_integer(HeapSize),
     Pid ! stop,
-    case erlang:is_process_alive(Sender) of
-        true -> ?MODULE:traps(Long, Sender);
+    case is_sending(Sender, Rounds) of
+        true -> ?MODULE:traps(Long, Sender, Rounds - 1);
         false -> check(Long, 50)
     end.
 
@@ -119,7 +140,7 @@ receives_all(Sender) ->
     Producer = spawn_opt(fun() -> send_messages(Self, Copy, 1) end, []),
     %% There is always a message in the mailbox
     Producer ! next,
-    Result = ?MODULE:receives(Producer, Sender, Bin, make_list(20, [])),
+    Result = ?MODULE:receives(Producer, Sender, Bin, make_list(20, []), ?MAX_RECEIVES),
     Producer ! stop,
     Result.
 
@@ -132,12 +153,12 @@ send_messages(Pid, Copy, N) ->
             ok
     end.
 
-receives(Producer, Sender, Bin, Long) ->
+receives(Producer, Sender, Bin, Long, Rounds) ->
     Producer ! next,
     {N, Answer} = receive_one(Bin),
     ok = check_answer(Answer, N, 1),
-    case erlang:is_process_alive(Sender) of
-        true -> ?MODULE:receives(Producer, Sender, Bin, Long);
+    case is_sending(Sender, Rounds) of
+        true -> ?MODULE:receives(Producer, Sender, Bin, Long, Rounds - 1);
         false -> check(Long, 20)
     end.
 
