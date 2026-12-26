@@ -56,6 +56,7 @@ test_all() ->
     ok = test_raise(),
     ok = test_wait(),
     ok = test_other_module(),
+    ok = test_waiting_nif(),
     ok = test_fun(),
     ok = test_apply(),
     ok = test_stacktrace(),
@@ -385,6 +386,78 @@ many_tail_id(N, Acc) ->
     N = tail_id(N),
     many_tail_id(N - 1, tail_id(Acc + 1)).
 
+%% A function of another module calls last a NIF that waits: the process is
+%% scheduled out when this function has returned, before anything runs here
+test_waiting_nif() ->
+    Pid = spawn_opt(fun echo/0, [link]),
+    ok = waiting_nif(Pid, 100),
+    Pid ! {self(), stop},
+    receive
+        {Pid, stopped} -> ok
+    end,
+    ok = test_raise_while_waiting(erlang:system_info(machine)),
+    ok.
+
+waiting_nif(_Pid, 0) ->
+    ok;
+waiting_nif(Pid, N) ->
+    {N, {message_queue_len, 0}, "literal"} = framed_queue_len(Pid, N),
+    {message_queue_len, 0} = tail_queue_len(Pid),
+    <<"17">> = nif_after_queue_len(Pid),
+    {true, N} = {?OTHER:demonitor_flush(make_ref()), framed(N)},
+    {called, {message_queue_len, 0}} = ?OTHER:call_fun(fun ?OTHER:queue_len/1, Pid),
+    {message_queue_len, 0} = ?OTHER:tail_call_back(?OTHER, queue_len, Pid),
+    waiting_nif(Pid, N - 1).
+
+framed_queue_len(Pid, N) ->
+    Result = ?OTHER:queue_len(Pid),
+    {N, Result, ?MODULE:id("literal")}.
+
+tail_queue_len(Pid) -> ?OTHER:queue_len(Pid).
+
+nif_after_queue_len(Pid) ->
+    {message_queue_len, N} = ?OTHER:queue_len_framed(Pid),
+    integer_to_binary(N + 17).
+
+%% The error is raised where the function returns to. If the time slice ends
+%% between the signal and the wait, it is raised there: this depends on the number
+%% of calls before.
+test_raise_while_waiting("BEAM") ->
+    ok;
+test_raise_while_waiting(_) ->
+    Places = [place_of_raise(N) || N <- lists_seq(12)],
+    true = has(here, Places),
+    ok.
+
+place_of_raise(N) ->
+    N = depth(N),
+    Stacktrace =
+        try stack(waiting) of
+            _ -> error(not_raised)
+        catch
+            error:raised_while_waiting:S -> S
+        end,
+    Here = [{?MODULE, raise_while_waiting}, {?MODULE, stack}, {?MODULE, place_of_raise}],
+    case Stacktrace of
+        undefined ->
+            % AtomVM without stack traces
+            here;
+        [{?MODULE, raise_while_waiting, _, _} | _] ->
+            ok = same_functions(Here, Stacktrace),
+            here;
+        [{?OTHER, raise_while_waiting, _, _} | _] ->
+            ok = same_functions([{?OTHER, raise_while_waiting} | Here], Stacktrace),
+            there
+    end.
+
+raise_while_waiting(Ref) ->
+    Result = ?OTHER:raise_while_waiting(Ref, raised_while_waiting),
+    {not_raised, Result}.
+
+has(X, [X | _]) -> true;
+has(X, [_ | T]) -> has(X, T);
+has(_, []) -> false.
+
 test_fun() ->
     K = ?MODULE:id(k),
     Local = fun(X) -> {K, framed(X)} end,
@@ -498,6 +571,9 @@ stack(calls) ->
     {stack, X};
 stack(other) ->
     X = ?OTHER:call_back(?MODULE, stack, calls),
+    {stack, X};
+stack(waiting) ->
+    X = raise_while_waiting(make_ref()),
     {stack, X}.
 
 %% Emulated code, and native code of most platforms, omit the functions called by

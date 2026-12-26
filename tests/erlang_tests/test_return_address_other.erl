@@ -31,7 +31,11 @@
     call_fun/2,
     tail_call_fun/2,
     wait/1,
-    caught/2
+    caught/2,
+    queue_len/1,
+    queue_len_framed/1,
+    demonitor_flush/1,
+    raise_while_waiting/2
 ]).
 
 id(X) -> X.
@@ -68,3 +72,19 @@ caught(Fun, Arg) ->
     catch
         Class:Reason -> {Class, Reason}
     end.
+
+% The NIFs that these functions call last wait for a signal
+
+queue_len(Pid) -> erlang:process_info(Pid, message_queue_len).
+
+queue_len_framed(Pid) ->
+    Pid = ?MODULE:id(Pid),
+    erlang:process_info(Pid, message_queue_len).
+
+demonitor_flush(Ref) -> erlang:demonitor(Ref, [flush]).
+
+% The process sends itself the signal of an error, that it processes when it waits
+% for the one of erlang:demonitor/2.
+raise_while_waiting(Ref, Reason) ->
+    true = code_server:resume(self(), ?MODULE, Reason),
+    erlang:demonitor(Ref, [flush]).

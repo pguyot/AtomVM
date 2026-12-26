@@ -480,13 +480,13 @@ _Static_assert(sizeof(avm_float_t) == 0x8, "sizeof(avm_float_t) is 0x8 for doubl
 #define JIT_CONTINUATION_FOR_LABEL(mod, label) module_get_native_entry_point(mod, label)
 #endif
 
-#define PROCESS_MAYBE_TRAP_RETURN_VALUE_LAST(return_value, offset)              \
-    if (term_is_invalid_term(return_value)) {                                   \
-        if (UNLIKELY(!context_get_flags(ctx, Trap))) {                          \
-            return jit_handle_error(ctx, jit_state, offset);                    \
-        } else {                                                                \
-            return jit_schedule_wait_cp(jit_return(ctx, jit_state), jit_state); \
-        }                                                                       \
+#define PROCESS_MAYBE_TRAP_RETURN_VALUE_LAST(return_value, offset) \
+    if (term_is_invalid_term(return_value)) {                      \
+        if (UNLIKELY(!context_get_flags(ctx, Trap))) {             \
+            return jit_handle_error(ctx, jit_state, offset);       \
+        } else {                                                   \
+            return jit_schedule_trap(ctx, jit_state);              \
+        }                                                          \
     }
 
 #define PROCESS_MAYBE_TRAP_RETURN_VALUE_LAST_MFA(return_value, offset, m, i, a) \
@@ -500,7 +500,7 @@ _Static_assert(sizeof(avm_float_t) == 0x8, "sizeof(avm_float_t) is 0x8 for doubl
                 (offset), true, module_atom, function_atom, (a));               \
             return jit_handle_error(ctx, jit_state, 0);                         \
         } else {                                                                \
-            return jit_schedule_wait_cp(jit_return(ctx, jit_state), jit_state); \
+            return jit_schedule_trap(ctx, jit_state);                           \
         }                                                                       \
     }
 
@@ -535,18 +535,18 @@ static void jit_trim_live_regs(Context *ctx, uint32_t live)
         live_regs_no = MAX_REG;             \
     }
 
-// Update jit_state->module and jit_state->continuation
+// Update jit_state->continuation and jit_state->module.
+//
+// If ctx->cp is a native continuation pointer, the module remains the one that
+// returns, which may not be the one of the continuation. The code there makes its
+// module the current one before anything else, and until then all that is read
+// from jit_state->module is that it has native code. A process that is scheduled
+// out instead needs the right one: see jit_schedule_trap.
 static Context *jit_return(Context *ctx, JITState *jit_state)
 {
 #ifdef JIT_NATIVE_CP
     if (cp_is_native(ctx->cp)) {
-        if (!module_contains_native_cp(jit_state->module, ctx->cp)) {
-            // The code there makes its module the current one, but the process
-            // may be scheduled out first
-            Module *caller = globalcontext_get_module_by_native_cp(ctx->global, ctx->cp);
-            assert(caller != NULL);
-            jit_state_set_module(jit_state, caller);
-        }
+        assert(jit_state->module->native_code != NULL);
         jit_state->continuation = (NativeContinuation) (uintptr_t) ctx->cp;
         return ctx;
     }
@@ -1030,11 +1030,23 @@ static size_t jit_clear_dead_regs(Context *ctx, uint32_t live_mask)
     return live;
 }
 
+// Where a process that is scheduled out resumes must be in the module that is
+// saved with it: signals are processed first, and may raise there.
+static inline void jit_assert_continuation_module(const JITState *jit_state)
+{
+    UNUSED(jit_state);
+#ifdef JIT_NATIVE_CP
+    assert(jit_state->module->native_code == NULL
+        || module_contains_native_cp(jit_state->module, (cp_t) (uintptr_t) jit_state->continuation));
+#endif
+}
+
 // live_mask has a bit for every x register that is live where the process will
 // resume, or is JIT_LIVE_UNKNOWN.
 static Context *jit_schedule_next_cp(Context *ctx, JITState *jit_state, uint32_t live_mask)
 {
     TRACE("jit_schedule_next_cp: ctx->process_id = %" PRId32 " live_mask=0x%" PRIx32 "\n", ctx->process_id, live_mask);
+    jit_assert_continuation_module(jit_state);
     ctx->saved_function_ptr = jit_state->continuation;
     ctx->saved_module = jit_state->module;
     jit_state->remaining_reductions = 0;
@@ -1060,10 +1072,25 @@ static Context *jit_schedule_next_cp(Context *ctx, JITState *jit_state, uint32_t
 static Context *jit_schedule_wait_cp(Context *ctx, JITState *jit_state)
 {
     TRACE("jit_schedule_wait_cp: ctx->process_id = %" PRId32 "\n", ctx->process_id);
+    jit_assert_continuation_module(jit_state);
     ctx->saved_function_ptr = jit_state->continuation;
     ctx->saved_module = jit_state->module;
     jit_state->remaining_reductions = 0;
     return scheduler_wait(ctx);
+}
+
+// Wait for the result of a NIF, to resume where ctx->cp says
+static NOINLINE Context *jit_schedule_trap(Context *ctx, JITState *jit_state)
+{
+    jit_return(ctx, jit_state);
+#ifdef JIT_NATIVE_CP
+    if (cp_is_native(ctx->cp) && !module_contains_native_cp(jit_state->module, ctx->cp)) {
+        Module *caller = globalcontext_get_module_by_native_cp(ctx->global, ctx->cp);
+        assert(caller != NULL);
+        jit_state_set_module(jit_state, caller);
+    }
+#endif
+    return jit_schedule_wait_cp(ctx, jit_state);
 }
 
 enum TrapAndLoadResult jit_trap_and_load(Context *ctx, Module *mod, uint32_t label)
