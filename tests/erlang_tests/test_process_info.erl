@@ -211,7 +211,8 @@ test_message_queue_len_signals() ->
     {Flooder, Ref} = spawn_opt(fun() -> monitor_flood(Self) end, [monitor]),
     % queue-neutral proof that the flooder completed at least one cycle
     ok = wait_registered(monitor_flood_started, 1000000),
-    ok = sample_empty_message_queue(Self, 200),
+    % enough samples for the flooder to run at the same time on another scheduler
+    ok = sample_empty_message_queue(Self, 2000),
     Flooder ! stop,
     normal =
         receive
@@ -258,24 +259,15 @@ test_message_queue_len_alias() ->
 alias_queue_receiver() ->
     Self = self(),
     Alias = alias(),
-    % the arrival flag must not touch the receiver's queue: receiving would
-    % convert the pending alias messages before the count under test is taken
-    Sender = spawn_opt(
-        fun() ->
-            Alias ! m1,
-            Alias ! m2,
-            Self ! direct,
-            register(alias_queue_sender_done, self()),
-            receive
-                quit -> ok
-            end
-        end,
-        []
-    ),
-    ok = wait_registered(alias_queue_sender_done, 1000000),
+    % The messages must be counted before anything is received: receiving would convert the pending
+    % alias messages. The process sends them to itself because it cannot know, without receiving,
+    % that the messages of another process are in its queue: BEAM may not count those sent to an
+    % alias until the process is scheduled again.
+    Alias ! m1,
+    Alias ! m2,
+    Self ! direct,
     {message_queue_len, 3} = process_info(Self, message_queue_len),
     [{message_queue_len, 3}] = process_info(Self, [message_queue_len]),
-    Sender ! quit,
     m1 =
         receive
             First -> First
