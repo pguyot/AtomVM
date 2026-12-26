@@ -2875,6 +2875,35 @@ loop_registers_test_() ->
         ]
     ].
 
+%% allocate 2 2, move {x,0} {y,0}, move {x,1} {y,1}, move {y,1} {x,1},
+%% swap {x,0} {x,1}, put_list {y,1} {x,1} {x,2}, put_list {x,0} {x,2} {x,0},
+%% deallocate 2 and return. The register of x1 has y1 before the swap and not after:
+%% the head of the first list is loaded from the stack.
+overwritten_register_dump_test() ->
+    Body =
+        <<?OP_ALLOCATE, 16#20, 16#20, ?OP_MOVE, 16#03, 16#04, ?OP_MOVE, 16#13, 16#14, ?OP_MOVE,
+            16#14, 16#13, ?OP_SWAP, 16#03, 16#13, ?OP_PUT_LIST, 16#14, 16#13, 16#23, ?OP_PUT_LIST,
+            16#03, 16#23, 16#03, ?OP_DEALLOCATE, 16#20, 19>>,
+    AtomChunk = <<-2:32/signed, 16#40, "test", 16#10, "f">>,
+    ?assertStream(
+        aarch64,
+        overwritten_register_aarch64(),
+        function_code(jit_aarch64, Body, AtomChunk, <<>>, {16#198, 16#1bc})
+    ).
+
+overwritten_register_aarch64() ->
+    <<
+        "   0:	aa1903e7 	mov	x7, x25\n"
+        "   4:	aa1a03f9 	mov	x25, x26\n"
+        "   8:	d503201f 	nop\n"
+        "   c:	aa0703fa 	mov	x26, x7\n"
+        "  10:	d503201f 	nop\n"
+        "  14:	aa1603e7 	mov	x7, x22\n"
+        "  18:	910042d6 	add	x22, x22, #0x10\n"
+        "  1c:	f94006e8 	ldr	x8, [x23, #8]\n"
+        "  20:	a90020fa 	stp	x26, x8, [x7]"
+    >>.
+
 %% update_record {atom,Hint} 3 {x,0} {x,1} {list,[2,{x,2}]} and return. With the
 %% reuse hint, the word in the source is compared before a tuple is allocated.
 %% With the copy hint there is nothing to compare.

@@ -3315,6 +3315,103 @@ fixed_dst_y_reg_load_preserves_cache_test() ->
     ?assertStream(aarch64, Dump, Stream).
 
 %% After copying an x_reg to another vm location, the temp register holding the
+
+%% A load to x0-x3 is done in the home register, that then is known to have what was
+%% loaded, until the x register is written with something else. Whatever writes it
+%% and whatever reads the value, it must then come from where it was loaded from, not
+%% from the home register.
+home_register_forgets_overwritten_value_test_() ->
+    [
+        {
+            lists:flatten(io_lib:format("~p overwritten in x0, ~p, ~p", [Value, Writer, Reader])),
+            fun() ->
+                State0 = ?BACKEND:new(
+                    ?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)
+                ),
+                State1 = ?BACKEND:move_to_vm_register(State0, Value, {x_reg, 0}),
+                %% While it has it, the home register is what is read
+                Home = read_after_write(Reader, State1, Value),
+                ?assert(reads_home(Reader, Home)),
+                {State2, Reg} = ?BACKEND:copy_to_native_register(State1, {x_reg, 1}),
+                State3 = overwrite_x0(Writer, State2, Reg),
+                Code = read_after_write(Reader, State3, Value),
+                ?assertNot(reads_home(Reader, Code)),
+                <<Load:32/little, _/binary>> = Code,
+                ?assertEqual(Expected, Load band 16#FFFFFFE0)
+            end
+        }
+     || {Value, Expected} <- [
+            % ldr xN, [x23, #8]
+            {{y_reg, 1}, 16#F94006E0},
+            % mov xN, #0x2f
+            {16#2F, 16#D28005E0},
+            % ldr xN, [x21, #128]
+            {{x_reg, 5}, 16#F94042A0}
+        ],
+        Writer <- [register, element],
+        Reader <- [store, store_pair, 'and']
+    ].
+
+overwrite_x0(register, State0, Reg) ->
+    State1 = ?BACKEND:add(State0, Reg, 16),
+    State2 = ?BACKEND:move_to_vm_register(State1, Reg, {x_reg, 0}),
+    ?BACKEND:free_native_registers(State2, [Reg]);
+overwrite_x0(element, State0, Reg) ->
+    {State1, Index} = ?BACKEND:copy_to_native_register(State0, {x_reg, 2}),
+    State2 = ?BACKEND:move_array_element(State1, Reg, {free, Index}, {x_reg, 0}),
+    ?BACKEND:free_native_registers(State2, [Reg]).
+
+read_after_write(Reader, State0, Value) ->
+    {State1, Base} = ?BACKEND:copy_to_native_register(State0, {x_reg, 3}),
+    Before = byte_size(?BACKEND:stream(State1)),
+    State2 =
+        case Reader of
+            store ->
+                ?BACKEND:move_to_array_element(State1, Value, Base, 0);
+            store_pair ->
+                ?BACKEND:move_to_array_elements_pair(State1, Value, Value, Base, 0);
+            'and' ->
+                {StateA, _Reg} = ?BACKEND:and_to_native_register(State1, Value, -4),
+                StateA
+        end,
+    <<_:Before/binary, Code/binary>> = ?BACKEND:stream(State2),
+    Code.
+
+%% Whether the only instruction is the store of x25, or the and of it.
+reads_home('and', <<Instr:32/little>>) -> (Instr bsr 5) band 31 =:= 25;
+reads_home(_, <<Instr:32/little>>) -> Instr band 31 =:= 25;
+reads_home(_, _) -> false.
+
+%% The same with the registers that a jump back to the start of a loop expects x
+%% registers in.
+home_register_forgets_overwritten_value_loop_test() ->
+    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State1 = ?BACKEND:set_live_masks(State0, {#{1 => 1 bsl 5, 2 => 1 bsl 5}, #{1 => true}}),
+    State2 = ?BACKEND:jump_table(State1, 2),
+    State3 = ?BACKEND:add_label(State2, 1),
+    State4 = ?BACKEND:add_label(State3, 2),
+    State5 = ?BACKEND:move_to_vm_register(State4, {x_reg, 5}, {x_reg, 0}),
+    {State6, Reg} = ?BACKEND:copy_to_native_register(State5, {x_reg, 1}),
+    State7 = overwrite_x0(register, State6, Reg),
+    Before = byte_size(?BACKEND:stream(State7)),
+    State8 = ?BACKEND:call_only_or_schedule_next(State7, 1, 1 bsl 5),
+    <<_:Before/binary, Code/binary>> = ?BACKEND:stream(State8),
+    Dump = <<
+        "   0:	f94042ab 	ldr	x11, [x21, #128]\n"
+        "   4:	f1000718 	subs	x24, x24, #0x1\n"
+        "   8:	54ffff01 	b.ne	0xffffffffffffffe8\n"
+        "   c:	10fffec7 	adr	x7, 0xffffffffffffffe4\n"
+        "  10:	f9000667 	str	x7, [x19, #8]\n"
+        "  14:	f9400a87 	ldr	x7, [x20, #16]\n"
+        "  18:	d2800400 	mov	x0, #0x20\n"
+        "  1c:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  20:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  24:	b9001278 	str	w24, [x19, #16]\n"
+        "  28:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  2c:	d61f00e0 	br	x7"
+    >>,
+    ?assertStream(aarch64, Dump, Code).
+
 %% x_reg value is cached so a subsequent load of the same x_reg skips the ldr.
 %%
 %% Only for destinations above x3: x0-x3 are computed into their own home

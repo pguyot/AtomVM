@@ -737,13 +737,20 @@ x_read(Dst, X) ->
 %% Write-through home update, emitted BEFORE the memory store so the
 %% pending-elision bookkeeping (which assumes the str is the last emitted
 %% instruction) stays correct.
-x_home_update(Src, X) when is_integer(X), X < ?X_HOME_COUNT ->
+%%
+%% Every copy of a register to a home is done here, with what the home was known
+%% to have being forgotten: a load to an x register is done in its home, that is
+%% then known to have, for example, the value of a y register, and this is no
+%% longer the case once the x register is written with something else. The other
+%% writes to a home are loads that record what they load, and calls, after which
+%% nothing is known.
+x_home_update(Src, X, Regs) when is_integer(X), X < ?X_HOME_COUNT ->
     case x_home(X) of
-        Src -> <<>>;
-        Home -> jit_aarch64_asm:mov(Home, Src)
+        Src -> {<<>>, Regs};
+        Home -> {jit_aarch64_asm:mov(Home, Src), jit_regs:invalidate_reg(Regs, Home)}
     end;
-x_home_update(_Src, _X) ->
-    <<>>.
+x_home_update(_Src, _X, Regs) ->
+    {<<>>, Regs}.
 -define(MASK_TO_LIST_REGS, ?FIRST_AVAIL_REGS).
 -define(JITSTATE_ARG_REG, ?JITSTATE_REG).
 -include("jit_backend_regs_impl.hrl").
@@ -3174,9 +3181,10 @@ move_to_vm_register_emit(State0, Src, {x_reg, extra}) when is_atom(Src) ->
     Stream1 = (State0#state.stream_module):append(State0#state.stream, I1),
     State0#state{stream = Stream1};
 move_to_vm_register_emit(State0, Src, {x_reg, X}) when is_atom(Src) ->
-    I1 = <<(x_home_update(Src, X))/binary, (jit_aarch64_asm:str(Src, ?X_REG(X)))/binary>>,
-    Stream1 = (State0#state.stream_module):append(State0#state.stream, I1),
-    State0#state{stream = Stream1};
+    {I1, Regs1} = x_home_update(Src, X, State0#state.regs),
+    I2 = jit_aarch64_asm:str(Src, ?X_REG(X)),
+    Stream1 = (State0#state.stream_module):append(State0#state.stream, <<I1/binary, I2/binary>>),
+    State0#state{stream = Stream1, regs = Regs1};
 move_to_vm_register_emit(State0, Src, {ptr, Reg}) when is_atom(Src) ->
     I1 = jit_aarch64_asm:str(Src, {Reg, 0}),
     Stream1 = (State0#state.stream_module):append(State0#state.stream, I1),
@@ -3266,7 +3274,7 @@ with_temp(
     %% itself: otherwise the value lands in a scratch and is copied there, which
     %% is a mov per load into x0-x3. Every EmitFn here emits a single
     %% instruction whose source does not depend on the temp, so writing the home
-    %% early cannot disturb it, and x_home_update/2 notices it has nothing left
+    %% early cannot disturb it, and x_home_update/3 notices it has nothing left
     %% to do.
     Temp =
         case Dest of
@@ -3452,10 +3460,10 @@ move_array_element(
         regs = Regs0
     } = State = pending_elide_prev(State0, X),
     I1 = jit_aarch64_asm:ldr(IndexReg, {Reg, IndexReg, lsl, 3}),
-    I2 = <<(x_home_update(IndexReg, X))/binary, (jit_aarch64_asm:str(IndexReg, ?X_REG(X)))/binary>>,
+    {I2, Regs1} = x_home_update(IndexReg, X, jit_regs:invalidate_vm_loc(Regs0, {x_reg, X})),
+    I3 = jit_aarch64_asm:str(IndexReg, ?X_REG(X)),
     Bit = reg_bit(IndexReg),
-    Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary>>),
-    Regs1 = jit_regs:invalidate_vm_loc(Regs0, {x_reg, X}),
+    Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary, I3/binary>>),
     Regs2 = jit_regs:invalidate_reg(Regs1, IndexReg),
     pending_note_store(
         State#state{
