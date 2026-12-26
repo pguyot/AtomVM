@@ -1229,7 +1229,7 @@ emit_pass(<<?OP_IS_TUPLE, Rest0/binary>>, MMod, MSt0, State0) ->
     {Label, Rest1} = decode_label(Rest0),
     {MSt1, Arg1, Rest2} = decode_compact_term(Rest1, MMod, MSt0, State0),
     ?TRACE("OP_IS_TUPLE ~p, ~p\n", [Label, Arg1]),
-    case try_fuse_tuple_ops(Rest2, Arg1, Label, MMod, MSt1, State0) of
+    case try_fuse_tuple_ops(Rest2, Arg1, Label, MMod, MSt1) of
         {fused, MStFused, RestFused} ->
             emit_pass(RestFused, MMod, MStFused, State0);
         not_fused ->
@@ -1448,7 +1448,7 @@ emit_pass(<<?OP_GET_TUPLE_ELEMENT, Rest0/binary>>, MMod, MSt0, State0) ->
     {Others, Rest4, MSt2b} =
         case Dest =:= unwrap_typed(Source) of
             true -> {[], Rest3, MSt2};
-            false -> collect_get_tuple_elements(Rest3, Source, MMod, MSt2, State0)
+            false -> collect_get_tuple_elements(Rest3, Source, MMod, MSt2)
         end,
     {MSt4, Base} =
         case Others of
@@ -8534,50 +8534,65 @@ verify_is_boxed(MMod, MSt0, Reg, FailLabel) ->
 
 %% Fuse is_tuple + test_arity + get_tuple_element(s) on the same register.
 %% Avoids redundant register loads, tag stripping, and header loading.
-try_fuse_tuple_ops(<<?OP_TEST_ARITY, Rest0/binary>>, Arg1, IsTupleLabel, MMod, MSt0, State0) ->
+%%
+%% The next instructions are only decoded once it is known that they are fused:
+%% decoding an extended register emits code. Nothing removes this code from a
+%% stream that changes in place, like those of code that is compiled at run time,
+%% and the state from before does not know which registers it writes to.
+try_fuse_tuple_ops(<<?OP_TEST_ARITY, Rest0/binary>>, Arg1, IsTupleLabel, MMod, MSt0) ->
     {TestArityLabel, Rest1} = decode_label(Rest0),
-    {MSt1, TestArityArg, Rest2} = decode_compact_term(Rest1, MMod, MSt0, State0),
-    {Arity, Rest3} = decode_literal(Rest2),
-    case TestArityArg =:= Arg1 of
-        true ->
+    case peek_vm_reg(Rest1) of
+        {Arg1, Rest2} ->
+            {Arity, Rest3} = decode_literal(Rest2),
             ?TRACE("FUSE: is_tuple + test_arity ~p, ~p\n", [TestArityLabel, Arity]),
-            {GetElements, Rest4, MSt2} =
-                collect_get_tuple_elements(Rest3, TestArityArg, MMod, MSt1, State0),
+            {GetElements, Rest4, MSt1} = collect_get_tuple_elements(Rest3, Arg1, MMod, MSt0),
             MStFused = emit_fused_tuple_ops(
-                IsTupleLabel, TestArityLabel, Arg1, Arity, GetElements, MMod, MSt2
+                IsTupleLabel, TestArityLabel, Arg1, Arity, GetElements, MMod, MSt1
             ),
             {fused, MStFused, Rest4};
-        false ->
+        {_OtherReg, _Rest2} ->
             not_fused
     end;
-try_fuse_tuple_ops(_Rest, _Arg1, _IsTupleLabel, _MMod, _MSt, _State) ->
+try_fuse_tuple_ops(_Rest, _Arg1, _IsTupleLabel, _MMod, _MSt) ->
     not_fused.
 
 collect_get_tuple_elements(
-    <<?OP_GET_TUPLE_ELEMENT, Rest0/binary>> = FullBin, SrcArg, MMod, MSt0, State0
+    <<?OP_GET_TUPLE_ELEMENT, Rest0/binary>> = FullBin, SrcArg, MMod, MSt0
 ) ->
-    {MSt1, Source, Rest1} = decode_compact_term(Rest0, MMod, MSt0, State0),
-    {Element, Rest2} = decode_literal(Rest1),
-    {MSt2, Dest, Rest3} = decode_dest(Rest2, MMod, MSt1),
-    case Source =:= SrcArg of
-        true ->
-            ?TRACE("FUSE: + get_tuple_element ~p, ~p, ~p\n", [Source, Element, Dest]),
+    case peek_vm_reg(Rest0) of
+        {SrcArg, Rest1} ->
+            {Element, Rest2} = decode_literal(Rest1),
+            {MSt1, Dest, Rest3} = decode_dest(Rest2, MMod, MSt0),
+            ?TRACE("FUSE: + get_tuple_element ~p, ~p, ~p\n", [SrcArg, Element, Dest]),
             case Dest =:= SrcArg of
                 true ->
                     %% This get_tuple_element overwrites the source register.
                     %% Include it but stop collecting: subsequent get_tuple_elements
                     %% would read from the new value, not the original tuple.
-                    {[{Element, Dest}], Rest3, MSt2};
+                    {[{Element, Dest}], Rest3, MSt1};
                 false ->
                     {MoreElements, RestN, MStN} =
-                        collect_get_tuple_elements(Rest3, SrcArg, MMod, MSt2, State0),
+                        collect_get_tuple_elements(Rest3, SrcArg, MMod, MSt1),
                     {[{Element, Dest} | MoreElements], RestN, MStN}
             end;
-        false ->
+        {_OtherReg, _Rest1} ->
             {[], FullBin, MSt0}
     end;
-collect_get_tuple_elements(Rest, _SrcArg, _MMod, MSt, _State0) ->
+collect_get_tuple_elements(Rest, _SrcArg, _MMod, MSt) ->
     {[], Rest, MSt}.
+
+%% The x or y register that a compact term is, without emitting code: `none' for an
+%% extended register, or for anything else.
+peek_vm_reg(<<?COMPACT_EXTENDED_TYPED_REGISTER, Rest0/binary>>) ->
+    {Reg, Rest1} = peek_vm_reg(Rest0),
+    {_Type, Rest2} = decode_literal(Rest1),
+    {Reg, Rest2};
+peek_vm_reg(Bin) ->
+    case peek_reg(Bin) of
+        {{x, X}, Rest} when X < ?MAX_REG -> {{x_reg, X}, Rest};
+        {{y, Y}, Rest} -> {{y_reg, Y}, Rest};
+        {_, Rest} -> {none, Rest}
+    end.
 
 emit_fused_tuple_ops(IsTupleLabel, TestArityLabel, Arg1, Arity, GetElements, MMod, MSt0) ->
     %% The BEAM Types chunk (versions 2-4, up to OTP 29) does not encode tuple
@@ -8640,7 +8655,7 @@ emit_fused_tuple_ops(IsTupleLabel, TestArityLabel, Arg1, Arity, GetElements, MMo
 %% as the is_tuple + test_arity + get_tuple_element fusion.
 try_fuse_tagged_tuple_ops(Rest0, Arg1, Label, Arity, AtomIndex, MMod, MSt0, State0) ->
     SrcArg = unwrap_typed(Arg1),
-    case collect_get_tuple_elements(Rest0, SrcArg, MMod, MSt0, State0) of
+    case collect_get_tuple_elements(Rest0, SrcArg, MMod, MSt0) of
         {[], _Rest, _MSt} ->
             not_fused;
         {GetElements, Rest1, MSt1} ->

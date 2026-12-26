@@ -536,6 +536,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the previous version were kept and hid the new ones, so modules were compiled at each boot
 - Fixed a crash when a VM with the emulator loads a precompiled module whose native code it cannot
   use, for example because it is for another version of the VM: loading the module now fails
+- Fixed code compiled at run time taking the wrong branch, or using a wrong value, where a function
+  that matches tuples has some in x registers from x16 on, as can happen in functions with 16 or more
+  variables. Compiling such modules to flash on RISC-V failed with `jit_preset_labels_diverged`
 
 ## [0.7.0-beta.0] - 2026-09-28
 

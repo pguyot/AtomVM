@@ -28,6 +28,9 @@
 -include("jit/src/opcodes.hrl").
 -include("jit_tests_common.hrl").
 
+%% Called with the name of the module, for the compiler not to know the result
+-export([opaque/1]).
+
 -define(CODE_CHUNK_0,
     <<0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 177, 0, 0, 0, 7, 0, 0, 0, 3, 1, 16, 153, 16, 2, 18, 34, 0,
         1, 32, 64, 50, 3, 19, 1, 48, 153, 0, 2, 18, 66, 0, 1, 64, 64, 18, 3, 78, 16, 0, 1, 80, 153,
@@ -2204,6 +2207,122 @@ bs_put_binary_test_() ->
 
 compile_function(Body) ->
     compile_stream_for_backend(jit_x86_64, ?CODE_FUNCTION(Body), ?ATOMS_FUNCTION, <<>>).
+
+%% Code that is compiled at run time is the same as the one that is compiled before:
+%% compile_chunk/7 compares both. The wasm32 backend has no debug information.
+-ifdef(JIT_DWARF).
+-define(BACKENDS_TO_SKIP, [jit_wasm32]).
+-else.
+-define(BACKENDS_TO_SKIP, []).
+-endif.
+
+%% Decoding an extended register, like x17 here, emits code: the compiler must not
+%% do it for the instructions that it looks at but does not fuse with the current
+%% one. In each function, the last instruction before return is one of these.
+extended_register_not_fused_in_place_test_() ->
+    IsTaggedTuple = <<159, 21, 16#53, 16#20, 16#12>>,
+    IsTuple = <<57, 21, 16#53>>,
+    TestArity = <<58, 21, 16#53, 16#20>>,
+    TestArityX17 = <<58, 21, 16#0B, 17, 16#20>>,
+    GetElement = <<66, 16#53, 16#00, 16#13>>,
+    GetElementX17 = <<66, 16#0B, 17, 16#10, 16#03>>,
+    GetElementX17X17 = <<66, 16#0B, 17, 16#10, 16#0B, 17>>,
+    GetElementX3X17 = <<66, 16#33, 16#10, 16#0B, 17>>,
+    IsTupleX17 = <<57, 21, 16#0B, 17>>,
+    [
+        in_place_tests(<<Body/binary, 19>>)
+     || Body <- [
+            <<IsTaggedTuple/binary, GetElementX17/binary>>,
+            <<IsTaggedTuple/binary, GetElement/binary, GetElementX17/binary>>,
+            <<IsTuple/binary, TestArityX17/binary>>,
+            <<IsTuple/binary, TestArity/binary, GetElementX17/binary>>,
+            <<GetElement/binary, GetElementX17/binary>>,
+            <<IsTaggedTuple/binary, GetElementX3X17/binary>>,
+            <<IsTuple/binary, TestArity/binary, GetElementX3X17/binary>>,
+            <<GetElement/binary, GetElementX3X17/binary>>,
+            % Here x17 is not the same tuple after the first get_tuple_element
+            <<GetElementX17X17/binary, GetElementX17/binary>>,
+            <<IsTupleX17/binary, TestArityX17/binary, GetElementX17X17/binary,
+                GetElementX17/binary>>
+        ]
+    ].
+
+in_place_tests(Body) ->
+    [
+        {
+            atom_to_list(Backend),
+            ?_assert(
+                is_binary(
+                    jit_tests_common:compile_chunk(
+                        Backend,
+                        ?CODE_FUNCTION(Body),
+                        jit_precompile:atom_resolver(?ATOMS_FUNCTION),
+                        fun(_) -> test_literal end,
+                        jit_precompile:type_resolver(<<>>),
+                        fun(0) -> {test, test, 1} end,
+                        fun(_) -> false end
+                    )
+                )
+            )
+        }
+     || Backend <- [
+            jit_aarch64,
+            jit_arm32,
+            jit_armv6m,
+            jit_riscv32,
+            jit_riscv64,
+            jit_wasm32,
+            jit_x86_64,
+            jit_xtensa
+        ],
+        not lists:member(Backend, ?BACKENDS_TO_SKIP)
+    ].
+
+%% The same with code that runs. This module is compiled at run time when AtomVM
+%% runs these tests, unless it was compiled before. T5, that is in x5, is already
+%% in a native register for the second test, and the element of T17, in x17, is only
+%% read after it.
+extended_register_not_fused_run_test_() ->
+    A = ?MODULE:opaque({a, 5}),
+    B = ?MODULE:opaque({b, 42}),
+    [
+        ?_assertEqual(
+            42, tagged_x5_x17(0, 1, 2, 3, 4, A, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, B)
+        ),
+        ?_assertEqual(
+            42, tuple_x5_x17(0, 1, 2, 3, 4, A, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, B)
+        ),
+        ?_assertEqual(
+            42, nested_x17(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, nested(41, 42))
+        )
+    ].
+
+opaque(X) -> X.
+
+tagged_x5_x17(_, _, _, _, _, T5, _, _, _, _, _, _, _, _, _, _, _, {b, Y}) when T5 =/= nothing ->
+    case T5 of
+        {a, _} -> Y;
+        _ -> {other, T5}
+    end;
+tagged_x5_x17(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) ->
+    none.
+
+tuple_x5_x17(_, _, _, _, _, T5, _, _, _, _, _, _, _, _, _, _, _, {_, Y}) when T5 =/= nothing ->
+    case T5 of
+        {_, _} -> Y;
+        _ -> {other, T5}
+    end;
+tuple_x5_x17(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) ->
+    none.
+
+nested(X, Y) -> {?MODULE:opaque(X), {X, ?MODULE:opaque(Y)}}.
+
+%% The type of the last argument is known: the function is two get_tuple_element
+%% instructions that read from x17 and write to x17, without any test.
+nested_x17(X0, X1, X2, X3, X4, X5, X6, X7, X8, X9, X10, X11, X12, X13, X14, X15, X16, {_, {_, Y}}) ->
+    last_x17(X0, X1, X2, X3, X4, X5, X6, X7, X8, X9, X10, X11, X12, X13, X14, X15, X16, Y).
+
+last_x17(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, Y) -> Y.
 
 stack_frame_state_test() ->
     Allocate = <<12, 0, 0>>,
