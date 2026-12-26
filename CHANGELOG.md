@@ -242,6 +242,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lack of memory
 - Fixed a use-after-free of the exception reason when the heap shrink fails while building a raw
   stacktrace
+- Fixed JIT code crashing when `bs_get_tail` had its match context in an x register from x16 on, as can
+  happen in functions with 16 or more variables
 
 ## [0.7.0-beta.0] - 2026-09-28
 

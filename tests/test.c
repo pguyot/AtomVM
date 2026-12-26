@@ -557,6 +557,7 @@ struct Test tests[] = {
     TEST_CASE(bs_get_float_dynamic_size),
     TEST_CASE(bs_get_float_gc),
     TEST_CASE(test_is_not_equal),
+    TEST_CASE(test_bs_get_tail_extended),
     TEST_CASE(test_has_map_fields),
     TEST_CASE(test_bs_create_bin_accum),
     TEST_CASE_COND(test_no_bs_create_bin, 0, SKIP_NO_BS_CREATE_BIN),
