@@ -257,7 +257,15 @@ static inline uint32_t hash_term_incr(term t, uint32_t h, GlobalContext *global)
 
 static uint32_t NOINLINE hash_term_complex(term t, uint32_t h, GlobalContext *global)
 {
-    if (term_is_float(t)) {
+    // Tuples are first as most of the keys that get here are tuples.
+    if (term_is_tuple(t)) {
+        size_t arity = term_get_tuple_arity(t);
+        for (size_t i = 0; i < arity; ++i) {
+            term elt = term_get_tuple_element(t, (int) i);
+            h = h * LARGE_PRIME_TUPLE + hash_term_incr(elt, h, global);
+        }
+        return h * LARGE_PRIME_TUPLE;
+    } else if (term_is_float(t)) {
         return hash_float(t, h, global);
     } else if (term_is_local_pid(t)) {
         return hash_local_pid(t, h, global);
@@ -275,13 +283,6 @@ static uint32_t NOINLINE hash_term_complex(term t, uint32_t h, GlobalContext *gl
         return hash_function(t, h, global);
     } else if (term_is_bitstring(t)) {
         return hash_binary(t, h, global);
-    } else if (term_is_tuple(t)) {
-        size_t arity = term_get_tuple_arity(t);
-        for (size_t i = 0; i < arity; ++i) {
-            term elt = term_get_tuple_element(t, (int) i);
-            h = h * LARGE_PRIME_TUPLE + hash_term_incr(elt, h, global);
-        }
-        return h * LARGE_PRIME_TUPLE;
     } else if (term_is_record(t)) {
         const struct RecordDef *def = term_get_record_def(t);
         h = h * LARGE_PRIME_TUPLE + hash_atom(def->module, h, global);
