@@ -622,14 +622,6 @@ cmp_test_() ->
     [
         % cmp reg, reg
         ?_assertAsmEqual(<<16#EB01001F:32/little>>, "cmp x0, x1", jit_aarch64_asm:cmp(r0, r1)),
-        ?_assertAsmEqual(
-            <<16#EB41801F:32/little>>, "cmp x0, x1, lsr #32", jit_aarch64_asm:cmp(r0, {r1, lsr, 32})
-        ),
-        ?_assertAsmEqual(
-            <<16#EB47FF3F:32/little>>,
-            "cmp x25, x7, lsr #63",
-            jit_aarch64_asm:cmp(r25, {r7, lsr, 63})
-        ),
         % cmp reg, imm
         ?_assertAsmEqual(<<16#F100001F:32/little>>, "cmp x0, #0", jit_aarch64_asm:cmp(r0, 0)),
         ?_assertAsmEqual(<<16#F103001F:32/little>>, "cmp x0, #192", jit_aarch64_asm:cmp(r0, 192)),

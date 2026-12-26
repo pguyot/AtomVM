@@ -1914,7 +1914,11 @@ schedule_in:
 #endif
             struct JITState jit_state;
             jit_state.continuation = (NativeContinuation) 0;
+#ifdef JIT_NATIVE_CP
+            jit_state.emulated_module = NULL;
+#else
             jit_state.module = mod;
+#endif
             jit_state.remaining_reductions = remaining_reductions;
             jit_state.fr = fr_bank;
             jit_state.caches = &scheduler_caches;
@@ -2157,13 +2161,27 @@ schedule_in:
                 // own resumption bookkeeping), but jit_state already has the
                 // right module/position for where generated code is about to
                 // resume (see msacc_sample_position_and_transition's doc).
+#ifdef JIT_NATIVE_CP
+                // The primitives that schedule out find the module for this
+                Module *msacc_mod = ctx->saved_module;
+#else
+                Module *msacc_mod = jit_state.module;
+#endif
                 msacc_sample_position_and_transition(
-                    ctx->global, msacc_info, jit_state.module, jit_state.continuation_pc, ctx->current_line);
+                    ctx->global, msacc_info, msacc_mod, jit_state.continuation_pc, ctx->current_line);
 #endif
                 goto schedule_in;
             }
+#ifdef JIT_NATIVE_CP
+            // The module of a native continuation is not known, nor needed: mod
+            // is only read by emulated code, and scheduling a process in sets it
+            bool continue_emulated = jit_state.emulated_module != NULL;
+            if (continue_emulated) {
+                mod = jit_state.emulated_module;
+#else
             if (jit_state.module != mod) {
                 mod = jit_state.module;
+#endif
 #ifndef AVM_NO_EMU
                 prev_mod = mod;
 #endif
@@ -2172,7 +2190,10 @@ schedule_in:
                 }
             }
 #ifndef AVM_NO_EMU
-            if (mod->native_code == NULL) {
+#ifndef JIT_NATIVE_CP
+            bool continue_emulated = mod->native_code == NULL;
+#endif
+            if (continue_emulated) {
                 // set PC
                 native_pc = NULL;
                 JUMP_TO_ADDRESS(jit_state.continuation_pc);

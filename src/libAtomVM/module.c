@@ -1009,11 +1009,6 @@ void module_set_code_constants(Module *mod, ModuleNativeEntryPoint entry_point)
     constants->catch_labels_base = mod->catch_labels_base;
     constants->module = mod;
     constants->cp_base = module_cp_base(mod);
-#ifdef JIT_NATIVE_CP
-    constants->code_size = mod->native_code_end - mod->native_code_start;
-#else
-    constants->code_size = 0; // not used
-#endif
 }
 #endif
 
