@@ -138,7 +138,7 @@
 % Only for aarch64 and x86_64: it aborts on the other targets
 -define(PRIM_CALL_IMPORT, 112).
 
-% Parameter to ?PRIM_CALL_IMPORT on aarch64, in place of what a NIF returned
+% Parameter to ?PRIM_CALL_IMPORT, in place of what a NIF returned
 -define(NIF_NOT_CALLED, 1).
 
 % Parameters to ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS

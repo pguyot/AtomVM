@@ -125,7 +125,7 @@ code_atom_offset(Counts, Index) ->
 %% @doc Offset from the start of the code of a field of the slot of an imported
 %% function, for the same backends: the addresses to branch to for a call and
 %% for a tail call, the module they belong to (only the VM reads it), the C function
-%% of a BIF, or of a NIF (aarch64), and the arity, that has 32 bits.
+%% of a BIF or of a NIF, and the arity, that has 32 bits.
 -spec code_import_offset(counts(), Index :: non_neg_integer(), import_field()) -> neg_integer().
 code_import_offset({AtomsCount, ImportsCount, _LiteralsCount} = Counts, Index, Field) when
     Index < ImportsCount

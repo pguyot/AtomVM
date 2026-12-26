@@ -377,6 +377,23 @@ movzwq_test_() ->
         )
     ].
 
+movslq_test_() ->
+    [
+        ?_assertAsmEqual(
+            <<16#48, 16#63, 16#41, 16#FC>>,
+            "movslq -4(%rcx),%rax",
+            jit_x86_64_asm:movslq({-4, rcx}, rax)
+        ),
+        ?_assertAsmEqual(
+            <<16#48, 16#63, 16#06>>, "movslq (%rsi),%rax", jit_x86_64_asm:movslq({0, rsi}, rax)
+        ),
+        ?_assertAsmEqual(
+            <<16#4D, 16#63, 16#9E, 16#2C, 16#01, 0, 0>>,
+            "movslq 0x12c(%r14),%r11",
+            jit_x86_64_asm:movslq({16#12C, r14}, r11)
+        )
+    ].
+
 bswapl_test_() ->
     [
         ?_assertAsmEqual(<<16#0F, 16#C8>>, "bswap %eax", jit_x86_64_asm:bswapl(rax)),
@@ -415,6 +432,16 @@ movl_store_test_() ->
         ),
         ?_assertAsmEqual(
             <<16#44, 16#89, 16#10>>, "movl %r10d, (%rax)", jit_x86_64_asm:movl_store(r10, {0, rax})
+        ),
+        ?_assertAsmEqual(
+            <<16#41, 16#89, 16#B6, 16#2C, 16#01, 0, 0>>,
+            "movl %esi, 0x12c(%r14)",
+            jit_x86_64_asm:movl_store(rsi, {16#12C, r14})
+        ),
+        ?_assertAsmEqual(
+            <<16#89, 16#48, 16#10>>,
+            "movl %ecx, 0x10(%rax)",
+            jit_x86_64_asm:movl_store(rcx, {16, rax})
         )
     ].
 
@@ -1126,7 +1153,20 @@ callq_test_() ->
         ?_assertAsmEqual(<<16#41, 16#FF, 16#D0>>, "call *%r8", jit_x86_64_asm:callq({r8})),
         ?_assertAsmEqual(<<16#41, 16#FF, 16#D1>>, "call *%r9", jit_x86_64_asm:callq({r9})),
         ?_assertAsmEqual(<<16#41, 16#FF, 16#D2>>, "call *%r10", jit_x86_64_asm:callq({r10})),
-        ?_assertAsmEqual(<<16#41, 16#FF, 16#D3>>, "call *%r11", jit_x86_64_asm:callq({r11}))
+        ?_assertAsmEqual(<<16#41, 16#FF, 16#D3>>, "call *%r11", jit_x86_64_asm:callq({r11})),
+        % callq to the address that is in memory
+        ?_assertAsmEqual(<<16#FF, 16#10>>, "call *(%rax)", jit_x86_64_asm:callq({0, rax})),
+        ?_assertAsmEqual(
+            <<16#FF, 16#50, 16#18>>, "call *0x18(%rax)", jit_x86_64_asm:callq({24, rax})
+        ),
+        ?_assertAsmEqual(
+            <<16#FF, 16#93, 16#80, 16#03, 0, 0>>,
+            "call *0x380(%rbx)",
+            jit_x86_64_asm:callq({16#380, rbx})
+        ),
+        ?_assertAsmEqual(
+            <<16#41, 16#FF, 16#55, 16#08>>, "call *0x8(%r13)", jit_x86_64_asm:callq({8, r13})
+        )
     ].
 
 jmpq_test_() ->
