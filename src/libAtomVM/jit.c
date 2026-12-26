@@ -369,7 +369,7 @@ _Static_assert(offsetof(Context, extended_x_regs) == 0xF8, "ctx->extended_x_regs
 // bitfield members precede it), so this assert -- unlike the others here --
 // is not portable across build configs beyond what was actually measured.
 #ifdef AVM_ENABLE_MSACC
-_Static_assert(offsetof(Context, current_line) == 0x240, "ctx->current_line is 0x240 in jit/src/jit_aarch64.erl");
+_Static_assert(offsetof(Context, current_line) == 0x270, "ctx->current_line is 0x270 in jit/src/jit_aarch64.erl");
 #endif
 _Static_assert(offsetof(struct Bif, bif0_ptr) == 0x8, "bif->bif0_ptr is 0x8 in jit/src/jit_{aarch64,x86_64,riscv64}.erl");
 _Static_assert(offsetof(struct Bif, base) == 0x0, "bif->base is 0x0 (EXPORTED_FUNCTION_TO_BIF is identity)");

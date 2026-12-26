@@ -431,7 +431,7 @@
 % purpose (see the comment there): its offset depends on how many of the
 % earlier conditionally-compiled bitfield members are present, so it must be
 % measured for the exact build this jit.beam targets, not assumed portable.
--define(CTX_CURRENT_LINE, 16#240).
+-define(CTX_CURRENT_LINE, 16#270).
 % struct Bif { struct ExportedFunction base; union { BifImpl0 bif0_ptr; ... }; }
 % base is at offset 0, so EXPORTED_FUNCTION_TO_BIF(f) == f and bif0_ptr is here.
 -define(BIF_BIF0_PTR, 16#8).
