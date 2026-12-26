@@ -23,7 +23,7 @@
 %% live, and cannot lose the terms they have.
 -module(test_garbage_collect_signal).
 
--export([start/0, yields/4, receives/4, traps/2, waits/2, id/1]).
+-export([start/0, yields/4, receives/4, traps/2, waits/2, leader_loop/2, id/1]).
 
 -define(SIGNALS, 200).
 
@@ -40,6 +40,8 @@ start() ->
     ),
     ok = test_waiting(),
     ok = test_running_then_waiting(),
+    ok = test_group_leader(0),
+    ok = test_group_leader(10000),
     0.
 
 %% Run Fun in a process, that goes on until another one has sent it signals.
@@ -72,19 +74,19 @@ send_signals(Signal, Pid, Count, N) ->
     send_signals(Signal, Pid, Count, N - 1).
 
 set_group_leader(Pid) ->
-    erlang:group_leader(external_pid(), Pid).
+    erlang:group_leader(external_pid(5), Pid).
 
-%% <8387.5.0>, of a node that does not exist. It is not an immediate term.
-external_pid() ->
+%% <8387.Id.0>, of a node that does not exist. It is not an immediate term.
+external_pid(Id) ->
     Node = <<"test_garbage_collect@nohost">>,
-    binary_to_term(<<131, 88, 119, (byte_size(Node)), Node/binary, 5:32, 0:32, 1:32>>).
+    binary_to_term(<<131, 88, 119, (byte_size(Node)), Node/binary, Id:32, 0:32, 1:32>>).
 
 %% The lists are only in x registers when this process yields.
 yields(0, Short, Long, Sender) ->
-    ok = check(Short, 1),
+    ok = check(Short, 100),
     case erlang:is_process_alive(Sender) of
         true -> ?MODULE:yields(100, [], Long, Sender);
-        false -> check(Long, 1)
+        false -> check(Long, 200)
     end;
 yields(N, Short, Long, Sender) ->
     ?MODULE:yields(N - 1, [{N, {N}} | Short], Long, Sender).
@@ -105,7 +107,7 @@ traps(Long, Sender) ->
     Pid ! stop,
     case erlang:is_process_alive(Sender) of
         true -> ?MODULE:traps(Long, Sender);
-        false -> check(Long, 1)
+        false -> check(Long, 50)
     end.
 
 %% Signals that arrive when the clause compares binaries are processed when the
@@ -136,7 +138,7 @@ receives(Producer, Sender, Bin, Long) ->
     ok = check_answer(Answer, N, 1),
     case erlang:is_process_alive(Sender) of
         true -> ?MODULE:receives(Producer, Sender, Bin, Long);
-        false -> check(Long, 1)
+        false -> check(Long, 20)
     end.
 
 -define(TUPLES(I),
@@ -196,6 +198,51 @@ test_running_then_waiting() ->
     true = After < 1000,
     stop_waiting(Pid).
 
+%% The group leader is the one that was set last, before and after collections of
+%% the process. The process waits, or runs for Spin calls between two receives.
+test_group_leader(Spin) ->
+    {Pid, Monitor} = spawn_opt(?MODULE, leader_loop, [Spin, make_list(50, [])], [monitor]),
+    ok = foreach(
+        fun({N, _}) ->
+            Leader = external_pid(N),
+            true = erlang:group_leader(external_pid(N + 1000), Pid),
+            true = N rem 3 =/= 0 orelse erlang:garbage_collect(Pid),
+            true = erlang:group_leader(Leader, Pid),
+            true = N rem 2 =/= 0 orelse erlang:garbage_collect(Pid),
+            Pid ! {self(), Leader},
+            receive
+                {Pid, Result} -> Result;
+                {'DOWN', Monitor, process, Pid, Reason} -> {died, Reason}
+            end
+        end,
+        make_list(30, [])
+    ),
+    Pid ! stop,
+    receive
+        {'DOWN', Monitor, process, Pid, normal} -> ok
+    end.
+
+leader_loop(Spin, Long) ->
+    ok = spin(Spin),
+    Timeout =
+        case Spin of
+            0 -> infinity;
+            _ -> 0
+        end,
+    receive
+        {Pid, Leader} ->
+            Leader = group_leader(),
+            true = erlang:garbage_collect(),
+            %% Write to the memory that was freed
+            ok = check(make_list(1000, []), 1000),
+            Leader = group_leader(),
+            Pid ! {self(), check(Long, 50)},
+            ?MODULE:leader_loop(Spin, Long);
+        stop ->
+            check(Long, 50)
+    after Timeout -> ?MODULE:leader_loop(Spin, Long)
+    end.
+
 heap_size_when_waiting(Pid) ->
     receive
         {Pid, ready} -> ok
@@ -213,12 +260,12 @@ stop_waiting(Pid) ->
 
 waits(Parent, Loops) ->
     Long = make_list(20, []),
-    ok = check(make_list(3000, []), 1),
+    ok = check(make_list(3000, []), 3000),
     Parent ! {self(), runs},
     ok = spin(Loops),
     Parent ! {self(), ready},
     receive
-        {Parent, stop} -> Parent ! {self(), check(Long, 1)}
+        {Parent, stop} -> Parent ! {self(), check(Long, 20)}
     end.
 
 spin(0) -> ok;
@@ -227,14 +274,18 @@ spin(N) -> spin(N - 1).
 make_list(0, Acc) -> Acc;
 make_list(N, Acc) -> make_list(N - 1, [{N, {id(N)}} | Acc]).
 
-check([], _) -> ok;
-check([{N, {N}} | Tail], N) -> check(Tail, N + 1);
-check(_Other, N) -> {error, N}.
+%% Check every element, and that none is missing: a list that became empty is not
+%% the one that the process had.
+check(List, Length) -> check(List, 1, Length).
+
+check([], N, Length) when N =:= Length + 1 -> ok;
+check([{N, {N}} | Tail], N, Length) -> check(Tail, N + 1, Length);
+check(_Other, N, Length) -> {error, N, Length}.
 
 foreach(_Fun, []) ->
     ok;
 foreach(Fun, [Head | Tail]) ->
-    Fun(Head),
+    ok = Fun(Head),
     foreach(Fun, Tail).
 
 id(X) -> X.
