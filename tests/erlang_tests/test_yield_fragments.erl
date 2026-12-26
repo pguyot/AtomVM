@@ -66,13 +66,38 @@
 -define(MAX_HEAP_SIZE, 10000).
 -define(MAX_FIBONACCI_HEAP_SIZE, (17731 + 6772)).
 
+%% Live words of processes that must not run out of memory in such a loop when their
+%% max_heap_size is 40000 words.
+%%
+%% A collection is refused if the size it asks for is larger. It counts the live words
+%% and all the fragments, as if they were to survive. Fragments are merged before they
+%% have more words than the rest of the heap if a collection would be refused with twice
+%% as many of them. So a collection counts the fragments of two time slices at most:
+%% 2 * 1024 * 3.5 = 7168 words on 32-bit platforms, where integers of 63 and 64 bits have
+%% 3 and 4 words, and 5120 words on 64-bit ones.
+%%
+%% With bounded_free, it asks for 64 more words: there can be 40000 - 7168 - 64 = 32768
+%% live words. With minimum, it asks for 16 more words.
+%%
+%% With fibonacci, the largest size below 40000 is 28690, and a quarter of it is to be
+%% free, i.e. 21517 words can be used: there can be 21517 - 7168 - 16 = 14333 live words.
+%% This strategy cannot get nearer to the maximum.
+%%
+%% The stack and the other terms of the process have less than 300 words.
+-define(MAX_HEAP_SIZE_OPT, 40000).
+-define(LIVE_SIZE, 32400).
+-define(FIBONACCI_LIVE_SIZE, 14000).
+
 start() ->
     Bin = make_binary(?INTEGERS div 2, <<>>),
     StackBin = make_binary(?STACK_INTEGERS div 2, <<>>),
     ok = for_each(
         fun(Opts) ->
             ok = test_strategy(Opts, Bin),
-            ok = test_stack(Opts, StackBin)
+            ok = test_stack(Opts, StackBin),
+            ok = test_max_heap_size(
+                Opts, <<Bin/binary, Bin/binary, Bin/binary, Bin/binary, Bin/binary>>
+            )
         end,
         strategies()
     ),
@@ -141,6 +166,27 @@ test_stack(Opts, Bin) ->
     ok = test_result(fun(T) -> {fun_loop(Bin, fun fun_loop/4, T, 0), N, T} end, Opts),
     ok = test_result(fun(T) -> {body(Bin, T), N, T} end, Opts),
     ok.
+
+%% There are more than 100000 integers, none is kept.
+test_max_heap_size(Opts, Bin) ->
+    N = ?INTEGERS * 5,
+    LiveSize = live_size(Opts),
+    ok = test_result(
+        fun(T) ->
+            %% A tuple has one more word than elements
+            Live = erlang:make_tuple(LiveSize - 1, T),
+            {keep(Bin, Live, 0), {N, LiveSize - 1}, T}
+        end,
+        max_heap_size_opt(Opts) ++ Opts
+    ),
+    ok.
+
+live_size([{atomvm_heap_growth, fibonacci}]) -> ?FIBONACCI_LIVE_SIZE;
+live_size(_) -> ?LIVE_SIZE.
+
+%% BEAM sizes the heap differently, and counts both heaps during a collection.
+max_heap_size_opt([]) -> [];
+max_heap_size_opt(_) -> [{max_heap_size, ?MAX_HEAP_SIZE_OPT}].
 
 test_loop(Fun, Opts) ->
     case run(Fun, Opts) of
@@ -215,6 +261,11 @@ ping(Pid, N) ->
     receive
         pong -> ping(Pid, N - 1)
     end.
+
+keep(<<I:64, Rest/binary>>, Live, N) when I =/= N ->
+    keep(Rest, Live, N + 1);
+keep(<<>>, Live, N) ->
+    {N, tuple_size(Live)}.
 
 tail(<<I:64, Rest/binary>>, T, N) when I =/= N ->
     tail(Rest, T, N + 1);

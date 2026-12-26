@@ -321,6 +321,29 @@ static size_t next_fibonacci_heap_size(size_t size)
 // 10000-word threshold, 50000 still loses on lists) and they stay in cache.
 #define FIBONACCI_YOUNG_SHRINK_THRESHOLD 100000
 
+// Size of the heap that a collection allocates when it has to leave size words
+// free, used being the words that could all survive.
+static size_t heap_target_size(enum HeapGrowthStrategy strategy, size_t used, size_t size)
+{
+    switch (strategy) {
+        case BoundedFreeHeapGrowth:
+            return used + 2 * (size + MIN_FREE_SPACE_SIZE);
+        case MinimumHeapGrowth:
+            return used + size;
+        case FibonacciHeapGrowth: {
+            // Pick the step so at least a quarter of the new heap is
+            // free after the collection: fib(needed) alone can land
+            // in the bucket the heap is already in, leaving only the
+            // bucket-boundary gap as headroom and triggering a full
+            // collection every few hundred allocated words.
+            size_t needed = used + size;
+            return next_fibonacci_heap_size(needed + needed / 3);
+        }
+        default:
+            UNREACHABLE();
+    }
+}
+
 enum MemoryGCResult memory_ensure_free_with_roots(Context *c, size_t size, size_t num_roots, term *roots, enum MemoryAllocMode alloc_mode)
 {
     size_t free_space = context_avail_free_memory(c);
@@ -376,30 +399,10 @@ enum MemoryGCResult memory_ensure_free_with_roots(Context *c, size_t size, size_
                 memory_size = memory_heap_memory_size(&c->heap);
             }
             size_t target_size;
-            switch (c->heap_growth_strategy) {
-                case BoundedFreeHeapGrowth:
-                    if (free_space < size) {
-                        target_size = memory_size + size + MIN_FREE_SPACE_SIZE;
-                    } else {
-                        size_t maximum_free_space = 2 * (size + MIN_FREE_SPACE_SIZE);
-                        target_size = memory_size - free_space + maximum_free_space;
-                    }
-                    break;
-                case MinimumHeapGrowth:
-                    target_size = memory_size - free_space + size;
-                    break;
-                case FibonacciHeapGrowth: {
-                    // Pick the step so at least a quarter of the new heap is
-                    // free after the collection: fib(needed) alone can land
-                    // in the bucket the heap is already in, leaving only the
-                    // bucket-boundary gap as headroom and triggering a full
-                    // collection every few hundred allocated words.
-                    size_t needed = memory_size - free_space + size;
-                    target_size = next_fibonacci_heap_size(needed + needed / 3);
-                    break;
-                }
-                default:
-                    UNREACHABLE();
+            if (c->heap_growth_strategy == BoundedFreeHeapGrowth && free_space < size) {
+                target_size = memory_size + size + MIN_FREE_SPACE_SIZE;
+            } else {
+                target_size = heap_target_size(c->heap_growth_strategy, memory_size - free_space, size);
             }
             target_size = MAX(c->has_min_heap_size ? c->min_heap_size : 0, target_size);
             // target_size derives from memory_heap_memory_size, which already
@@ -504,6 +507,29 @@ enum MemoryGCResult memory_ensure_free_with_roots(Context *c, size_t size, size_
     return MEMORY_GC_OK;
 }
 
+// A process must not be refused memory because of fragments that a collection
+// would have freed, as long as this collection fits in the maximum heap size: the
+// size it asks for counts them, as if they all were to survive. So do not wait if
+// the collection would no longer fit with as many words of fragments again.
+//
+// This is enough if no more words are attached in the next time slice than since
+// the last merge. A time slice can attach 1024 integers: this is at most 3072
+// words on 64-bit platforms and 4096 on 32-bit ones for integers of 64 bits, but
+// there is no limit for larger integers and for messages. A process that has less
+// than twice this free may still run out of memory.
+//
+// Do not always merge when there is a maximum either: this is a full sweep, that
+// would copy all the live terms of the process in every time slice.
+static bool can_wait_to_merge_fragments(const Context *ctx, size_t young_used)
+{
+    if (!ctx->has_max_heap_size) {
+        return true;
+    }
+    // Like a collection does, count all the old generation, used or not.
+    size_t used = young_used + memory_heap_old_size(&ctx->heap) + 2 * ctx->fragments_size;
+    return heap_target_size(ctx->heap_growth_strategy, used, MIN_FREE_SPACE_SIZE) <= ctx->max_heap_size;
+}
+
 enum MemoryGCResult memory_merge_fragments(Context *ctx, size_t live)
 {
     if (ctx->heap.root->next == NULL) {
@@ -514,11 +540,12 @@ enum MemoryGCResult memory_merge_fragments(Context *ctx, size_t live)
     if (ctx->fragments_size <= FRAGMENTS_MERGE_THRESHOLD) {
         return MEMORY_GC_OK;
     }
-    size_t used = memory_heap_youngest_size(&ctx->heap) - context_avail_free_memory(ctx);
+    size_t young_used = memory_heap_youngest_size(&ctx->heap) - context_avail_free_memory(ctx);
+    size_t used = young_used;
     if (ctx->heap.old_heap_start != NULL) {
         used += ctx->heap.old_heap_ptr - ctx->heap.old_heap_start;
     }
-    if (ctx->fragments_size <= used) {
+    if (ctx->fragments_size <= used && can_wait_to_merge_fragments(ctx, young_used)) {
         return MEMORY_GC_OK;
     }
     ctx->fragments_size = 0;

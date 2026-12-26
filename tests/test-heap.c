@@ -1046,6 +1046,37 @@ static void test_merge_fragments(void)
     globalcontext_destroy(glb);
 }
 
+static void test_merge_fragments_max_heap_size(void)
+{
+    GlobalContext *glb = globalcontext_new();
+    Context *ctx = context_new(glb);
+    ctx->heap_growth_strategy = MinimumHeapGrowth;
+    set_live_tuple(ctx, 1000);
+    ctx->has_max_heap_size = true;
+
+    // A collection would still fit with as many words of fragments again
+    ctx->max_heap_size = 1700;
+    attach_fragment(ctx, 300);
+    enum MemoryGCResult res = memory_merge_fragments(ctx, 1);
+    assert(res == MEMORY_GC_OK);
+    assert(ctx->heap.root->next != NULL);
+
+    // It would not
+    ctx->max_heap_size = 1500;
+    res = memory_merge_fragments(ctx, 1);
+    assert(res == MEMORY_GC_OK);
+    assert(ctx->heap.root->next == NULL);
+    assert(term_get_tuple_arity(ctx->x[0]) == 999);
+
+    // It already does not
+    attach_fragment(ctx, 600);
+    res = memory_merge_fragments(ctx, 1);
+    assert(res == MEMORY_GC_DENIED_ALLOCATION);
+
+    context_destroy(ctx);
+    globalcontext_destroy(glb);
+}
+
 int main(int argc, char **argv)
 {
     UNUSED(argc);
@@ -1067,6 +1098,7 @@ int main(int argc, char **argv)
     test_heap_slack_limit();
     test_fragments_size();
     test_merge_fragments();
+    test_merge_fragments_max_heap_size();
 
     return EXIT_SUCCESS;
 }

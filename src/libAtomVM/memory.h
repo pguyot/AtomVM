@@ -292,6 +292,8 @@ enum MemoryGCResult memory_ensure_free_with_roots(Context *ctx, size_t size, siz
  * attached as the collection can copy. This is a full sweep that shrinks the
  * heap, as most fragments are garbage by then: with other collections, both
  * generations are sized for all of them to survive, whatever the growth strategy.
+ * They are merged earlier in a process that has a maximum heap size and gets near
+ * to it.
  *
  * Do not use it where functions return: they can return with fragments much more
  * often than once in a time slice, and a full sweep each time would always
