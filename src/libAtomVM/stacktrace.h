@@ -31,8 +31,22 @@ extern "C" {
 
 term stacktrace_create_raw(Context *ctx, Module *mod, size_t current_offset);
 
-term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset, term module_atom,
-    term function_atom, int arity);
+/**
+ * @brief Create a raw stacktrace whose first function is given
+ * @param ctx               context
+ * @param mod               module of the current function
+ * @param current_offset    offset of the current function in the code of mod
+ * @param in_callee         whether the function that raises is one that the current
+ *                          function called, and that has no stack frame (a NIF), instead
+ *                          of the current function. It is not for tail calls
+ * @param module_atom       module of the function that raises
+ * @param function_atom     name of the function that raises
+ * @param arity             arity of the function that raises
+ * @return the raw stacktrace, for `stacktrace_build`, or the exception class if there is
+ * no memory for it
+ */
+term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset, bool in_callee,
+    term module_atom, term function_atom, int arity);
 
 /**
  * @brief Build a stack trace

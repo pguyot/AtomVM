@@ -37,11 +37,12 @@ term stacktrace_create_raw(Context *ctx, Module *mod, size_t current_offset)
     return context_exception_class(ctx);
 }
 
-term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset, term module_atom, term function_atom, int arity)
+term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset, bool in_callee, term module_atom, term function_atom, int arity)
 {
     UNUSED(ctx);
     UNUSED(mod);
     UNUSED(current_offset);
+    UNUSED(in_callee);
     UNUSED(module_atom);
     UNUSED(function_atom);
     UNUSED(arity);
@@ -104,10 +105,10 @@ static bool location_sets_append(GlobalContext *global, Module *mod, const uint8
 
 term stacktrace_create_raw(Context *ctx, Module *mod, size_t current_offset)
 {
-    return stacktrace_create_raw_mfa(ctx, mod, current_offset, UNDEFINED_ATOM, UNDEFINED_ATOM, 0);
+    return stacktrace_create_raw_mfa(ctx, mod, current_offset, false, UNDEFINED_ATOM, UNDEFINED_ATOM, 0);
 }
 
-term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset, term module_atom, term function_atom, int arity)
+term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset, bool in_callee, term module_atom, term function_atom, int arity)
 {
     term exception_class = context_exception_class(ctx);
 
@@ -163,8 +164,16 @@ term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset,
     const void **locations = NULL;
     size_t num_locations = 0;
 
+    // A function that catches exceptions is also the one that a cp resumes, and
+    // it is not to be visited twice. There can be no such cp only for the first
+    // stack frame, which is the one of the current function, or the one of its
+    // caller if the current function has none.
+    bool visit_catch_label = !in_callee;
+    bool has_catch_frame = false;
+
     while (ct != stack_base) {
         if (term_is_cp(*ct)) {
+            visit_catch_label = false;
 
             Module *cp_mod;
             size_t mod_offset;
@@ -188,34 +197,36 @@ term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset,
                     }
                 }
             }
-        } else if (term_is_catch_label(*ct)) {
+        } else if (visit_catch_label && term_is_catch_label(*ct)) {
+            visit_catch_label = false;
+            has_catch_frame = true;
+
             int module_index;
             int label = term_to_catch_label_and_module(*ct, &module_index);
 
             Module *cl_mod = globalcontext_get_module_by_index(ctx->global, module_index);
             size_t mod_offset = module_label_code_offset(cl_mod, label);
 
-            if (!(prev_mod == cl_mod && mod_offset == prev_mod_offset)) {
-                ++num_frames;
-                prev_mod = cl_mod;
-                prev_mod_offset = mod_offset;
-                if (module_has_line_chunk(cl_mod)) {
-                    uint32_t line;
-                    const uint8_t *filename;
-                    size_t filename_len;
-                    if (LIKELY(module_find_line(cl_mod, (unsigned int) mod_offset, &line, &filename_len, &filename))) {
-                        if (!location_sets_append(ctx->global, cl_mod, filename, filename_len, &filename_lens, &locations, &num_locations)) {
-                            return exception_class;
-                        }
-                        num_aux_terms++;
+            ++num_frames;
+            if (module_has_line_chunk(cl_mod)) {
+                uint32_t line;
+                const uint8_t *filename;
+                size_t filename_len;
+                if (LIKELY(module_find_line(cl_mod, (unsigned int) mod_offset, &line, &filename_len, &filename))) {
+                    if (!location_sets_append(ctx->global, cl_mod, filename, filename_len, &filename_lens, &locations, &num_locations)) {
+                        return exception_class;
                     }
+                    num_aux_terms++;
                 }
             }
         }
         ct++;
     }
 
-    num_frames++;
+    // The function that raises and, if it is one that the current function
+    // called, the current function
+    unsigned int num_current_frames = in_callee ? 2 : 1;
+    num_frames += num_current_frames;
     if (module_has_line_chunk(mod)) {
         uint32_t line;
         const uint8_t *filename;
@@ -224,7 +235,7 @@ term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset,
             if (!location_sets_append(ctx->global, mod, filename, filename_len, &filename_lens, &locations, &num_locations)) {
                 return exception_class;
             }
-            num_aux_terms++;
+            num_aux_terms += num_current_frames;
         }
     }
 
@@ -247,6 +258,9 @@ term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset,
         live_x_regs = 1;
         // When not using live regs, we store arity as integer instead of args list
         requested_size = TUPLE_SIZE(6) + LIST_SIZE(num_frames, TUPLE_SIZE(2)) + TUPLE_SIZE(5);
+    }
+    if (has_catch_frame) {
+        requested_size += TUPLE_SIZE(3) - TUPLE_SIZE(2);
     }
 
     ctx->x[live_x_regs - 1] = ctx->exception_reason;
@@ -297,6 +311,13 @@ term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset,
     }
     raw_stacktrace = term_list_prepend(frame_info, raw_stacktrace, &ctx->heap);
 
+    if (in_callee) {
+        frame_info = term_alloc_tuple(2, &ctx->heap);
+        term_put_tuple_element(frame_info, 0, term_from_int(mod->module_index));
+        term_put_tuple_element(frame_info, 1, term_from_int(current_offset));
+        raw_stacktrace = term_list_prepend(frame_info, raw_stacktrace, &ctx->heap);
+    }
+
     prev_mod = NULL;
     prev_mod_offset = (size_t) -1;
     // GC may have moved stack
@@ -319,24 +340,23 @@ term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset,
 
                 raw_stacktrace = term_list_prepend(frame_info, raw_stacktrace, &ctx->heap);
             }
-        } else if (term_is_catch_label(*ct)) {
+        } else if (has_catch_frame && term_is_catch_label(*ct)) {
+            // Same as above: only the first one, before any cp
+            has_catch_frame = false;
 
             int module_index;
             int label = term_to_catch_label_and_module(*ct, &module_index);
             Module *cl_mod = globalcontext_get_module_by_index(ctx->global, module_index);
             size_t mod_offset = module_label_code_offset(cl_mod, label);
 
-            if (!(prev_mod == cl_mod && mod_offset == prev_mod_offset)) {
+            // stacktrace_build drops it if it is the current function, that is
+            // already in the stacktrace
+            term frame_info = term_alloc_tuple(3, &ctx->heap);
+            term_put_tuple_element(frame_info, 0, term_from_int(module_index));
+            term_put_tuple_element(frame_info, 1, term_from_int(mod_offset));
+            term_put_tuple_element(frame_info, 2, TRUE_ATOM);
 
-                prev_mod = cl_mod;
-                prev_mod_offset = mod_offset;
-
-                term frame_info = term_alloc_tuple(2, &ctx->heap);
-                term_put_tuple_element(frame_info, 0, term_from_int(module_index));
-                term_put_tuple_element(frame_info, 1, term_from_int(mod_offset));
-
-                raw_stacktrace = term_list_prepend(frame_info, raw_stacktrace, &ctx->heap);
-            }
+            raw_stacktrace = term_list_prepend(frame_info, raw_stacktrace, &ctx->heap);
         }
         ct++;
     }
@@ -437,11 +457,12 @@ term stacktrace_build(Context *ctx, term *stack_info, uint32_t live)
     term stacktrace = term_nil();
     term el = raw_stacktrace;
     int module_path_idx = 0;
+    bool after_catch_frame = false;
     while (!term_is_nil(el)) {
         term mod_index_tuple = term_get_list_head(el);
 
         size_t mod_index_tuple_arity = term_get_tuple_arity(mod_index_tuple);
-        assert((mod_index_tuple_arity == 2) || (mod_index_tuple_arity == 5));
+        assert((mod_index_tuple_arity == 2) || (mod_index_tuple_arity == 3) || (mod_index_tuple_arity == 5));
 
         term cp = module_address(
             term_to_int(term_get_tuple_element(mod_index_tuple, 0)),
@@ -496,6 +517,7 @@ term stacktrace_build(Context *ctx, term *stack_info, uint32_t live)
         }
 
         term frame_i = term_alloc_tuple(4, &ctx->heap);
+        avm_int_t frame_arity;
         if (mod_index_tuple_arity == 5) {
             term raw_module = term_get_tuple_element(mod_index_tuple, 2);
             term raw_function = term_get_tuple_element(mod_index_tuple, 3);
@@ -514,6 +536,7 @@ term stacktrace_build(Context *ctx, term *stack_info, uint32_t live)
             } else {
                 AVM_ABORT();
             }
+            frame_arity = arity;
 
             if ((module_name == raw_module) && !is_bif_or_nif(raw_module, raw_function, arity, glb)) {
                 term_put_tuple_element(frame_i, 3, aux_data);
@@ -534,7 +557,18 @@ term stacktrace_build(Context *ctx, term *stack_info, uint32_t live)
                 term_put_tuple_element(frame_i, 2, term_from_int(0));
             }
             term_put_tuple_element(frame_i, 3, aux_data);
+            frame_arity = arity;
         }
+        if (after_catch_frame) {
+            // This is the function that raises
+            term catch_frame = term_get_list_head(stacktrace);
+            if (term_get_tuple_element(catch_frame, 0) == term_get_tuple_element(frame_i, 0)
+                && term_get_tuple_element(catch_frame, 1) == term_get_tuple_element(frame_i, 1)
+                && term_get_tuple_element(catch_frame, 2) == term_from_int(frame_arity)) {
+                stacktrace = term_get_list_tail(stacktrace);
+            }
+        }
+        after_catch_frame = mod_index_tuple_arity == 3;
         stacktrace = term_list_prepend(frame_i, stacktrace, &ctx->heap);
 
         el = term_get_list_tail(el);
