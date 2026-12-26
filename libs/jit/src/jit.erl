@@ -5998,6 +5998,10 @@ resolve_gcbif_func_ptr(MMod, MSt0, Live, Bif) ->
 %% that is above the limit as both are compared as unsigned integers. The
 %% primitive is called from the module tail: a backend that exports
 %% read_avail_heap_memory/1 must have add_deferred_stub/2.
+%%
+%% A backend that can subtract HeapNeed in one of the instructions that it uses to
+%% get what is free exports read_avail_heap_memory/2, and has the condition
+%% {avail_heap_memory, '<', Bytes} for op_allocate/5.
 op_test_heap(MMod, MSt0, HeapNeed, Live) when is_integer(HeapNeed) ->
     case erlang:function_exported(MMod, read_avail_heap_memory, 1) of
         true ->
@@ -6006,8 +6010,15 @@ op_test_heap(MMod, MSt0, HeapNeed, Live) when is_integer(HeapNeed) ->
                 MSt0,
                 fun(CSt, Site) -> op_test_heap_call(MMod, CSt, HeapNeed, Live, Site) end,
                 fun(HSt0, Cold) ->
-                    {HSt1, AvailReg} = MMod:read_avail_heap_memory(HSt0),
-                    HSt2 = MMod:sub(HSt1, AvailReg, HeapNeed * MMod:word_size()),
+                    HeapNeedBytes = HeapNeed * MMod:word_size(),
+                    {HSt2, AvailReg} =
+                        case erlang:function_exported(MMod, read_avail_heap_memory, 2) of
+                            true ->
+                                MMod:read_avail_heap_memory(HSt0, HeapNeedBytes);
+                            false ->
+                                {HSt1, Reg} = MMod:read_avail_heap_memory(HSt0),
+                                {MMod:sub(HSt1, Reg, HeapNeedBytes), Reg}
+                        end,
                     cond_jump_to_label(
                         {{free, AvailReg}, '(uint)>=', heap_slack_limit}, Cold, MMod, HSt2
                     )
@@ -6275,10 +6286,15 @@ op_allocate(MMod, MSt0, StackNeed, HeapNeed, Live) when is_integer(HeapNeed) ->
                     op_allocate_call(MMod, CSt, StackNeed, HeapNeed, Live, Site)
                 end,
                 fun(HSt0, Cold) ->
-                    {HSt1, AvailReg} = MMod:read_avail_heap_memory(HSt0),
-                    HSt2 = cond_jump_to_label(
-                        {{free, AvailReg}, '<', NeedBytes}, Cold, MMod, HSt1
-                    ),
+                    {HSt1, Room} =
+                        case erlang:function_exported(MMod, read_avail_heap_memory, 2) of
+                            true ->
+                                {HSt0, avail_heap_memory};
+                            false ->
+                                {HSt01, AvailReg} = MMod:read_avail_heap_memory(HSt0),
+                                {HSt01, {free, AvailReg}}
+                        end,
+                    HSt2 = cond_jump_to_label({Room, '<', NeedBytes}, Cold, MMod, HSt1),
                     MMod:allocate_frame_fast(HSt2, StackNeed)
                 end
             );
