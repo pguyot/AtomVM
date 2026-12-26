@@ -374,6 +374,16 @@ ldm_stm_test_() ->
             "ldmia r6!, {r0, r1}",
             jit_arm32_asm:ldmia_wb(r6, [r0, r1])
         ),
+        ?_assertAsmEqual(
+            <<16#E9280030:32/little>>,
+            "stmdb r8!, {r4, r5}",
+            jit_arm32_asm:stmdb_wb(r8, [r4, r5])
+        ),
+        ?_assertAsmEqual(
+            <<16#E9280012:32/little>>,
+            "stmdb r8!, {r1, r4}",
+            jit_arm32_asm:stmdb_wb(r8, [r4, r1])
+        ),
         %% The register list is a bitmask, so the order it is written in makes
         %% no difference to the encoding.
         ?_assertEqual(
@@ -384,6 +394,7 @@ ldm_stm_test_() ->
         %% UNPREDICTABLE.
         ?_assertError({badmatch, false}, jit_arm32_asm:ldmia_wb(r0, [r0, r1])),
         ?_assertError({badmatch, false}, jit_arm32_asm:stmia_wb(r1, [r0, r1])),
+        ?_assertError({badmatch, false}, jit_arm32_asm:stmdb_wb(r1, [r0, r1])),
         ?_assertError({badmatch, false}, jit_arm32_asm:ldmia_wb(r0, []))
     ].
 

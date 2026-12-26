@@ -479,18 +479,134 @@ return_if_not_equal_to_ctx_test_() ->
             ]
         end}.
 
-move_to_cp_test() ->
+%% A frame can have any size, and any registers can be free.
+frame_test_() ->
+    [
+        {
+            lists:flatten(io_lib:format("~s, ~B words, ~w used", [Function, NWords, Used])),
+            ?_test(begin
+                State0 = ?BACKEND:new(
+                    ?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)
+                ),
+                {State1, Regs} = lists:foldl(
+                    fun(X, {StateAcc, RegsAcc}) ->
+                        {StateAcc1, Reg} = ?BACKEND:move_to_native_register(StateAcc, {x_reg, X}),
+                        {StateAcc1, [Reg | RegsAcc]}
+                    end,
+                    {State0, []},
+                    lists:seq(1, Used)
+                ),
+                LoadsSize = byte_size(?BACKEND:stream(State1)),
+                State2 = ?BACKEND:Function(State1, NWords),
+                <<_:LoadsSize/binary, Code/binary>> = ?BACKEND:stream(State2),
+                ?assertStream(arm32, Dump, Code),
+                ?assertEqual(lists:sort(Regs), lists:sort(?BACKEND:used_regs(State2)))
+            end)
+        }
+     || {Function, NWords, Used, Dump} <- [
+            {pop_frame, 0, 0, <<
+                "   0:	e8b80003 	ldm	r8!, {r0, r1}\n"
+                "   4:	e1c707f0 	strd	r0, [r7, #112]	@ 0x70"
+            >>},
+            {pop_frame, 3, 0, <<
+                "   0:	e288800c 	add	r8, r8, #12\n"
+                "   4:	e8b80003 	ldm	r8!, {r0, r1}\n"
+                "   8:	e1c707f0 	strd	r0, [r7, #112]	@ 0x70"
+            >>},
+            {pop_frame, 3, 5, <<
+                "   0:	e288800c 	add	r8, r8, #12\n"
+                "   4:	e8b80003 	ldm	r8!, {r0, r1}\n"
+                "   8:	e1c707f0 	strd	r0, [r7, #112]	@ 0x70"
+            >>},
+            {pop_frame, 257, 0, <<
+                "   0:	e2888004 	add	r8, r8, #4\n"
+                "   4:	e2888b01 	add	r8, r8, #1024	@ 0x400\n"
+                "   8:	e8b80003 	ldm	r8!, {r0, r1}\n"
+                "   c:	e1c707f0 	strd	r0, [r7, #112]	@ 0x70"
+            >>},
+            {allocate_frame_fast, 0, 0, <<
+                "   0:	e1c707d0 	ldrd	r0, [r7, #112]	@ 0x70\n"
+                "   4:	e9280003 	stmdb	r8!, {r0, r1}"
+            >>},
+            {allocate_frame_fast, 3, 0, <<
+                "   0:	e1c707d0 	ldrd	r0, [r7, #112]	@ 0x70\n"
+                "   4:	e9280003 	stmdb	r8!, {r0, r1}\n"
+                "   8:	e248800c 	sub	r8, r8, #12"
+            >>},
+            {allocate_frame_fast, 257, 0, <<
+                "   0:	e1c707d0 	ldrd	r0, [r7, #112]	@ 0x70\n"
+                "   4:	e9280003 	stmdb	r8!, {r0, r1}\n"
+                "   8:	e2488004 	sub	r8, r8, #4\n"
+                "   c:	e2488b01 	sub	r8, r8, #1024	@ 0x400"
+            >>}
+        ]
+    ].
+
+%% Without two registers that ldrd and strd can take, the words of the continuation
+%% pointer are loaded and stored one at a time
+frame_without_pair_test_() ->
+    {setup,
+        fun() ->
+            State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+            {State1, Regs} = lists:foldl(
+                fun(X, {StateAcc, RegsAcc}) ->
+                    {StateAcc1, Reg} = ?BACKEND:move_to_native_register(StateAcc, {x_reg, X}),
+                    {StateAcc1, [Reg | RegsAcc]}
+                end,
+                {State0, []},
+                lists:seq(1, 7)
+            ),
+            [r0, r1, r2, r3, r4, r5, r6] = Regs,
+            State2 = ?BACKEND:free_native_registers(State1, [r1, r4]),
+            {State2, byte_size(?BACKEND:stream(State2))}
+        end,
+        fun({State, LoadsSize}) ->
+            [
+                ?_test(begin
+                    State1 = ?BACKEND:pop_frame(State, 1),
+                    <<_:LoadsSize/binary, Code/binary>> = ?BACKEND:stream(State1),
+                    Dump = <<
+                        "   0:	e2888004 	add	r8, r8, #4\n"
+                        "   4:	e8b80012 	ldm	r8!, {r1, r4}\n"
+                        "   8:	e5871070 	str	r1, [r7, #112]	@ 0x70\n"
+                        "   c:	e5874074 	str	r4, [r7, #116]	@ 0x74"
+                    >>,
+                    ?assertStream(arm32, Dump, Code)
+                end),
+                ?_test(begin
+                    State1 = ?BACKEND:allocate_frame_fast(State, 1),
+                    <<_:LoadsSize/binary, Code/binary>> = ?BACKEND:stream(State1),
+                    Dump = <<
+                        "   0:	e5971070 	ldr	r1, [r7, #112]	@ 0x70\n"
+                        "   4:	e5974074 	ldr	r4, [r7, #116]	@ 0x74\n"
+                        "   8:	e9280012 	stmdb	r8!, {r1, r4}\n"
+                        "   c:	e2488004 	sub	r8, r8, #4"
+                    >>,
+                    ?assertStream(arm32, Dump, Code)
+                end)
+            ]
+        end}.
+
+%% What was in the registers of the continuation pointer is not known any more, nor
+%% are the y registers.
+pop_frame_cache_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
-    State1 = ?BACKEND:move_to_cp(State0, {y_reg, 0}),
-    Stream = ?BACKEND:stream(State1),
-    Dump =
-        <<
-            "   0:	e5986000 	ldr	r6, [r8]\n"
-            "   4:	e5876070 	str	r6, [r7, #112]	@ 0x70\n"
-            "   8:	e5986004 	ldr	r6, [r8, #4]\n"
-            "   c:	e5876074 	str	r6, [r7, #116]	@ 0x74"
-        >>,
-    ?assertStream(arm32, Dump, Stream).
+    Values = [{x_reg, 0}, {x_reg, 1}, {y_reg, 0}, {x_reg, 2}, {x_reg, 3}, {x_reg, 4}, {x_reg, 5}],
+    {State1, Regs} = lists:foldl(
+        fun(Value, {StateAcc, RegsAcc}) ->
+            {StateAcc1, Reg} = ?BACKEND:move_to_native_register(StateAcc, Value),
+            {StateAcc1, [Reg | RegsAcc]}
+        end,
+        {State0, []},
+        Values
+    ),
+    [r0, r1, r2, r3, r4, r5, r6] = Regs,
+    State2 = ?BACKEND:pop_frame(?BACKEND:free_native_registers(State1, Regs), 1),
+    IsLoaded = fun(Value) ->
+        {State3, _} = ?BACKEND:move_to_native_register(State2, Value),
+        byte_size(?BACKEND:stream(State3)) > byte_size(?BACKEND:stream(State2))
+    end,
+    ?assertEqual([{y_reg, 0}, {x_reg, 4}, {x_reg, 5}], lists:filter(IsLoaded, Values)).
 
 return_to_cp_address_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
@@ -557,16 +673,18 @@ frame_size_test_() ->
                 ]
     ].
 
-%% What the add r8, r8, #imm and sub r8, r8, #imm of a code add to r8
+%% What add r8, r8, #imm, sub r8, r8, #imm, ldm r8!, {Low, High} and
+%% stmdb r8!, {Low, High} in a code add to r8
 change_of_e(Code) ->
     lists:sum([
-        case Op of
-            16#E288 -> rotated_byte(Imm);
-            16#E248 -> -rotated_byte(Imm)
+        case <<Instruction:32>> of
+            <<16#E288:16, 8:4, Imm:12>> -> rotated_byte(Imm);
+            <<16#E248:16, 8:4, Imm:12>> -> -rotated_byte(Imm);
+            <<16#E8B8:16, _:16>> -> 8;
+            <<16#E928:16, _:16>> -> -8;
+            _ -> 0
         end
-     || <<Instruction:32/little>> <= Code,
-        <<Op:16, 8:4, Imm:12>> <- [<<Instruction:32>>],
-        Op =:= 16#E288 orelse Op =:= 16#E248
+     || <<Instruction:32/little>> <= Code
     ]).
 
 rotated_byte(Imm) ->

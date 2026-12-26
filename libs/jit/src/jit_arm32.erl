@@ -58,7 +58,6 @@
     move_to_vm_register/3,
     move_to_native_register/2,
     move_to_native_register/3,
-    move_to_cp/2,
     return_to_cp_address/1,
     move_array_element/4,
     move_to_array_element/4,
@@ -70,6 +69,7 @@
     copy_to_native_register/2,
     get_array_element/3,
     increment_sp/2,
+    pop_frame/2,
     set_continuation_to_label/2,
     set_continuation_to_offset/1,
     continuation_entry_point/1,
@@ -3284,22 +3284,6 @@ copy_to_native_register(
 copy_to_native_register(State, Reg) ->
     move_to_native_register(State, Reg).
 
-move_to_cp(
-    #state{regs = Regs0} = State,
-    {y_reg, Y}
-) ->
-    Avail = jit_regs:available_regs(Regs0),
-    Reg = first_avail(Avail),
-    AvailT = Avail band (bnot reg_bit(Reg)),
-    % The saved cp spans two slots: y[Y] = offset word (-> ?CP), y[Y+1] = Module*
-    % (-> ?CP_MODULE). Copy both into ctx->cp.
-    State1 = ldr_y_reg(State, Reg, Y, AvailT),
-    SM = State1#state.stream_module,
-    Stream1 = SM:append(State1#state.stream, jit_arm32_asm:str(al, Reg, ?CP)),
-    State2 = ldr_y_reg(State1#state{stream = Stream1}, Reg, Y + 1, AvailT),
-    Stream2 = SM:append(State2#state.stream, jit_arm32_asm:str(al, Reg, ?CP_MODULE)),
-    State2#state{stream = Stream2}.
-
 increment_sp(
     #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State,
     Offset
@@ -3313,6 +3297,8 @@ increment_sp(
 %% Add Bytes to e, or subtract them. An instruction can only do it with a rotated
 %% byte, which the size of a frame of 255 words or more may not be: it is the sum of
 %% two of them, as there are 1024 y registers at most.
+move_e_code(_Op, 0) ->
+    <<>>;
 move_e_code(Op, Bytes) ->
     case jit_arm32_asm:encode_imm(Bytes) of
         false ->
@@ -3323,6 +3309,47 @@ move_e_code(Op, Bytes) ->
         _ ->
             jit_arm32_asm:Op(al, ?E_REG, ?E_REG, Bytes)
     end.
+
+%% @doc Remove a frame of NWords y registers: what is after them is the continuation
+%% pointer, for ctx->cp.
+-spec pop_frame(state(), non_neg_integer()) -> state().
+pop_frame(#state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State, NWords) ->
+    {Code, UsedRegs} = pop_frame_code(jit_regs:available_regs(Regs0), NWords),
+    Regs1 = lists:foldl(
+        fun(Reg, Acc) -> jit_regs:invalidate_reg(Acc, Reg) end, Regs0, UsedRegs
+    ),
+    State#state{
+        stream = StreamModule:append(Stream0, Code), regs = jit_regs:invalidate_y_regs(Regs1)
+    }.
+
+%% @private
+%% ldm loads both words of the cp and adds the size of the cp to e. A frame is only
+%% aligned to a word, which is enough for ldm but not for ldrd: that is slower when
+%% it is not aligned to 8 bytes, and unpredictable on ARMv6. ctx->cp is aligned to 8
+%% bytes.
+pop_frame_code(Avail, NWords) ->
+    {Low, High, Store} =
+        case first_avail_pair(Avail) of
+            {Even, Odd} ->
+                {Even, Odd, jit_arm32_asm:strd(al, Even, ?CP)};
+            none ->
+                %% ldm loads the first word to the register with the lowest number
+                Reg1 = first_avail(Avail),
+                Reg2 = first_avail(Avail band (bnot reg_bit(Reg1))),
+                [L, H] = lists:sort([Reg1, Reg2]),
+                {L, H, <<
+                    (jit_arm32_asm:str(al, L, ?CP))/binary,
+                    (jit_arm32_asm:str(al, H, ?CP_MODULE))/binary
+                >>}
+        end,
+    {
+        <<
+            (move_e_code(add, NWords * 4))/binary,
+            (jit_arm32_asm:ldmia_wb(?E_REG, [Low, High]))/binary,
+            Store/binary
+        >>,
+        [Low, High]
+    }.
 
 set_continuation_to_label(
     StateP,
@@ -4528,35 +4555,28 @@ free_base(State, Reg) -> free_native_register(State, Reg).
 allocate_frame_fast(
     #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State, StackNeed
 ) ->
-    Avail = jit_regs:available_regs(Regs0),
-    Bump = move_e_code(sub, (StackNeed + ?CP_SIZE_IN_TERMS) * 4),
-    %% ?CP and ?CP_MODULE are adjacent and doubleword-aligned, and so is the
-    %% pair of stack slots, so one ldrd/strd moves the whole cp_t.
+    %% ctx->cp is aligned to 8 bytes, a frame is not: see pop_frame_code/2.
     ?ASSERT(element(2, ?CP) + 4 =:= element(2, ?CP_MODULE)),
-    {Code, Regs1} =
+    Avail = jit_regs:available_regs(Regs0),
+    {Low, High, Load} =
         case first_avail_pair(Avail) of
-            {Low, High} when StackNeed * 4 + 4 =< 255 ->
-                {
-                    <<
-                        Bump/binary,
-                        (jit_arm32_asm:ldrd(al, Low, ?CP))/binary,
-                        (jit_arm32_asm:strd(al, Low, {?E_REG, StackNeed * 4}))/binary
-                    >>,
-                    jit_regs:invalidate_reg(jit_regs:invalidate_reg(Regs0, Low), High)
-                };
-            _ ->
-                Tmp = first_avail(Avail),
-                {
-                    <<
-                        Bump/binary,
-                        (jit_arm32_asm:ldr(al, Tmp, ?CP))/binary,
-                        (jit_arm32_asm:str(al, Tmp, {?E_REG, StackNeed * 4}))/binary,
-                        (jit_arm32_asm:ldr(al, Tmp, ?CP_MODULE))/binary,
-                        (jit_arm32_asm:str(al, Tmp, {?E_REG, StackNeed * 4 + 4}))/binary
-                    >>,
-                    jit_regs:invalidate_reg(Regs0, Tmp)
-                }
+            {Even, Odd} ->
+                {Even, Odd, jit_arm32_asm:ldrd(al, Even, ?CP)};
+            none ->
+                Reg1 = first_avail(Avail),
+                Reg2 = first_avail(Avail band (bnot reg_bit(Reg1))),
+                [L, H] = lists:sort([Reg1, Reg2]),
+                {L, H, <<
+                    (jit_arm32_asm:ldr(al, L, ?CP))/binary,
+                    (jit_arm32_asm:ldr(al, H, ?CP_MODULE))/binary
+                >>}
         end,
+    Code = <<
+        Load/binary,
+        (jit_arm32_asm:stmdb_wb(?E_REG, [Low, High]))/binary,
+        (move_e_code(sub, StackNeed * 4))/binary
+    >>,
+    Regs1 = jit_regs:invalidate_reg(jit_regs:invalidate_reg(Regs0, Low), High),
     Stream1 = StreamModule:append(Stream0, Code),
     State#state{stream = Stream1, regs = Regs1}.
 
@@ -4652,46 +4672,20 @@ emit_call_ext_fast_path(StateP, Index, NWords) ->
     #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} =
         State0 = pending_clear_all(StateP),
     Avail = mask_to_list(jit_regs:available_regs(Regs0)),
-    FramePopFits =
-        case NWords of
-            no_frame_pop -> true;
-            N when N < 0 -> true;
-            N -> N * 4 + 4 =< 4095
-        end,
-    case length(Avail) >= 3 andalso FramePopFits of
+    case length(Avail) >= 3 of
         false ->
             State0;
         true ->
             [T0, T1, T2 | _] = Avail,
             %% ctx->cp = load_cp(ctx->e + NWords); ctx->e += NWords + CP_SIZE_IN_TERMS.
-            %% One ldrd/strd when an even register pair is free, since the two
-            %% cp words are adjacent at both ends (see allocate_frame_fast).
             FramePop =
                 case is_integer(NWords) andalso NWords >= 0 of
                     true ->
-                        Bump = move_e_code(add, (NWords + ?CP_SIZE_IN_TERMS) * 4),
-                        %% T0/T1 still hold the resolved ModuleFunction here
-                        %% (T2 is dead, which is why the fallback reuses it):
-                        %% the pair must avoid them.
-                        PairAvail =
-                            jit_regs:available_regs(Regs0) band
-                                bnot (reg_bit(T0) bor reg_bit(T1)),
-                        case first_avail_pair(PairAvail) of
-                            {Low, _High} when NWords * 4 + 4 =< 255 ->
-                                <<
-                                    (jit_arm32_asm:ldrd(al, Low, {?E_REG, NWords * 4}))/binary,
-                                    (jit_arm32_asm:strd(al, Low, ?CP))/binary,
-                                    Bump/binary
-                                >>;
-                            _ ->
-                                <<
-                                    (jit_arm32_asm:ldr(al, T2, {?E_REG, NWords * 4}))/binary,
-                                    (jit_arm32_asm:str(al, T2, ?CP))/binary,
-                                    (jit_arm32_asm:ldr(al, T2, {?E_REG, NWords * 4 + 4}))/binary,
-                                    (jit_arm32_asm:str(al, T2, ?CP_MODULE))/binary,
-                                    Bump/binary
-                                >>
-                        end;
+                        %% T1 has the resolved ModuleFunction here
+                        {PopCode, _UsedRegs} = pop_frame_code(
+                            jit_regs:available_regs(Regs0) band (bnot reg_bit(T1)), NWords
+                        ),
+                        PopCode;
                     false ->
                         <<>>
                 end,

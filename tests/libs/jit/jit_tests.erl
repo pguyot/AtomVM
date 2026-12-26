@@ -2901,7 +2901,7 @@ stack_frame_hot_path_test_() ->
         end}
      || {Backend, Arch, Range, Dump} <- [
             {jit_aarch64, aarch64, {16#174, 16#18c}, stack_frame_hot_path_aarch64()},
-            {jit_arm32, arm32, {16#38, 16#68}, stack_frame_hot_path_arm32()},
+            {jit_arm32, arm32, {16#38, 16#60}, stack_frame_hot_path_arm32()},
             {jit_x86_64, x86_64, {16#69, 16#94}, stack_frame_hot_path_x86_64()}
         ]
     ].
@@ -2921,15 +2921,13 @@ stack_frame_hot_path_arm32() ->
         "   0:	e597600c 	ldr	r6, [r7, #12]\n"
         "   4:	e0486006 	sub	r6, r8, r6\n"
         "   8:	e356000c 	cmp	r6, #12\n"
-        "   c:	ba000021 	blt	0x98\n"
-        "  10:	e248800c 	sub	r8, r8, #12\n"
-        "  14:	e1c707d0 	ldrd	r0, [r7, #112]	@ 0x70\n"
-        "  18:	e1c800f4 	strd	r0, [r8, #4]\n"
-        "  1c:	e5986004 	ldr	r6, [r8, #4]\n"
-        "  20:	e5876070 	str	r6, [r7, #112]\n"
-        "  24:	e5986008 	ldr	r6, [r8, #8]\n"
-        "  28:	e5876074 	str	r6, [r7, #116]\n"
-        "  2c:	e288800c 	add	r8, r8, #12"
+        "   c:	ba00001f 	blt	0x90\n"
+        "  10:	e1c707d0 	ldrd	r0, [r7, #112]	@ 0x70\n"
+        "  14:	e9280003 	stmdb	r8!, {r0, r1}\n"
+        "  18:	e2488004 	sub	r8, r8, #4\n"
+        "  1c:	e2888004 	add	r8, r8, #4\n"
+        "  20:	e8b80003 	ldm	r8!, {r0, r1}\n"
+        "  24:	e1c707f0 	strd	r0, [r7, #112]	@ 0x70"
     >>.
 
 stack_frame_hot_path_x86_64() ->

@@ -707,9 +707,7 @@ emit_pass(
     case (not HotCapable) andalso tail_cache_find(TailCacheKey0, TC) of
         false ->
             Offset0 = MMod:offset(MSt0),
-            {MSt1, State0a} = pop_continuation(MMod, MSt0, NWords, State0),
-            % The saved cp occupies one stack slot on 64-bit, two on 32-bit.
-            MSt2 = MMod:increment_sp(MSt1, NWords + (8 div MMod:word_size())),
+            {MSt2, State0a} = pop_frame(MMod, MSt0, NWords, State0),
             TailCacheKey1 = {op_call_only, Label, Live},
             TC0 =
                 case HotCapable of
@@ -861,8 +859,7 @@ emit_pass(<<?OP_DEALLOCATE, Rest0/binary>>, MMod, MSt0, State0) ->
     {NWords, Rest1} = decode_literal(Rest0),
     ?TRACE("OP_DEALLOCATE ~p\n", [NWords]),
     %% Heap fragments are not merged here, see op_allocate/5.
-    {MSt1a, State1} = pop_continuation(MMod, MSt0, NWords, State0),
-    MSt1 = MMod:increment_sp(MSt1a, NWords + (8 div MMod:word_size())),
+    {MSt1, State1} = pop_frame(MMod, MSt0, NWords, State0),
     MSt2 = set_frame_state(MMod, MSt1, frameless),
     ?ASSERT_ALL_NATIVE_FREE(MSt2),
     emit_pass(Rest1, MMod, MSt2, State1#state{frame = frameless});
@@ -1779,14 +1776,12 @@ emit_pass(<<?OP_APPLY_LAST, Rest0/binary>>, MMod, MSt0, State0) ->
     {MSt3, Function} = read_any_xreg(Arity + 1, MMod, MSt2),
     MSt4 = verify_is_atom(Module, 0, MMod, MSt3),
     MSt5 = verify_is_atom(Function, 0, MMod, MSt4),
-    MSt6 = MMod:move_to_cp(MSt5, {y_reg, NWords}),
-    % The saved cp occupies one stack slot on 64-bit, two on 32-bit.
-    MSt7 = MMod:increment_sp(MSt6, NWords + (8 div MMod:word_size())),
+    {MSt7, State2} = pop_frame(MMod, MSt5, NWords, State1),
     MSt8 = MMod:call_primitive_last(MSt7, ?PRIM_APPLY, [
         ctx, jit_state, offset, {free, Module}, {free, Function}, Arity
     ]),
     ?ASSERT_ALL_NATIVE_FREE(MSt8),
-    emit_pass(Rest2, MMod, MSt8, State1);
+    emit_pass(Rest2, MMod, MSt8, State2);
 % 114
 emit_pass(<<?OP_IS_BOOLEAN, Rest0/binary>>, MMod, MSt0, State0) ->
     ?ASSERT_ALL_NATIVE_FREE(MSt0),
@@ -6453,6 +6448,19 @@ op_allocate_room(MMod, MSt0, StackNeed, HeapNeed, Live, WithContinuation) ->
             end
         end
     ).
+
+%% Remove a frame of NWords y registers and restore the continuation pointer that is
+%% after them. A backend that has pop_frame/2 always loads it there.
+pop_frame(MMod, MSt0, NWords, State0) ->
+    case erlang:function_exported(MMod, pop_frame, 2) of
+        true ->
+            #state{continuation_loaded = false} = State0,
+            {MMod:pop_frame(MSt0, NWords), State0};
+        false ->
+            {MSt1, State1} = pop_continuation(MMod, MSt0, NWords, State0),
+            % The saved cp occupies one stack slot on 64-bit, two on 32-bit.
+            {MMod:increment_sp(MSt1, NWords + (8 div MMod:word_size())), State1}
+    end.
 
 op_allocate_call(MMod, MSt0, StackNeed, HeapNeed, Live, SiteOffset) ->
     {MSt1, ResultReg} = MMod:call_primitive(MSt0, ?PRIM_ALLOCATE, [
