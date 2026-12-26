@@ -257,26 +257,28 @@ static bool jit_stream_flash_flush_page(struct JITStreamFlash *js)
 
 static bool jit_stream_flash_finalize_entry(struct JSFlashPlatformContext *pf_ctx, struct JITEntry *jit_entry, uint16_t magic, uint16_t version, uint32_t code, uint32_t labels)
 {
+    struct JITEntry header;
+    memcpy(&header, jit_entry, sizeof(header));
+    header.magic = magic;
+    header.version = version;
+    header.code = code;
+    header.labels = labels;
+
+    // The header can span two pages: write the page that has the magic number
+    // last, as it makes the entry valid.
     uintptr_t entry_addr = (uintptr_t) jit_entry;
-    uint8_t page_buffer[FLASH_PAGE_SIZE];
-    uintptr_t page_base_addr = entry_addr & ~(FLASH_PAGE_SIZE - 1);
-
-    // Read current page contents
-    memcpy(page_buffer, (const uint8_t *) page_base_addr, FLASH_PAGE_SIZE);
-
-    // Calculate offset within page
-    size_t entry_offset = entry_addr - page_base_addr;
-    struct JITEntry *updated_entry = (struct JITEntry *) (page_buffer + entry_offset);
-
-    // Update fields
-    updated_entry->magic = magic;
-    updated_entry->version = version;
-    updated_entry->code = code;
-    updated_entry->labels = labels;
-
-    // Write back to flash
-    if (!jit_stream_flash_platform_write_page(pf_ctx, page_base_addr, page_buffer)) {
-        fprintf(stderr, "Failed to finalize entry at address 0x%lx\n", (unsigned long) page_base_addr);
+    size_t first_size = FLASH_PAGE_SIZE - (entry_addr & (FLASH_PAGE_SIZE - 1));
+    if (first_size < sizeof(header)) {
+        if (!jit_stream_flash_replace_at_addr(pf_ctx, entry_addr + first_size,
+                (const uint8_t *) &header + first_size, sizeof(header) - first_size)) {
+            fprintf(stderr, "Failed to finalize entry at address 0x%lx\n", (unsigned long) entry_addr);
+            return false;
+        }
+    } else {
+        first_size = sizeof(header);
+    }
+    if (!jit_stream_flash_replace_at_addr(pf_ctx, entry_addr, (const uint8_t *) &header, first_size)) {
+        fprintf(stderr, "Failed to finalize entry at address 0x%lx\n", (unsigned long) entry_addr);
         return false;
     }
 

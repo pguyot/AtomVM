@@ -896,6 +896,79 @@ static void test_no_terminator_bug(void)
     fprintf(stderr, "PASS: Pack without terminator\n");
 }
 
+// Write a module of size bytes to the cache, as the code server does
+static struct JITEntry *cache_module(Context *ctx, uint32_t code, uint32_t labels, size_t size)
+{
+    uint8_t data[2 * FLASH_PAGE_SIZE];
+    memset(data, 0xAA, sizeof(data));
+
+    term argv[2];
+    argv[0] = term_from_int(10);
+    argv[0] = get_nif("jit_stream_flash:new/1")(ctx, 1, argv);
+    argv[1] = make_binary_rooted(ctx, data, size, &argv[0], 1);
+    argv[0] = get_nif("jit_stream_flash:append/2")(ctx, 2, argv);
+    argv[0] = get_nif("jit_stream_flash:flush/1")(ctx, 1, argv);
+    ModuleNativeEntryPoint entry_point = jit_stream_flash_entry_point(ctx, argv[0]);
+
+    Module fake_mod;
+    fake_mod.code = (CodeChunk *) (uintptr_t) code;
+    globalcontext_set_cache_native_code(ctx->global, &fake_mod, 1, entry_point, labels);
+
+    uintptr_t data_addr = jit_stream_flash_platform_executable_to_ptr((uintptr_t) entry_point);
+    return (struct JITEntry *) (data_addr - sizeof(struct JITEntry));
+}
+
+static void check_entry(const struct JITEntry *jit_entry, uint32_t code, uint32_t labels, uint32_t size)
+{
+    // An entry that is not finalized has 0xFFFF as its magic number
+    if (jit_entry->magic == 0xFFFF || jit_entry->version != 1 || jit_entry->code != code
+        || jit_entry->labels != labels || jit_entry->size != size) {
+        fprintf(stderr, "FAIL: expected version=1 code=0x%08x labels=%u size=%u\n",
+            (unsigned int) code, (unsigned int) labels, (unsigned int) size);
+        fprintf(stderr, "      got magic=0x%04x version=%u code=0x%08x labels=%u size=%u\n",
+            (unsigned int) jit_entry->magic, (unsigned int) jit_entry->version,
+            (unsigned int) jit_entry->code, (unsigned int) jit_entry->labels,
+            (unsigned int) jit_entry->size);
+        exit(1);
+    }
+}
+
+static void test_header_spans_pages(void)
+{
+    fprintf(stderr, "\n=== Test: Entry Header Spanning Two Pages ===\n");
+
+    // Entries are aligned on 4 bytes
+    for (size_t header_bytes = 4; header_bytes <= sizeof(struct JITEntry); header_bytes += 4) {
+        fprintf(stderr, "%u bytes of the header in the first page\n", (unsigned int) header_bytes);
+
+        memset(mock_flash, 0xFF, MOCK_FLASH_SIZE);
+
+        GlobalContext *glb = globalcontext_new();
+        Context *ctx = context_new(glb);
+
+        register_test_avmpack(glb);
+        jit_stream_flash_init(glb);
+
+        // The first entry starts at the beginning of a page. The second one
+        // starts header_bytes before the end of the next page.
+        size_t size1 = 2 * FLASH_PAGE_SIZE - header_bytes - sizeof(struct JITEntry);
+        struct JITEntry *jit_entry1 = cache_module(ctx, 0x12345678, 30, size1);
+        struct JITEntry *jit_entry2 = cache_module(ctx, 0x87654321, 20, 100);
+
+        if ((uintptr_t) jit_entry2 % FLASH_PAGE_SIZE != FLASH_PAGE_SIZE - header_bytes) {
+            fprintf(stderr, "FAIL: second entry is at %p\n", (void *) jit_entry2);
+            exit(1);
+        }
+        check_entry(jit_entry1, 0x12345678, 30, size1);
+        check_entry(jit_entry2, 0x87654321, 20, 100);
+
+        scheduler_terminate(ctx);
+        globalcontext_destroy(glb);
+    }
+
+    fprintf(stderr, "PASS: Entry header spanning two pages\n");
+}
+
 int main(int argc, char **argv)
 {
     UNUSED(argc);
@@ -913,6 +986,7 @@ int main(int argc, char **argv)
     test_tail_corruption_bug();
     test_stale_data_cleanup();
     test_no_terminator_bug();
+    test_header_spans_pages();
 
     fprintf(stderr, "\nAll tests passed!\n");
     return EXIT_SUCCESS;

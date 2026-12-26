@@ -251,6 +251,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   such as arguments, that match several binaries, floats or integers of a variable size
 - Fixed JIT code losing the `out_of_memory` error of a process that exceeds `max_heap_size` when it
   processes a `garbage_collect/1` or `group_leader/2` signal in a `receive` within a `try` or `catch`
+- Fixed the flash cache of code compiled at run time writing past the end of a buffer, and losing the
+  module or its number of labels, when the header of its entry spanned two flash pages
 
 ## [0.7.0-beta.0] - 2026-09-28
 
