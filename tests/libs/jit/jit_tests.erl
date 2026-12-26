@@ -2630,7 +2630,7 @@ stack_frame_hot_path_test_() ->
      || {Backend, Arch, Range, Dump} <- [
             {jit_aarch64, aarch64, {16#94, 16#b0}, stack_frame_hot_path_aarch64()},
             {jit_arm32, arm32, {16#38, 16#68}, stack_frame_hot_path_arm32()},
-            {jit_x86_64, x86_64, {16#6b, 16#99}, stack_frame_hot_path_x86_64()}
+            {jit_x86_64, x86_64, {16#6b, 16#96}, stack_frame_hot_path_x86_64()}
         ]
     ].
 
@@ -2663,16 +2663,15 @@ stack_frame_hot_path_arm32() ->
 
 stack_frame_hot_path_x86_64() ->
     <<
-        "   0:	4c 89 f8             	mov    %r15,%rax\n"
-        "   3:	4c 29 e0             	sub    %r12,%rax\n"
-        "   6:	48 83 f8 10          	cmp    $0x10,%rax\n"
-        "   a:	0f 8c b6 00 00 00    	jl     0xc6\n"
-        "  10:	49 83 ef 10          	sub    $0x10,%r15\n"
-        "  14:	49 8b 86 e0 00 00 00 	mov    0xe0(%r14),%rax\n"
-        "  1b:	49 89 47 08          	mov    %rax,0x8(%r15)\n"
-        "  1f:	49 8b 47 08          	mov    0x8(%r15),%rax\n"
-        "  23:	49 89 86 e0 00 00 00 	mov    %rax,0xe0(%r14)\n"
-        "  2a:	49 83 c7 10          	add    $0x10,%r15"
+        "   0:	49 8d 47 f0          	lea    -0x10(%r15),%rax\n"
+        "   4:	4c 39 e0             	cmp    %r12,%rax\n"
+        "   7:	0f 8c b6 00 00 00    	jl     0xc3\n"
+        "   d:	49 83 ef 10          	sub    $0x10,%r15\n"
+        "  11:	49 8b 86 e0 00 00 00 	mov    0xe0(%r14),%rax\n"
+        "  18:	49 89 47 08          	mov    %rax,0x8(%r15)\n"
+        "  1c:	49 8b 47 08          	mov    0x8(%r15),%rax\n"
+        "  20:	49 89 86 e0 00 00 00 	mov    %rax,0xe0(%r14)\n"
+        "  27:	49 83 c7 10          	add    $0x10,%r15"
     >>.
 
 %% allocate 1 0, a type test of literal 0 and call_ext. The literal is loaded in a

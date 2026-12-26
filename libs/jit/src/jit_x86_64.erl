@@ -116,6 +116,7 @@
     move_float_to_fp_reg/3,
     read_fp_regs_ptr/1,
     read_avail_heap_memory/1,
+    read_avail_heap_memory/2,
     heap_bump_alloc/2,
     allocate_frame_fast/2,
     term_from_float_inline/2,
@@ -249,6 +250,7 @@
     | {'(bool)', maybe_free_x86_64_register(), '!=', false}
     | {'(unsigned)', maybe_free_x86_64_register(), '<', x86_64_register()}
     | {{free, x86_64_register()}, '(uint)>=', heap_slack_limit}
+    | {avail_heap_memory, '<', pos_integer()}
     | {maybe_free_x86_64_register(), '&', non_neg_integer(), '!=', integer()}
     | {{free, x86_64_register()}, '==', {free, x86_64_register()}}.
 
@@ -1463,15 +1465,7 @@ jump_to_label_cond(StateP, Cond, Label) ->
             JccOffset = Offset + byte_size(CmpCode),
             case Labels of
                 #{Label := LabelOffset} ->
-                    Rel = LabelOffset - JccOffset,
-                    I1 =
-                        if
-                            JumpCC =:= jnz andalso Rel >= -126 andalso Rel =< 129 ->
-                                jit_x86_64_asm:jnz(Rel);
-                            true ->
-                                {_, I1Rel32} = jcc_rel32(JumpCC, Rel),
-                                I1Rel32
-                        end,
+                    I1 = jcc_to_offset(JumpCC, LabelOffset - JccOffset),
                     Stream1 = StreamModule:append(Stream0, <<CmpCode/binary, I1/binary>>),
                     State#state{stream = Stream1};
                 _ ->
@@ -1537,8 +1531,22 @@ cond_direct_jcc(State0, {{free, Reg} = RegTuple, '<', Val}) when
 % See jit:op_test_heap/4
 cond_direct_jcc(State0, {{free, Reg} = RegTuple, '(uint)>=', heap_slack_limit}) ->
     {if_block_free_reg(RegTuple, State0), jit_x86_64_asm:cmpq(?HEAP_SLACK_LIMIT, Reg), jae};
+% See jit:op_allocate/5. The comparison is signed: these are addresses of the user
+% space, which are positive.
+cond_direct_jcc(#state{regs = Regs0} = State0, {avail_heap_memory, '<', Bytes}) ->
+    Temp = first_avail(jit_regs:available_regs(Regs0)),
+    I1 = jit_x86_64_asm:leaq({-Bytes, ?E_REG}, Temp),
+    I2 = jit_x86_64_asm:cmpq(?HP_REG, Temp),
+    {State0#state{regs = jit_regs:invalidate_reg(Regs0, Temp)}, <<I1/binary, I2/binary>>, jl};
 cond_direct_jcc(_State0, _Cond) ->
     unsupported.
+
+%% A conditional jump to a known offset, relative to the jump
+jcc_to_offset(jnz, Offset) when Offset >= -126 andalso Offset =< 129 ->
+    jit_x86_64_asm:jnz(Offset);
+jcc_to_offset(JumpCC, Offset) ->
+    {_RelocOffset, Jcc} = jcc_rel32(JumpCC, Offset),
+    Jcc.
 
 jcc_rel32(jnz, Offset) -> jit_x86_64_asm:jnz_rel32(Offset);
 jcc_rel32(jl, Offset) -> jit_x86_64_asm:jl_rel32(Offset);
@@ -4652,6 +4660,23 @@ read_avail_heap_memory(
         Reg
     }.
 
+%% Same, less Bytes: lea copies and subtracts.
+-spec read_avail_heap_memory(state(), non_neg_integer()) -> {state(), x86_64_register()}.
+read_avail_heap_memory(State, 0) ->
+    read_avail_heap_memory(State);
+read_avail_heap_memory(
+    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State, Bytes
+) ->
+    Reg = first_avail(jit_regs:available_regs(Regs0)),
+    I1 = jit_x86_64_asm:leaq({-Bytes, ?E_REG}, Reg),
+    I2 = jit_x86_64_asm:subq(?HP_REG, Reg),
+    Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary>>),
+    Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
+    {
+        State#state{stream = Stream1, regs = jit_regs:alloc_reg(Regs1, reg_bit(Reg))},
+        Reg
+    }.
+
 %% Bump-allocate NWords terms from the context heap, returning a freshly
 %% allocated register holding the pointer to the first allocated word. The
 %% space is already reserved by the preceding test_heap/allocate (BEAM
@@ -4779,25 +4804,14 @@ call_only_or_schedule_next(
 
     case Labels of
         #{Label := LabelOffset} ->
-            % Label is already known, emit direct jmp with calculated offset
-            % jz is 2 bytes, jmp_rel32 is 5 bytes
-            JmpSize = 5,
-            I2 = jit_x86_64_asm:jz(JmpSize + 2),
-            I2Size = byte_size(I2),
-            % Calculate relative offset: target - current
-            RelOffset = LabelOffset - (Offset + I1Size + I2Size),
-            {_RewriteJMPOffset, I3} = jit_x86_64_asm:jmp_rel32(RelOffset),
-            Code = <<I1/binary, I2/binary, I3/binary>>,
-            Stream1 = StreamModule:append(Stream0, Code),
+            I2 = jcc_to_offset(jnz, LabelOffset - (Offset + I1Size)),
+            Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary>>),
             State1 = State0#state{stream = Stream1};
         _ ->
             % Label not yet known, emit placeholder and add relocation
-            {RewriteJMPOffset, I3} = jit_x86_64_asm:jmp_rel32(1),
-            I2 = jit_x86_64_asm:jz(byte_size(I3) + 2),
-            Sz = I1Size + byte_size(I2),
-            BrEntry = {Offset + Sz + RewriteJMPOffset, 32},
-            Code = <<I1/binary, I2/binary, I3/binary>>,
-            Stream1 = StreamModule:append(Stream0, Code),
+            {RelocOffset, I2} = jcc_rel32(jnz, 2),
+            BrEntry = {Offset + I1Size + RelocOffset, 32},
+            Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary>>),
             ExistingBrs = maps:get(Label, Branches, []),
             State1 = State0#state{
                 stream = Stream1,
