@@ -625,6 +625,10 @@ testb(Reg, Reg) when is_atom(Reg) ->
         16#84,
         (16#C0 bor (MODRM_RM bsl 3) bor MODRM_RM)
     >>;
+testb(Imm, {Offset, Base}) when ?IS_UINT8_T(Imm), is_atom(Base), ?IS_SINT32_T(Offset) ->
+    {REX_B, MODRM_RM} = x86_64_x_reg(Base),
+    % TEST r/m8, imm8: 0xF6 /0 ModRM imm8
+    <<(rex_opt(0, 0, 0, REX_B))/binary, 16#F6, (modrm_mem(0, MODRM_RM, Offset))/binary, Imm>>;
 testb(Imm, rax) when ?IS_UINT8_T(Imm); ?IS_SINT8_T(Imm) ->
     <<16#A8, Imm>>;
 testb(Imm, Reg) when ?IS_UINT8_T(Imm), is_atom(Reg); ?IS_SINT8_T(Imm), is_atom(Reg) ->

@@ -472,6 +472,44 @@ testb_test_() ->
         )
     ].
 
+testb_imm_mem_test_() ->
+    [
+        ?_assertAsmEqual(
+            <<16#F6, 16#00, 16#01>>, "testb $0x1,(%rax)", jit_x86_64_asm:testb(1, {0, rax})
+        ),
+        ?_assertAsmEqual(
+            <<16#F6, 16#46, 16#FE, 16#3F>>,
+            "testb $0x3f,-0x2(%rsi)",
+            jit_x86_64_asm:testb(16#3F, {-2, rsi})
+        ),
+        ?_assertAsmEqual(
+            <<16#41, 16#F6, 16#46, 16#58, 16#02>>,
+            "testb $0x2,0x58(%r14)",
+            jit_x86_64_asm:testb(2, {16#58, r14})
+        ),
+        ?_assertAsmEqual(
+            <<16#41, 16#F6, 16#86, 16#80, 16#00, 16#00, 16#00, 16#02>>,
+            "testb $0x2,0x80(%r14)",
+            jit_x86_64_asm:testb(2, {16#80, r14})
+        ),
+        ?_assertAsmEqual(
+            <<16#41, 16#F6, 16#07, 16#80>>,
+            "testb $0x80,(%r15)",
+            jit_x86_64_asm:testb(128, {0, r15})
+        ),
+        % r12 needs a SIB byte, and r13 a displacement
+        ?_assertAsmEqual(
+            <<16#41, 16#F6, 16#04, 16#24, 16#01>>,
+            "testb $0x1,(%r12)",
+            jit_x86_64_asm:testb(1, {0, r12})
+        ),
+        ?_assertAsmEqual(
+            <<16#41, 16#F6, 16#45, 16#00, 16#01>>,
+            "testb $0x1,0x0(%r13)",
+            jit_x86_64_asm:testb(1, {0, r13})
+        )
+    ].
+
 testb_imm_reg_test_() ->
     [
         % testb imm8, rax (no REX)

@@ -121,7 +121,7 @@
     heap_bump_alloc/2,
     allocate_frame_fast/2,
     term_from_float_inline/2,
-    supports_vm_reg_cond/0,
+    can_test_in_memory/1,
     decrement_reductions_and_maybe_schedule_next/2,
     call_or_schedule_next/3,
     call_only_or_schedule_next/3,
@@ -262,7 +262,10 @@
     | {{free, x86_64_register()}, '(uint)>=', heap_slack_limit}
     | {avail_heap_memory, '<', pos_integer()}
     | {maybe_free_x86_64_register(), '&', non_neg_integer(), '!=', integer()}
-    | {{free, x86_64_register()}, '==', {free, x86_64_register()}}.
+    | {{free, x86_64_register()}, '==', {free, x86_64_register()}}
+    %% See can_test_in_memory/1
+    | {vm_register(), '==' | '!=', integer()}
+    | {vm_register(), '&', non_neg_integer(), '!=', integer()}.
 
 -define(WORD_SIZE, 8).
 
@@ -346,6 +349,12 @@
 -define(IS_SINT32_T(X), is_integer(X) andalso X >= -16#80000000 andalso X < 16#80000000).
 -define(IS_UINT8_T(X), is_integer(X) andalso X >= 0 andalso X =< 255).
 -define(IS_UINT32_T(X), is_integer(X) andalso X >= 0 andalso X < 16#100000000).
+
+%% The operand of a condition is a VM register: see can_test_in_memory/1
+-define(IS_VM_REG(Kind), (Kind =:= x_reg orelse Kind =:= y_reg)).
+-define(IS_POINTER_TAG(Tag),
+    (Tag =:= ?TERM_PRIMARY_BOXED orelse Tag =:= ?TERM_PRIMARY_LIST)
+).
 
 -define(PARAMETER_REGS, [rdi, rsi, rdx, rcx, r8, r9]).
 
@@ -1427,13 +1436,18 @@ jump_to_label_cond(StateP, Cond, Label) ->
 %% (condition operands freed), the compare code and the conditional jump (jnz or
 %% jl) that is taken exactly when the condition holds. Non-fused shapes return
 %% `unsupported'.
+cond_direct_jcc(State0, {{VMReg, _} = Value, '&', Mask, '!=', Val}) when ?IS_VM_REG(VMReg) ->
+    {State1, Operand} = memory_operand(State0, Value),
+    cond_direct_jcc(State1, {Operand, '&', Mask, '!=', Val});
+cond_direct_jcc(State0, {{VMReg, _} = Value, Op, Val}) when ?IS_VM_REG(VMReg) ->
+    {State1, Operand} = memory_operand(State0, Value),
+    cond_direct_jcc(State1, {Operand, Op, Val});
+cond_direct_jcc(State0, {Operand, '&', ?TERM_PRIMARY_MASK, '!=', Tag}) when
+    ?IS_POINTER_TAG(Tag)
+->
+    {if_block_free_reg(Operand, State0), test_pointer_tag(Tag, Operand), jnz};
 cond_direct_jcc(State0, {RegOrTuple, '&', Mask, '!=', 0}) when ?IS_UINT8_T(Mask) ->
-    Reg =
-        case RegOrTuple of
-            {free, Reg0} -> Reg0;
-            RegOrTuple -> RegOrTuple
-        end,
-    I1 = jit_x86_64_asm:testb(Mask, Reg),
+    I1 = jit_x86_64_asm:testb(Mask, condition_operand(RegOrTuple)),
     State1 = if_block_free_reg(RegOrTuple, State0),
     {State1, I1, jnz};
 cond_direct_jcc(#state{regs = Regs0} = State0, {{free, Reg} = RegTuple, '&', Mask, '!=', Val}) when
@@ -1458,14 +1472,20 @@ cond_direct_jcc(#state{regs = Regs0} = State0, {Reg, '&', Mask, '!=', Val}) when
             {State0, <<I1/binary, I2/binary, I3/binary, I4/binary>>, jnz};
         Avail ->
             Temp = first_avail(Avail),
-            I1 = jit_x86_64_asm:movq(Reg, Temp),
-            I2 = jit_x86_64_asm:andb(Mask, Temp),
-            I3 = jit_x86_64_asm:cmpb(Val, Temp),
+            Code = test_masked_value(Reg, Mask, Val, Temp),
             Regs1 = jit_regs:invalidate_reg(Regs0, Temp),
-            {State0#state{regs = Regs1}, <<I1/binary, I2/binary, I3/binary>>, jnz}
+            {State0#state{regs = Regs1}, Code, jnz}
     end;
-cond_direct_jcc(State0, {{free, Reg} = RegTuple, '!=', 0}) ->
-    {if_block_free_reg(RegTuple, State0), jit_x86_64_asm:testq(Reg, Reg), jnz};
+cond_direct_jcc(State0, {Operand, Op, Val}) when
+    (Op =:= '==' orelse Op =:= '!=') andalso (is_integer(Val) orelse ?IS_GPR(Val))
+->
+    JumpCC =
+        case Op of
+            '==' -> jz;
+            '!=' -> jnz
+        end,
+    {State1, Code} = compare_equal(State0, condition_operand(Operand), Val),
+    {if_block_free_reg(Operand, State1), Code, JumpCC};
 cond_direct_jcc(State0, {{free, Reg} = RegTuple, '<', Val}) when
     Val =/= 0, ?IS_SINT32_T(Val)
 ->
@@ -1483,9 +1503,71 @@ cond_direct_jcc(#state{regs = Regs0} = State0, {avail_heap_memory, '<', Bytes}) 
 cond_direct_jcc(_State0, _Cond) ->
     unsupported.
 
+%% The operand of the instruction that tests or compares the operand of a condition:
+%% a register or, once memory_operand/2 has replaced a VM register, a place in memory.
+condition_operand({free, Reg}) -> Reg;
+condition_operand(Operand) -> Operand.
+
+%% What a condition can test instead of a VM register: the native register that is
+%% known to have the same value, or else its place in memory, which then has to be
+%% written.
+memory_operand(#state{regs = Regs} = State0, VMReg) ->
+    case jit_regs:find_reg_with_contents(Regs, VMReg) of
+        {ok, Reg} ->
+            {State0, Reg};
+        none ->
+            case VMReg of
+                {x_reg, X} -> {pending_clear_x(State0, X), ?X_REG(X)};
+                {y_reg, Y} -> {State0, {Y * ?WORD_SIZE, ?E_REG}}
+            end
+    end.
+
+%% The primary tag of a term is that of a list, of a boxed term or of an immediate.
+%% Each of the first two has a bit that is not set, and is set in both others. The
+%% flag of zero is not set if the term has another tag.
+test_pointer_tag(?TERM_PRIMARY_BOXED, Operand) ->
+    jit_x86_64_asm:testb(1, condition_operand(Operand));
+test_pointer_tag(?TERM_PRIMARY_LIST, Operand) ->
+    jit_x86_64_asm:testb(2, condition_operand(Operand)).
+
+%% Set the flag of zero if the bits Mask of Reg are Val, without changing Reg. If
+%% these are the lowest bits, the difference with Val has none of them.
+test_masked_value(Reg, Mask, Val, Temp) when Mask band (Mask + 1) =:= 0, Val =< Mask ->
+    I1 = jit_x86_64_asm:leaq({-Val, Reg}, Temp),
+    I2 = jit_x86_64_asm:testb(Mask, Temp),
+    <<I1/binary, I2/binary>>;
+test_masked_value(Reg, Mask, Val, Temp) ->
+    I1 = jit_x86_64_asm:movq(Reg, Temp),
+    I2 = jit_x86_64_asm:andb(Mask, Temp),
+    I3 = jit_x86_64_asm:cmpb(Val, Temp),
+    <<I1/binary, I2/binary, I3/binary>>.
+
+%% Set the flag of zero if Operand, a register or a place in memory, equals Val, an
+%% integer or a register
+compare_equal(State, Reg, 0) when is_atom(Reg) ->
+    {State, jit_x86_64_asm:testq(Reg, Reg)};
+compare_equal(State, Operand, Val) when ?IS_SINT32_T(Val) orelse ?IS_GPR(Val) ->
+    {State, jit_x86_64_asm:cmpq(Val, Operand)};
+compare_equal(#state{regs = Regs0} = State, {_Offset, _Base} = Operand, Val) ->
+    Temp = first_avail(jit_regs:available_regs(Regs0)),
+    I1 = jit_x86_64_asm:movabsq(Val, Temp),
+    I2 = jit_x86_64_asm:cmpq(Operand, Temp),
+    Regs1 = jit_regs:set_contents(Regs0, Temp, {imm, Val}),
+    {State#state{regs = Regs1}, <<I1/binary, I2/binary>>};
+compare_equal(#state{regs = Regs0} = State, Reg, Val) ->
+    %% The register can be available, if it is only known to have the value of a VM
+    %% register
+    Temp = first_avail(jit_regs:available_regs(Regs0) band (bnot reg_bit(Reg))),
+    I1 = jit_x86_64_asm:movabsq(Val, Temp),
+    I2 = jit_x86_64_asm:cmpq(Temp, Reg),
+    Regs1 = jit_regs:set_contents(Regs0, Temp, {imm, Val}),
+    {State#state{regs = Regs1}, <<I1/binary, I2/binary>>}.
+
 %% A conditional jump to a known offset, relative to the jump
 jcc_to_offset(jnz, Offset) when Offset >= -126 andalso Offset =< 129 ->
     jit_x86_64_asm:jnz(Offset);
+jcc_to_offset(jz, Offset) when Offset >= -126 andalso Offset =< 129 ->
+    jit_x86_64_asm:jz(Offset);
 jcc_to_offset(JumpCC, Offset) ->
     {_RelocOffset, Jcc} = jcc_rel32(JumpCC, Offset),
     Jcc.
@@ -1526,6 +1608,20 @@ return_to_caller(StateP) ->
         branches = maps:update_with(StubRef, fun(L) -> [BrEntry | L] end, [BrEntry], Branches),
         regs = jit_regs:set_masks(jit_regs:unreachable(Regs0), ?AVAILABLE_REGS_MASK, 0)
     }.
+
+%%-----------------------------------------------------------------------------
+%% @doc Whether a condition can name this value rather than a copy of it in a native
+%% register, to compare it with an integer or to test some of its bits: the condition
+%% then reads it in memory, unless a native register is known to have it.
+%% This is for a value that is not read again: otherwise it is better loaded once.
+%% @end
+%% @param Value the value to test
+%% @return whether the condition can name it
+%%-----------------------------------------------------------------------------
+-spec can_test_in_memory(value()) -> boolean().
+can_test_in_memory({x_reg, X}) when is_integer(X), X < ?MAX_REG -> true;
+can_test_in_memory({y_reg, _Y}) -> true;
+can_test_in_memory(_Value) -> false.
 
 %%-----------------------------------------------------------------------------
 %% @doc Emit an if block, i.e. emit a test of a condition and conditionnally
@@ -1832,27 +1928,20 @@ if_block_cond0(State0, {'(int)', RegOrTuple, '==', 0}) ->
     {RelocJNZOffset, I2} = jit_x86_64_asm:jnz_rel8(1),
     State1 = if_block_free_reg(RegOrTuple, State0),
     {State1, <<I1/binary, I2/binary>>, byte_size(I1) + RelocJNZOffset};
-if_block_cond0(#state{regs = Regs0} = State0, {{x_reg, X}, Op, Val}) when
-    (Op =:= '!=' orelse Op =:= '=='), X < ?MAX_REG, ?IS_SINT32_T(Val)
+if_block_cond0(State0, {{VMReg, _} = Value, Op, Val}) when
+    ?IS_VM_REG(VMReg), Op =:= '!=' orelse Op =:= '=='
 ->
-    %% Compare an x register against an immediate. When the register is
-    %% cached in a native register compare that; otherwise fuse the load into
-    %% a memory-operand compare (cmp imm, x_reg slot), saving an instruction
-    %% and a temporary.
-    case jit_regs:find_reg_with_contents(Regs0, {x_reg, X}) of
-        {ok, CachedReg} ->
-            if_block_cond0(State0, {CachedReg, Op, Val});
-        none ->
-            %% Memory-operand compare reads ctx->x[X]: keep its pending store.
-            State1 = pending_clear_x(State0, X),
-            I1 = jit_x86_64_asm:cmpq(Val, ?X_REG(X)),
-            {RelocOffset, I2} =
-                case Op of
-                    '!=' -> jit_x86_64_asm:jz_rel8(1);
-                    '==' -> jit_x86_64_asm:jnz_rel8(1)
-                end,
-            {State1, <<I1/binary, I2/binary>>, byte_size(I1) + RelocOffset}
-    end;
+    {State1, Operand} = memory_operand(State0, Value),
+    {State2, I1} = compare_equal(State1, Operand, Val),
+    {RelocOffset, I2} =
+        case Op of
+            '!=' -> jit_x86_64_asm:jz_rel8(1);
+            '==' -> jit_x86_64_asm:jnz_rel8(1)
+        end,
+    {State2, <<I1/binary, I2/binary>>, byte_size(I1) + RelocOffset};
+if_block_cond0(State0, {{VMReg, _} = Value, '&', Mask, '!=', Val}) when ?IS_VM_REG(VMReg) ->
+    {State1, Operand} = memory_operand(State0, Value),
+    if_block_cond0(State1, {Operand, '&', Mask, '!=', Val});
 if_block_cond0(State0, {RegOrTuple, '!=', 0}) ->
     Reg =
         case RegOrTuple of
@@ -2007,13 +2096,15 @@ if_block_cond0(
     {RelocJZOffset, I2} = jit_x86_64_asm:jz_rel8(1),
     State1 = if_block_free_reg(RegOrTuple, State0),
     {State1, <<I1/binary, I2/binary>>, byte_size(I1) + RelocJZOffset};
+if_block_cond0(State0, {Operand, '&', ?TERM_PRIMARY_MASK, '!=', Tag}) when
+    ?IS_POINTER_TAG(Tag)
+->
+    I1 = test_pointer_tag(Tag, Operand),
+    {RelocJZOffset, I2} = jit_x86_64_asm:jz_rel32(1),
+    State1 = if_block_free_reg(Operand, State0),
+    {State1, <<I1/binary, I2/binary>>, byte_size(I1) + RelocJZOffset};
 if_block_cond0(State0, {RegOrTuple, '&', Mask, '!=', 0}) when ?IS_UINT8_T(Mask) ->
-    Reg =
-        case RegOrTuple of
-            {free, Reg0} -> Reg0;
-            RegOrTuple -> RegOrTuple
-        end,
-    I1 = jit_x86_64_asm:testb(Mask, Reg),
+    I1 = jit_x86_64_asm:testb(Mask, condition_operand(RegOrTuple)),
     %% rel32: this condition guards the bignum fallback in the inline-arith fast
     %% paths, whose block exceeds the rel8 +127 range (see cond_skip_disp_width).
     {RelocJZOffset, I2} = jit_x86_64_asm:jz_rel32(1),
@@ -2048,19 +2139,22 @@ if_block_cond0(#state{regs = Regs0} = State0, {Reg, '&', Mask, '!=', Val}) when 
             };
         Avail ->
             Temp = first_avail(Avail),
-            I1 = jit_x86_64_asm:movq(Reg, Temp),
-            I2 = jit_x86_64_asm:andb(Mask, Temp),
-            I3 = jit_x86_64_asm:cmpb(Val, Temp),
-            {RelocJZOffset, I4} = jit_x86_64_asm:jz_rel32(1),
+            I1 = test_masked_value(Reg, Mask, Val, Temp),
+            {RelocJZOffset, I2} = jit_x86_64_asm:jz_rel32(1),
             Regs1 = jit_regs:invalidate_reg(Regs0, Temp),
             {
                 State0#state{regs = Regs1},
-                <<I1/binary, I2/binary, I3/binary, I4/binary>>,
-                byte_size(I1) + byte_size(I2) + byte_size(I3) + RelocJZOffset
+                <<I1/binary, I2/binary>>,
+                byte_size(I1) + RelocJZOffset
             }
     end.
 
--spec if_block_free_reg(x86_64_register() | {free, x86_64_register()}, state()) -> state().
+%% A place in memory is not to be freed: see memory_operand/2.
+-spec if_block_free_reg(
+    x86_64_register() | {free, x86_64_register()} | {integer(), atom()}, state()
+) -> state().
+if_block_free_reg({Offset, _Base}, State0) when is_integer(Offset) ->
+    State0;
 if_block_free_reg({free, Reg}, #state{regs = Regs0} = State0) ->
     Bit = reg_bit(Reg),
     State0#state{
@@ -4528,12 +4622,6 @@ term_from_float_inline(
         State0#state{stream = Stream1, regs = jit_regs:alloc_reg(Regs1, reg_bit(HpReg))},
         HpReg
     }.
-
-%% This backend accepts {{x_reg, X}, '!=' | '==', Imm} if_block conditions
-%% (fused memory-operand compare).
--spec supports_vm_reg_cond() -> true.
-supports_vm_reg_cond() ->
-    true.
 
 -spec read_avail_heap_memory(state()) -> {state(), x86_64_register()}.
 read_avail_heap_memory(

@@ -1183,7 +1183,7 @@ emit_pass(<<?OP_IS_NIL, Rest0/binary>>, MMod, MSt0, State0) ->
     %% Test the value where it already lives when the backend can: copying it
     %% into a scratch first only to compare it leaves the copy dead, since a
     %% compare does not write its operand.
-    {MSt2, Op, Own} = test_operand(MMod, MSt1, Arg1),
+    {MSt2, Op, Own} = single_test_operand(MMod, MSt1, Arg1),
     MSt3 = cond_jump_to_label(
         {test_operand_arg(Op, Own), '!=', ?TERM_NIL}, Label, MMod, MSt2
     ),
@@ -1213,7 +1213,7 @@ emit_pass(<<?OP_IS_LIST, Rest0/binary>>, MMod, MSt0, State0) ->
     {Label, Rest1} = decode_label(Rest0),
     {MSt1, Arg1, Rest2} = decode_compact_term(Rest1, MMod, MSt0, State0),
     ?TRACE("OP_IS_LIST ~p, ~p\n", [Label, Arg1]),
-    {MSt2, Op, Own} = test_operand(MMod, MSt1, Arg1),
+    {MSt2, Op, Own} = single_test_operand(MMod, MSt1, Arg1),
     MSt3 = cond_jump_to_label(
         {'and', [
             {Op, '!=', ?TERM_NIL},
@@ -1231,7 +1231,7 @@ emit_pass(<<?OP_IS_NONEMPTY_LIST, Rest0/binary>>, MMod, MSt0, State0) ->
     {Label, Rest1} = decode_label(Rest0),
     {MSt1, Arg1, Rest2} = decode_compact_term(Rest1, MMod, MSt0, State0),
     ?TRACE("OP_IS_NONEMPTY_LIST ~p, ~p\n", [Label, Arg1]),
-    {MSt2, Op, Own} = test_operand(MMod, MSt1, Arg1),
+    {MSt2, Op, Own} = single_test_operand(MMod, MSt1, Arg1),
     MSt3 = cond_jump_to_label(
         {test_operand_arg(Op, Own), '&', ?TERM_PRIMARY_MASK, '!=', ?TERM_PRIMARY_LIST},
         Label,
@@ -7538,7 +7538,7 @@ op_is_eq_exact(MMod, MSt0, Label, Arg1, Arg2) when is_integer(Arg2) ->
     %% can never appear in a boxed/list pointer word, and boxed integers
     %% are normalized so a bignum is never =:= to a small literal.
     %% The compare only reads Arg1, so name it where it already lives.
-    {MSt1, Op, Own} = test_operand(MMod, MSt0, unwrap_typed(Arg1)),
+    {MSt1, Op, Own} = single_test_operand(MMod, MSt0, unwrap_typed(Arg1)),
     cond_jump_to_label({test_operand_arg(Op, Own), '!=', Arg2}, Label, MMod, MSt1);
 op_is_eq_exact(MMod, MSt0, Label, Arg1, Arg2) ->
     %% Either operand's type proves it is a non-boxed immediate (see
@@ -7875,7 +7875,7 @@ op_is_not_eq_exact(
 %% with the literal as the second argument.
 op_is_not_eq_exact(MMod, MSt0, Label, Arg1, Arg2) when is_integer(Arg2) ->
     %% Single tagged cmp is exact for any Arg1: see op_is_eq_exact.
-    {MSt1, Op, Own} = test_operand(MMod, MSt0, unwrap_typed(Arg1)),
+    {MSt1, Op, Own} = single_test_operand(MMod, MSt0, unwrap_typed(Arg1)),
     cond_jump_to_label({test_operand_arg(Op, Own), '==', Arg2}, Label, MMod, MSt1);
 op_is_not_eq_exact(MMod, MSt0, Label, Arg1, Arg2) ->
     %% Immediate-typed operand: single native word compare (see op_is_eq_exact).
@@ -8562,6 +8562,19 @@ test_operand(MMod, MSt0, Value0) ->
         false ->
             {MSt1, Reg} = MMod:move_to_native_register(MSt0, Value0),
             {MSt1, Reg, owned}
+    end.
+
+%% Same as test_operand/3 for a value that nothing reads after the condition, which
+%% only compares it with an integer or tests its primary tag. A backend that keeps VM
+%% registers in memory can do it there, but would load a value that is read again.
+single_test_operand(MMod, MSt, Value0) ->
+    Value = unwrap_typed(Value0),
+    case
+        erlang:function_exported(MMod, can_test_in_memory, 1) andalso
+            MMod:can_test_in_memory(Value)
+    of
+        true -> {MSt, Value, borrowed};
+        false -> test_operand(MMod, MSt, Value0)
     end.
 
 %% Same as test_operand/3, but a native register is copied: the caller still uses

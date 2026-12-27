@@ -322,17 +322,16 @@ term_to_int_verify_is_match_state_typed_optimization_x86_64_test() ->
     % and the tag-test's conditional jump to the fail label is fused into a
     % single jne rel32:
     % 15c:	4d 8b 5e 60          	mov    0x60(%r14),%r11
-    % 160:	4d 89 da             	mov    %r11,%r10
-    % 163:	41 80 e2 0f          	and    $0xf,%r10b
-    % 167:	41 80 fa 0f          	cmp    $0xf,%r10b
-    % 16b:	0f 85 xx xx xx xx    	jne    <fail>
-    % 171:	49 c1 fb 04          	sar    $0x4,%r11
+    % 160:	4d 8d 53 f1          	lea    -0xf(%r11),%r10
+    % 164:	41 f6 c2 0f          	test   $0xf,%r10b
+    % 168:	0f 85 xx xx xx xx    	jne    <fail>
+    % 16e:	49 c1 fb 04          	sar    $0x4,%r11
     ?assertMatch(
         {_, _},
         binary:match(
             CompiledCode,
-            <<16#4d, 16#8b, 16#5e, 16#60, 16#4d, 16#89, 16#da, 16#41, 16#80, 16#e2, 16#0f, 16#41,
-                16#80, 16#fa, 16#0f, 16#0f, 16#85>>
+            <<16#4d, 16#8b, 16#5e, 16#60, 16#4d, 16#8d, 16#53, 16#f1, 16#41, 16#f6, 16#c2, 16#0f,
+                16#0f, 16#85>>
         )
     ),
     % the untag is an arithmetic shift (sar), not a logical one (shr)
@@ -3470,6 +3469,185 @@ update_record_copy_x86_64() ->
         "  3a:	0f 1f 40 00          	nopl   0x0(%rax)"
     >>.
 
+%% Tests of a value where it is: in memory, for x0, x15 and y1, or in the native register
+%% that has it after a move. The address of x17 has to be read first, so x17 is loaded.
+%% is_nil, is_nonempty_list, is_list, is_eq_exact and is_ne_exact with the integer 1, that
+%% all jump to {f,1}.
+-define(TESTS_IN_PLACE(Value),
+    <<?OP_IS_NIL, 21, Value/binary, ?OP_IS_NONEMPTY_LIST, 21, Value/binary, ?OP_IS_LIST, 21,
+        Value/binary, ?OP_IS_EQ_EXACT, 21, Value/binary, 16#11, ?OP_IS_NOT_EQ_EXACT, 21,
+        Value/binary, 16#11>>
+).
+
+tests_in_place_dump_test_() ->
+    [
+        {Name, fun() ->
+            ?assertStream(
+                x86_64, Dump, function_code(jit_x86_64, <<Body/binary, 19>>, {16#14c, End})
+            )
+        end}
+     || {Name, Body, End, Dump} <- [
+            {"x0", ?TESTS_IN_PLACE(<<16#03>>), 16#17c, tests_in_place_x0()},
+            {"x15", ?TESTS_IN_PLACE(<<16#F3>>), 16#18e, tests_in_place_x15()},
+            {"y1", ?TESTS_IN_PLACE(<<16#14>>), 16#17c, tests_in_place_y1()},
+            {"x17", ?TESTS_IN_PLACE(<<16#0B, 17>>), 16#1de, tests_in_place_x17()},
+            % move x0 to y1, and y1 to y2
+            {"x0, known", <<?OP_MOVE, 16#03, 16#14, (?TESTS_IN_PLACE(<<16#03>>))/binary>>, 16#17a,
+                tests_in_place_known_x0()},
+            {"y1, known", <<?OP_MOVE, 16#14, 16#24, (?TESTS_IN_PLACE(<<16#14>>))/binary>>, 16#17a,
+                tests_in_place_known_y1()}
+        ]
+    ].
+
+tests_in_place_x0() ->
+    <<
+        "   0:	49 83 7e 58 3b       	cmpq   $0x3b,0x58(%r14)\n"
+        "   5:	75 d2                	jne    0xffffffffffffffd9\n"
+        "   7:	41 f6 46 58 02       	testb  $0x2,0x58(%r14)\n"
+        "   c:	75 cb                	jne    0xffffffffffffffd9\n"
+        "   e:	49 83 7e 58 3b       	cmpq   $0x3b,0x58(%r14)\n"
+        "  13:	74 0d                	je     0x22\n"
+        "  15:	41 f6 46 58 02       	testb  $0x2,0x58(%r14)\n"
+        "  1a:	0f 84 02 00 00 00    	je     0x22\n"
+        "  20:	eb b7                	jmp    0xffffffffffffffd9\n"
+        "  22:	49 83 7e 58 1f       	cmpq   $0x1f,0x58(%r14)\n"
+        "  27:	75 b0                	jne    0xffffffffffffffd9\n"
+        "  29:	49 83 7e 58 1f       	cmpq   $0x1f,0x58(%r14)\n"
+        "  2e:	74 a9                	je     0xffffffffffffffd9"
+    >>.
+
+tests_in_place_x15() ->
+    <<
+        "   0:	49 83 be d0 00 00 00 3b 	cmpq   $0x3b,0xd0(%r14)\n"
+        "   8:	75 cf                	jne    0xffffffffffffffd9\n"
+        "   a:	41 f6 86 d0 00 00 00 02 	testb  $0x2,0xd0(%r14)\n"
+        "  12:	75 c5                	jne    0xffffffffffffffd9\n"
+        "  14:	49 83 be d0 00 00 00 3b 	cmpq   $0x3b,0xd0(%r14)\n"
+        "  1c:	74 10                	je     0x2e\n"
+        "  1e:	41 f6 86 d0 00 00 00 02 	testb  $0x2,0xd0(%r14)\n"
+        "  26:	0f 84 02 00 00 00    	je     0x2e\n"
+        "  2c:	eb ab                	jmp    0xffffffffffffffd9\n"
+        "  2e:	49 83 be d0 00 00 00 1f 	cmpq   $0x1f,0xd0(%r14)\n"
+        "  36:	75 a1                	jne    0xffffffffffffffd9\n"
+        "  38:	49 83 be d0 00 00 00 1f 	cmpq   $0x1f,0xd0(%r14)\n"
+        "  40:	74 97                	je     0xffffffffffffffd9"
+    >>.
+
+tests_in_place_y1() ->
+    <<
+        "   0:	49 83 7f 08 3b       	cmpq   $0x3b,0x8(%r15)\n"
+        "   5:	75 d2                	jne    0xffffffffffffffd9\n"
+        "   7:	41 f6 47 08 02       	testb  $0x2,0x8(%r15)\n"
+        "   c:	75 cb                	jne    0xffffffffffffffd9\n"
+        "   e:	49 83 7f 08 3b       	cmpq   $0x3b,0x8(%r15)\n"
+        "  13:	74 0d                	je     0x22\n"
+        "  15:	41 f6 47 08 02       	testb  $0x2,0x8(%r15)\n"
+        "  1a:	0f 84 02 00 00 00    	je     0x22\n"
+        "  20:	eb b7                	jmp    0xffffffffffffffd9\n"
+        "  22:	49 83 7f 08 1f       	cmpq   $0x1f,0x8(%r15)\n"
+        "  27:	75 b0                	jne    0xffffffffffffffd9\n"
+        "  29:	49 83 7f 08 1f       	cmpq   $0x1f,0x8(%r15)\n"
+        "  2e:	74 a9                	je     0xffffffffffffffd9"
+    >>.
+
+tests_in_place_x17() ->
+    <<
+        "   0:	50                   	push   %rax\n"
+        "   1:	bf 11 00 00 00       	mov    $0x11,%edi\n"
+        "   6:	48 8b 83 90 00 00 00 	mov    0x90(%rbx),%rax\n"
+        "   d:	ff d0                	call   *%rax\n"
+        "   f:	41 5b                	pop    %r11\n"
+        "  11:	48 8b 00             	mov    (%rax),%rax\n"
+        "  14:	48 83 f8 3b          	cmp    $0x3b,%rax\n"
+        "  18:	75 bf                	jne    0xffffffffffffffd9\n"
+        "  1a:	50                   	push   %rax\n"
+        "  1b:	bf 11 00 00 00       	mov    $0x11,%edi\n"
+        "  20:	48 8b 83 90 00 00 00 	mov    0x90(%rbx),%rax\n"
+        "  27:	ff d0                	call   *%rax\n"
+        "  29:	41 5b                	pop    %r11\n"
+        "  2b:	48 8b 00             	mov    (%rax),%rax\n"
+        "  2e:	a8 02                	test   $0x2,%al\n"
+        "  30:	75 a7                	jne    0xffffffffffffffd9\n"
+        "  32:	50                   	push   %rax\n"
+        "  33:	bf 11 00 00 00       	mov    $0x11,%edi\n"
+        "  38:	48 8b 83 90 00 00 00 	mov    0x90(%rbx),%rax\n"
+        "  3f:	ff d0                	call   *%rax\n"
+        "  41:	41 5b                	pop    %r11\n"
+        "  43:	48 8b 00             	mov    (%rax),%rax\n"
+        "  46:	48 83 f8 3b          	cmp    $0x3b,%rax\n"
+        "  4a:	74 0a                	je     0x56\n"
+        "  4c:	a8 02                	test   $0x2,%al\n"
+        "  4e:	0f 84 02 00 00 00    	je     0x56\n"
+        "  54:	eb 83                	jmp    0xffffffffffffffd9\n"
+        "  56:	50                   	push   %rax\n"
+        "  57:	bf 11 00 00 00       	mov    $0x11,%edi\n"
+        "  5c:	48 8b 83 90 00 00 00 	mov    0x90(%rbx),%rax\n"
+        "  63:	ff d0                	call   *%rax\n"
+        "  65:	41 5b                	pop    %r11\n"
+        "  67:	48 8b 00             	mov    (%rax),%rax\n"
+        "  6a:	48 83 f8 1f          	cmp    $0x1f,%rax\n"
+        "  6e:	0f 85 65 ff ff ff    	jne    0xffffffffffffffd9\n"
+        "  74:	50                   	push   %rax\n"
+        "  75:	bf 11 00 00 00       	mov    $0x11,%edi\n"
+        "  7a:	48 8b 83 90 00 00 00 	mov    0x90(%rbx),%rax\n"
+        "  81:	ff d0                	call   *%rax\n"
+        "  83:	41 5b                	pop    %r11\n"
+        "  85:	48 8b 00             	mov    (%rax),%rax\n"
+        "  88:	48 83 f8 1f          	cmp    $0x1f,%rax\n"
+        "  8c:	0f 84 47 ff ff ff    	je     0xffffffffffffffd9"
+    >>.
+
+tests_in_place_known_x0() ->
+    <<
+        "   0:	49 8b 46 58          	mov    0x58(%r14),%rax\n"
+        "   4:	49 89 47 08          	mov    %rax,0x8(%r15)\n"
+        "   8:	48 83 f8 3b          	cmp    $0x3b,%rax\n"
+        "   c:	75 cb                	jne    0xffffffffffffffd9\n"
+        "   e:	a8 02                	test   $0x2,%al\n"
+        "  10:	75 c7                	jne    0xffffffffffffffd9\n"
+        "  12:	48 83 f8 3b          	cmp    $0x3b,%rax\n"
+        "  16:	74 0a                	je     0x22\n"
+        "  18:	a8 02                	test   $0x2,%al\n"
+        "  1a:	0f 84 02 00 00 00    	je     0x22\n"
+        "  20:	eb b7                	jmp    0xffffffffffffffd9\n"
+        "  22:	48 83 f8 1f          	cmp    $0x1f,%rax\n"
+        "  26:	75 b1                	jne    0xffffffffffffffd9\n"
+        "  28:	48 83 f8 1f          	cmp    $0x1f,%rax\n"
+        "  2c:	74 ab                	je     0xffffffffffffffd9"
+    >>.
+
+tests_in_place_known_y1() ->
+    <<
+        "   0:	49 8b 47 08          	mov    0x8(%r15),%rax\n"
+        "   4:	49 89 47 10          	mov    %rax,0x10(%r15)\n"
+        "   8:	48 83 f8 3b          	cmp    $0x3b,%rax\n"
+        "   c:	75 cb                	jne    0xffffffffffffffd9\n"
+        "   e:	a8 02                	test   $0x2,%al\n"
+        "  10:	75 c7                	jne    0xffffffffffffffd9\n"
+        "  12:	48 83 f8 3b          	cmp    $0x3b,%rax\n"
+        "  16:	74 0a                	je     0x22\n"
+        "  18:	a8 02                	test   $0x2,%al\n"
+        "  1a:	0f 84 02 00 00 00    	je     0x22\n"
+        "  20:	eb b7                	jmp    0xffffffffffffffd9\n"
+        "  22:	48 83 f8 1f          	cmp    $0x1f,%rax\n"
+        "  26:	75 b1                	jne    0xffffffffffffffd9\n"
+        "  28:	48 83 f8 1f          	cmp    $0x1f,%rax\n"
+        "  2c:	74 ab                	je     0xffffffffffffffd9"
+    >>.
+
+%% The same code is made at run time, by every backend.
+tests_in_place_in_place_test_() ->
+    [
+        in_place_tests(<<Body/binary, 19>>)
+     || Value <- [<<16#03>>, <<16#F3>>, <<16#14>>, <<16#0B, 17>>],
+        Tests <- [?TESTS_IN_PLACE(Value)],
+        Body <- [
+            Tests,
+            <<?OP_MOVE, Value/binary, 16#24, Tests/binary>>,
+            <<Tests/binary, ?OP_MOVE, Value/binary, 16#24>>
+        ]
+    ].
+
 %% is_eq_exact {f,1} {x,0} {atom,1} and is_ne_exact {f,1} {x,1} {atom,1}: the type of
 %% the registers is not known, but an atom is only equal to the same word.
 exact_compare_atom_dump_test_() ->
@@ -3487,7 +3665,7 @@ exact_compare_atom_dump_test_() ->
      || {Backend, Arch, Range, Dump} <- [
             {jit_aarch64, aarch64, {16#174, 16#198}, exact_compare_atom_aarch64()},
             {jit_arm32, arm32, {16#38, 16#60}, exact_compare_atom_arm32()},
-            {jit_x86_64, x86_64, {16#14c, 16#180}, exact_compare_atom_x86_64()}
+            {jit_x86_64, x86_64, {16#14c, 16#17c}, exact_compare_atom_x86_64()}
         ]
     ].
 
@@ -3523,17 +3701,15 @@ exact_compare_atom_x86_64() ->
         "   0:	8b 05 02 3e ff ff    	mov    -0xc1fe(%rip),%eax        # 0xffffffffffff3e08\n"
         "   6:	4d 8b 5e 58          	mov    0x58(%r14),%r11\n"
         "   a:	49 39 c3             	cmp    %rax,%r11\n"
-        "   d:	74 02                	je     0x11\n"
-        "   f:	eb c8                	jmp    0xffffffffffffffd9\n"
-        "  11:	8b 05 f1 3d ff ff    	mov    -0xc20f(%rip),%eax        # 0xffffffffffff3e08\n"
-        "  17:	4d 8b 5e 60          	mov    0x60(%r14),%r11\n"
-        "  1b:	49 39 c3             	cmp    %rax,%r11\n"
-        "  1e:	75 02                	jne    0x22\n"
-        "  20:	eb b7                	jmp    0xffffffffffffffd9\n"
-        "  22:	49 8b 86 e0 00 00 00 	mov    0xe0(%r14),%rax\n"
-        "  29:	48 85 c0             	test   %rax,%rax\n"
-        "  2c:	0f 8c 0d 00 00 00    	jl     0x3f\n"
-        "  32:	ff e0                	jmp    *%rax"
+        "   d:	75 ca                	jne    0xffffffffffffffd9\n"
+        "   f:	8b 05 f3 3d ff ff    	mov    -0xc20d(%rip),%eax\n"
+        "  15:	4d 8b 5e 60          	mov    0x60(%r14),%r11\n"
+        "  19:	49 39 c3             	cmp    %rax,%r11\n"
+        "  1c:	74 bb                	je     0xffffffffffffffd9\n"
+        "  1e:	49 8b 86 e0 00 00 00 	mov    0xe0(%r14),%rax\n"
+        "  25:	48 85 c0             	test   %rax,%rax\n"
+        "  28:	0f 8c 0d 00 00 00    	jl     0x3b\n"
+        "  2e:	ff e0                	jmp    *%rax"
     >>.
 
 %% is_tagged_tuple {f,1} {x,0} 3 {atom,1} and select_tuple_arity {x,1} {f,1} with the
@@ -3555,7 +3731,7 @@ tuple_header_dump_test_() ->
      || {Backend, Arch, Range, Dump} <- [
             {jit_aarch64, aarch64, {16#174, 16#1b4}, tuple_header_aarch64()},
             {jit_arm32, arm32, {16#38, 16#80}, tuple_header_arm32()},
-            {jit_x86_64, x86_64, {16#14c, 16#1b4}, tuple_header_x86_64()}
+            {jit_x86_64, x86_64, {16#14c, 16#1a3}, tuple_header_x86_64()}
         ]
     ].
 
@@ -3604,34 +3780,28 @@ tuple_header_arm32() ->
 tuple_header_x86_64() ->
     <<
         "   0:	49 8b 46 58          	mov    0x58(%r14),%rax\n"
-        "   4:	49 89 c3             	mov    %rax,%r11\n"
-        "   7:	41 80 e3 03          	and    $0x3,%r11b\n"
-        "   b:	41 80 fb 02          	cmp    $0x2,%r11b\n"
-        "   f:	75 c8                	jne    0xffffffffffffffd9\n"
-        "  11:	48 83 e0 fc          	and    $0xfffffffffffffffc,%rax\n"
-        "  15:	4c 8b 18             	mov    (%rax),%r11\n"
-        "  18:	49 81 fb c0 00 00 00 	cmp    $0xc0,%r11\n"
-        "  1f:	74 02                	je     0x23\n"
-        "  21:	eb b6                	jmp    0xffffffffffffffd9\n"
-        "  23:	48 8b 40 08          	mov    0x8(%rax),%rax\n"
-        "  27:	44 8b 1d da 3d ff ff 	mov    -0xc226(%rip),%r11d        # 0xffffffffffff3e08\n"
-        "  2e:	4c 39 d8             	cmp    %r11,%rax\n"
-        "  31:	74 02                	je     0x35\n"
-        "  33:	eb a4                	jmp    0xffffffffffffffd9\n"
-        "  35:	49 8b 46 60          	mov    0x60(%r14),%rax\n"
-        "  39:	48 83 e0 fc          	and    $0xfffffffffffffffc,%rax\n"
-        "  3d:	48 8b 00             	mov    (%rax),%rax\n"
-        "  40:	48 3d 80 00 00 00    	cmp    $0x80,%rax\n"
-        "  46:	75 02                	jne    0x4a\n"
-        "  48:	eb 8f                	jmp    0xffffffffffffffd9\n"
-        "  4a:	48 3d c0 00 00 00    	cmp    $0xc0,%rax\n"
-        "  50:	75 02                	jne    0x54\n"
-        "  52:	eb 85                	jmp    0xffffffffffffffd9\n"
-        "  54:	eb 83                	jmp    0xffffffffffffffd9\n"
-        "  56:	49 8b 86 e0 00 00 00 	mov    0xe0(%r14),%rax\n"
-        "  5d:	48 85 c0             	test   %rax,%rax\n"
-        "  60:	0f 8c 0d 00 00 00    	jl     0x73\n"
-        "  66:	ff e0                	jmp    *%rax"
+        "   4:	a8 01                	test   $0x1,%al\n"
+        "   6:	75 d1                	jne    0xffffffffffffffd9\n"
+        "   8:	48 83 e0 fc          	and    $0xfffffffffffffffc,%rax\n"
+        "   c:	4c 8b 18             	mov    (%rax),%r11\n"
+        "   f:	49 81 fb c0 00 00 00 	cmp    $0xc0,%r11\n"
+        "  16:	75 c1                	jne    0xffffffffffffffd9\n"
+        "  18:	48 8b 40 08          	mov    0x8(%rax),%rax\n"
+        "  1c:	44 8b 1d e5 3d ff ff 	mov    -0xc21b(%rip),%r11d\n"
+        "  23:	4c 39 d8             	cmp    %r11,%rax\n"
+        "  26:	75 b1                	jne    0xffffffffffffffd9\n"
+        "  28:	49 8b 46 60          	mov    0x60(%r14),%rax\n"
+        "  2c:	48 83 e0 fc          	and    $0xfffffffffffffffc,%rax\n"
+        "  30:	48 8b 00             	mov    (%rax),%rax\n"
+        "  33:	48 3d 80 00 00 00    	cmp    $0x80,%rax\n"
+        "  39:	74 9e                	je     0xffffffffffffffd9\n"
+        "  3b:	48 3d c0 00 00 00    	cmp    $0xc0,%rax\n"
+        "  41:	74 96                	je     0xffffffffffffffd9\n"
+        "  43:	eb 94                	jmp    0xffffffffffffffd9\n"
+        "  45:	49 8b 86 e0 00 00 00 	mov    0xe0(%r14),%rax\n"
+        "  4c:	48 85 c0             	test   %rax,%rax\n"
+        "  4f:	0f 8c 0d 00 00 00    	jl     0x62\n"
+        "  55:	ff e0                	jmp    *%rax"
     >>.
 
 %% is_ge {f,1} {tr,{x,0},integer} {integer,3} and is_ge {f,1} {integer,3} {tr,{x,1},integer}:
@@ -3649,7 +3819,7 @@ integer_and_literal_dump_test_() ->
      || {Backend, Arch, Range, Dump} <- [
             {jit_aarch64, aarch64, {16#174, 16#1cc}, integer_and_literal_aarch64()},
             {jit_arm32, arm32, {16#38, 16#98}, integer_and_literal_arm32()},
-            {jit_x86_64, x86_64, {16#14c, 16#1c2}, integer_and_literal_x86_64()}
+            {jit_x86_64, x86_64, {16#14c, 16#1b5}, integer_and_literal_x86_64()}
         ]
     ].
 
@@ -3710,37 +3880,33 @@ integer_and_literal_arm32() ->
 integer_and_literal_x86_64() ->
     <<
         "   0:	49 8b 46 58          	mov    0x58(%r14),%rax\n"
-        "   4:	49 89 c3             	mov    %rax,%r11\n"
-        "   7:	41 80 e3 0f          	and    $0xf,%r11b\n"
-        "   b:	41 80 fb 0f          	cmp    $0xf,%r11b\n"
-        "   f:	0f 84 1b 00 00 00    	je     0x30\n"
-        "  15:	49 89 c3             	mov    %rax,%r11\n"
-        "  18:	49 83 e3 fc          	and    $0xfffffffffffffffc,%r11\n"
-        "  1c:	4d 8b 1b             	mov    (%r11),%r11\n"
-        "  1f:	41 83 e3 3f          	and    $0x3f,%r11d\n"
-        "  23:	49 83 fb 08          	cmp    $0x8,%r11\n"
-        "  27:	74 02                	je     0x2b\n"
-        "  29:	eb ae                	jmp    0xffffffffffffffd9\n"
-        "  2b:	e9 08 00 00 00       	jmp    0x38\n"
-        "  30:	48 83 f8 3f          	cmp    $0x3f,%rax\n"
-        "  34:	7d 02                	jge    0x38\n"
-        "  36:	eb a1                	jmp    0xffffffffffffffd9\n"
-        "  38:	49 8b 46 60          	mov    0x60(%r14),%rax\n"
-        "  3c:	49 89 c3             	mov    %rax,%r11\n"
-        "  3f:	41 80 e3 0f          	and    $0xf,%r11b\n"
-        "  43:	41 80 fb 0f          	cmp    $0xf,%r11b\n"
-        "  47:	0f 84 1e 00 00 00    	je     0x6b\n"
-        "  4d:	49 89 c3             	mov    %rax,%r11\n"
-        "  50:	49 83 e3 fc          	and    $0xfffffffffffffffc,%r11\n"
-        "  54:	4d 8b 1b             	mov    (%r11),%r11\n"
-        "  57:	41 83 e3 3f          	and    $0x3f,%r11d\n"
-        "  5b:	49 83 fb 08          	cmp    $0x8,%r11\n"
-        "  5f:	75 05                	jne    0x66\n"
-        "  61:	e9 73 ff ff ff       	jmp    0xffffffffffffffd9\n"
-        "  66:	e9 0b 00 00 00       	jmp    0x76\n"
-        "  6b:	48 83 f8 3f          	cmp    $0x3f,%rax\n"
-        "  6f:	7e 05                	jle    0x76\n"
-        "  71:	e9 63 ff ff ff       	jmp    0xffffffffffffffd9"
+        "   4:	4c 8d 58 f1          	lea    -0xf(%rax),%r11\n"
+        "   8:	41 f6 c3 0f          	test   $0xf,%r11b\n"
+        "   c:	0f 84 19 00 00 00    	je     0x2b\n"
+        "  12:	49 89 c3             	mov    %rax,%r11\n"
+        "  15:	49 83 e3 fc          	and    $0xfffffffffffffffc,%r11\n"
+        "  19:	4d 8b 1b             	mov    (%r11),%r11\n"
+        "  1c:	41 83 e3 3f          	and    $0x3f,%r11d\n"
+        "  20:	49 83 fb 08          	cmp    $0x8,%r11\n"
+        "  24:	75 b3                	jne    0xffffffffffffffd9\n"
+        "  26:	e9 08 00 00 00       	jmp    0x33\n"
+        "  2b:	48 83 f8 3f          	cmp    $0x3f,%rax\n"
+        "  2f:	7d 02                	jge    0x33\n"
+        "  31:	eb a6                	jmp    0xffffffffffffffd9\n"
+        "  33:	49 8b 46 60          	mov    0x60(%r14),%rax\n"
+        "  37:	4c 8d 58 f1          	lea    -0xf(%rax),%r11\n"
+        "  3b:	41 f6 c3 0f          	test   $0xf,%r11b\n"
+        "  3f:	0f 84 19 00 00 00    	je     0x5e\n"
+        "  45:	49 89 c3             	mov    %rax,%r11\n"
+        "  48:	49 83 e3 fc          	and    $0xfffffffffffffffc,%r11\n"
+        "  4c:	4d 8b 1b             	mov    (%r11),%r11\n"
+        "  4f:	41 83 e3 3f          	and    $0x3f,%r11d\n"
+        "  53:	49 83 fb 08          	cmp    $0x8,%r11\n"
+        "  57:	74 80                	je     0xffffffffffffffd9\n"
+        "  59:	e9 0b 00 00 00       	jmp    0x69\n"
+        "  5e:	48 83 f8 3f          	cmp    $0x3f,%rax\n"
+        "  62:	7e 05                	jle    0x69\n"
+        "  64:	e9 70 ff ff ff       	jmp    0xffffffffffffffd9"
     >>.
 
 %% is_ge {f,1} {x,0} {x,1}: the operands are tested and compared where they are.
