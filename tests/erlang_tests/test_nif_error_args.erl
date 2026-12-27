@@ -22,10 +22,11 @@
 
 -export([start/0, call/4, tail_call/4]).
 
-%% test_nifs:collect_and_fail/4 is in tests/test_nifs.c. It collects garbage, which
-%% moves its arguments, adds one to the first element of each of them where they are
-%% then, and raises an error with its arguments in the stacktrace. They must be those
-%% that were moved, not what the caller had in its registers before the call.
+%% test_nifs:collect_and_fail/4 is in tests/test_nifs.c. It collects garbage, replaces
+%% each of its arguments by a new tuple with one more in the first element, that is not
+%% where the argument was before the call, and raises an error with its arguments in
+%% the stacktrace. They must be the new ones, not what the caller had in its registers
+%% before the call.
 start() ->
     % The first call of an imported function can be different from the next ones
     ok = test_args(3),

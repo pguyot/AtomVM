@@ -30,6 +30,11 @@ const struct Nif *platform_nifs_get_nif(const char *nifname);
 
 // No NIF of the VM raises an error with its arguments in the stacktrace after it has
 // collected garbage. This is allowed, as they are roots: see VALIDATE_ARG in nifs.c.
+//
+// The test needs all the arguments to be at other addresses than before the call. The
+// collection does not ensure it: the heap is copied twice, and the second copy can be
+// where the heap was, as this was freed after the first one. So the NIF also puts new
+// tuples in place of its arguments.
 static term nif_collect_and_fail(Context *ctx, int argc, term argv[])
 {
     term before[4];
@@ -39,17 +44,20 @@ static term nif_collect_and_fail(Context *ctx, int argc, term argv[])
     for (int i = 0; i < argc; i++) {
         before[i] = argv[i];
     }
-    if (UNLIKELY(memory_ensure_free_opt(ctx, 0, MEMORY_FORCE_SHRINK) != MEMORY_GC_OK)) {
+    // Two tuples for each argument, see below
+    if (UNLIKELY(memory_ensure_free_opt(ctx, 2 * 4 * TUPLE_SIZE(2), MEMORY_FORCE_SHRINK) != MEMORY_GC_OK)) {
         RAISE_ERROR(OUT_OF_MEMORY_ATOM);
     }
     for (int i = 0; i < argc; i++) {
-        // NOLINT(term-use-after-gc) only the addresses are compared
-        if (UNLIKELY(argv[i] == before[i])) {
-            // The test would not test anything
-            return FALSE_ATOM;
-        }
-        term element = term_get_tuple_element(argv[i], 0);
-        term_put_tuple_element(argv[i], 0, term_from_int(term_to_int(element) + 1));
+        term moved;
+        do {
+            moved = term_alloc_tuple(2, &ctx->heap);
+            term_put_tuple_element(moved, 0, term_from_int(term_to_int(term_get_tuple_element(argv[i], 0)) + 1));
+            term_put_tuple_element(moved, 1, term_get_tuple_element(argv[i], 1));
+            // If this is where the argument was, the next one is not.
+            // NOLINT(term-use-after-gc) only the addresses are compared
+        } while (moved == before[i]);
+        argv[i] = moved;
     }
     context_set_exception_class_use_live_flag(ctx, ERROR_ATOM);
     ctx->exception_reason = BADARG_ATOM;
