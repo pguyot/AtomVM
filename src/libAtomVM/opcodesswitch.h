@@ -2113,10 +2113,19 @@ schedule_in:
                     "adr x9, 1f\n\t"
                     "str x9, [x19, #0x30]\n\t"
                     // Seed the VM x0-x3 home registers (x25-x28) from
-                    // ctx->x[0..3]; generated code keeps them write-through
-                    // current and reloads them after non-cache-safe calls.
+                    // ctx->x[0..3]; from there on, generated code only stores
+                    // them for the C functions that read them.
                     "ldp x25, x26, [x21, #88]\n\t"
                     "ldp x27, x28, [x21, #104]\n\t"
+#ifdef AVM_JIT_POISON_X_REGS
+                    // ?X_POISON in jit_aarch64.erl
+                    "movz x9, #0xD002\n\t"
+                    "movk x9, #0xD0BA, lsl #16\n\t"
+                    "movk x9, #0xD0BA, lsl #32\n\t"
+                    "movk x9, #0x00BA, lsl #48\n\t"
+                    "stp x9, x9, [x21, #88]\n\t"
+                    "stp x9, x9, [x21, #104]\n\t"
+#endif
                     // Seed the pinned remaining-reductions register (x24,
                     // offset 0x10, asserted in jit.c) from jit_state: unlike
                     // x25-x28, generated code does NOT keep memory

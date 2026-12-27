@@ -327,6 +327,10 @@ if (AVM_JIT_RELOC)
     target_compile_definitions(libAtomVM PUBLIC AVM_JIT_RELOC)
 endif()
 
+if (AVM_JIT_POISON_X_REGS)
+    target_compile_definitions(libAtomVM PUBLIC AVM_JIT_POISON_X_REGS)
+endif()
+
 if (AVM_VERBOSE_ABORT)
     target_compile_definitions(libAtomVM PUBLIC AVM_VERBOSE_ABORT)
 endif()

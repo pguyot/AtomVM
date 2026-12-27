@@ -30,12 +30,13 @@
 -include("jit_tests_common.hrl").
 
 -define(BACKEND, jit_aarch64).
+-define(VARIANT, (?JIT_VARIANT_PIC bor ?JIT_VARIANT_X_REGS_IN_CPU)).
 
 % disassembly obtained with:
 % aarch64-elf-objdump -b binary -D dump.bin -M aarch64
 
 call_primitive_0_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, ResultReg} = ?BACKEND:call_primitive(State0, 0, [ctx, jit_state]),
     ?assertEqual(r0, ResultReg),
     Stream = ?BACKEND:stream(State1),
@@ -46,32 +47,32 @@ call_primitive_0_test() ->
             "   8:	f9002ab7 	str	x23, [x21, #80]\n"
             "   c:	d63f0200 	blr	x16\n"
             "  10:	f9400eb6 	ldr	x22, [x21, #24]\n"
-            "  14:	f9402ab7 	ldr	x23, [x21, #80]\n"
-            "  18:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-            "  1c:	a946f2bb 	ldp	x27, x28, [x21, #104]"
+            "  14:	f9402ab7 	ldr	x23, [x21, #80]"
         >>,
     ?assertStream(aarch64, Dump, Stream).
 
 call_primitive_1_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, ResultReg} = ?BACKEND:call_primitive(State0, 1, [ctx, jit_state]),
     ?assertEqual(r0, ResultReg),
     Stream = ?BACKEND:stream(State1),
     Dump =
         <<
             "   0:	f9400690 	ldr	x16, [x20, #8]\n"
-            "   4:	f9000eb6 	str	x22, [x21, #24]\n"
-            "   8:	f9002ab7 	str	x23, [x21, #80]\n"
-            "   c:	d63f0200 	blr	x16\n"
-            "  10:	f9400eb6 	ldr	x22, [x21, #24]\n"
-            "  14:	f9402ab7 	ldr	x23, [x21, #80]\n"
-            "  18:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-            "  1c:	a946f2bb 	ldp	x27, x28, [x21, #104]"
+            "   4:	a905eab9 	stp	x25, x26, [x21, #88]\n"
+            "   8:	a906f2bb 	stp	x27, x28, [x21, #104]\n"
+            "   c:	f9000eb6 	str	x22, [x21, #24]\n"
+            "  10:	f9002ab7 	str	x23, [x21, #80]\n"
+            "  14:	d63f0200 	blr	x16\n"
+            "  18:	f9400eb6 	ldr	x22, [x21, #24]\n"
+            "  1c:	f9402ab7 	ldr	x23, [x21, #80]\n"
+            "  20:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+            "  24:	a946f2bb 	ldp	x27, x28, [x21, #104]"
         >>,
     ?assertStream(aarch64, Dump, Stream).
 
 call_primitive_2_args_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, ResultReg} = ?BACKEND:call_primitive(State0, 2, [ctx, 42, 43, 44]),
     ?assertEqual(r0, ResultReg),
     Stream = ?BACKEND:stream(State1),
@@ -81,18 +82,18 @@ call_primitive_2_args_test() ->
             "   4:	d2800540 	mov	x0, #0x2a\n"
             "   8:	d2800561 	mov	x1, #0x2b\n"
             "   c:	d2800582 	mov	x2, #0x2c\n"
-            "  10:	f9000eb6 	str	x22, [x21, #24]\n"
-            "  14:	f9002ab7 	str	x23, [x21, #80]\n"
-            "  18:	d63f0200 	blr	x16\n"
-            "  1c:	f9400eb6 	ldr	x22, [x21, #24]\n"
-            "  20:	f9402ab7 	ldr	x23, [x21, #80]\n"
-            "  24:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-            "  28:	a946f2bb 	ldp	x27, x28, [x21, #104]"
+            "  10:	a905eab9 	stp	x25, x26, [x21, #88]\n"
+            "  14:	f9003abc 	str	x28, [x21, #112]\n"
+            "  18:	f9000eb6 	str	x22, [x21, #24]\n"
+            "  1c:	f9002ab7 	str	x23, [x21, #80]\n"
+            "  20:	d63f0200 	blr	x16\n"
+            "  24:	f9400eb6 	ldr	x22, [x21, #24]\n"
+            "  28:	f9402ab7 	ldr	x23, [x21, #80]"
         >>,
     ?assertStream(aarch64, Dump, Stream).
 
 call_primitive_5_args_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:call_primitive_last(State0, ?PRIM_ALLOCATE, [ctx, jit_state, 16, 32, 2]),
     Stream = ?BACKEND:stream(State1),
     Dump =
@@ -101,16 +102,17 @@ call_primitive_5_args_test() ->
             "   4:	d2800200 	mov	x0, #0x10\n"
             "   8:	d2800401 	mov	x1, #0x20\n"
             "   c:	d2800042 	mov	x2, #0x2\n"
-            "  10:	f9000eb6 	str	x22, [x21, #24]\n"
-            "  14:	f9002ab7 	str	x23, [x21, #80]\n"
-            "  18:	b9001278 	str	w24, [x19, #16]\n"
-            "  1c:	f9401a7e 	ldr	x30, [x19, #48]\n"
-            "  20:	d61f00e0 	br	x7"
+            "  10:	a905eab9 	stp	x25, x26, [x21, #88]\n"
+            "  14:	f9000eb6 	str	x22, [x21, #24]\n"
+            "  18:	f9002ab7 	str	x23, [x21, #80]\n"
+            "  1c:	b9001278 	str	w24, [x19, #16]\n"
+            "  20:	f9401a7e 	ldr	x30, [x19, #48]\n"
+            "  24:	d61f00e0 	br	x7"
         >>,
     ?assertStream(aarch64, Dump, Stream).
 
 call_primitive_6_args_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     % Get bin_ptr from x_reg 0 (similar to get_list_test pattern)
     {State1, RegA} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
     {State2, RegA} = ?BACKEND:and_(State1, {free, RegA}, ?TERM_PRIMARY_CLEAR_MASK),
@@ -141,7 +143,7 @@ call_primitive_6_args_test() ->
 
 move_imported_bif_to_native_register_test() ->
     State0 = ?BACKEND:set_constants_counts(
-        ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+        ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
         ?CONSTANTS_COUNTS
     ),
     {State1, r7} = ?BACKEND:move_imported_bif_to_native_register(State0, 3),
@@ -153,7 +155,7 @@ move_imported_bif_to_native_register_test() ->
     ?assertStream(aarch64, Dump, Stream).
 
 term_from_float_inline_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, r7} = ?BACKEND:term_from_float_inline(State0, 0),
     Stream = ?BACKEND:stream(State1),
     Dump =
@@ -170,7 +172,7 @@ term_from_float_inline_test() ->
     ?assertStream(aarch64, Dump, Stream).
 
 add_overflow_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, RegA} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
     {State2, RegB} = ?BACKEND:move_to_native_register(State1, {x_reg, 1}),
     State3 = ?BACKEND:add_overflow(State2, RegA, RegB),
@@ -184,7 +186,7 @@ add_overflow_test() ->
     ?assertStream(aarch64, Dump, Stream).
 
 sub_overflow_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, RegA} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
     {State2, RegB} = ?BACKEND:move_to_native_register(State1, {x_reg, 1}),
     State3 = ?BACKEND:sub_overflow(State2, RegA, RegB),
@@ -198,7 +200,7 @@ sub_overflow_test() ->
     ?assertStream(aarch64, Dump, Stream).
 
 mul_overflow_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, RegA} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
     {State2, RegB} = ?BACKEND:move_to_native_register(State1, {x_reg, 1}),
     State3 = ?BACKEND:mul_overflow(State2, RegA, RegB),
@@ -220,7 +222,7 @@ mul_overflow_test() ->
 if_block_overflow_set_test() ->
     %% overflow_set executes the block when V is set; the patched branch skips
     %% it (b.vc) when overflow is clear.
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, RegA} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
     {State2, RegB} = ?BACKEND:move_to_native_register(State1, {x_reg, 1}),
     State3 = ?BACKEND:add_overflow(State2, RegA, RegB),
@@ -233,14 +235,13 @@ if_block_overflow_set_test() ->
             "   0:	aa1903e7 	mov	x7, x25\n"
             "   4:	aa1a03e8 	mov	x8, x26\n"
             "   8:	ab0800e7 	adds	x7, x7, x8\n"
-            "   c:	54000067 	b.vc	0x18\n"
-            "  10:	aa0703fb 	mov	x27, x7\n"
-            "  14:	f90036a7 	str	x7, [x21, #104]"
+            "   c:	54000047 	b.vc	0x14\n"
+            "  10:	aa0703fb 	mov	x27, x7"
         >>,
     ?assertStream(aarch64, Dump, Stream).
 
 call_primitive_extended_regs_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, RegA} = ?BACKEND:call_primitive(State0, ?PRIM_EXTENDED_REGISTER_PTR, [ctx, 19]),
     {State2, RegB} = ?BACKEND:call_primitive(State1, ?PRIM_EXTENDED_REGISTER_PTR, [ctx, 20]),
     {State3, RegC} = ?BACKEND:call_primitive(State2, ?PRIM_EXTENDED_REGISTER_PTR, [ctx, 19]),
@@ -272,18 +273,22 @@ call_primitive_extended_regs_test() ->
             "  40:	f81f0fe8 	str	x8, [sp, #-16]!\n"
             "  44:	f9400000 	ldr	x0, [x0]\n"
             "  48:	f94000e1 	ldr	x1, [x7]\n"
-            "  4c:	f9000eb6 	str	x22, [x21, #24]\n"
-            "  50:	f9002ab7 	str	x23, [x21, #80]\n"
-            "  54:	d63f0200 	blr	x16\n"
-            "  58:	f84107e8 	ldr	x8, [sp], #16\n"
-            "  5c:	f9400eb6 	ldr	x22, [x21, #24]\n"
-            "  60:	f9402ab7 	ldr	x23, [x21, #80]\n"
-            "  64:	f9000100 	str	x0, [x8]"
+            "  4c:	a905eab9 	stp	x25, x26, [x21, #88]\n"
+            "  50:	a906f2bb 	stp	x27, x28, [x21, #104]\n"
+            "  54:	f9000eb6 	str	x22, [x21, #24]\n"
+            "  58:	f9002ab7 	str	x23, [x21, #80]\n"
+            "  5c:	d63f0200 	blr	x16\n"
+            "  60:	f84107e8 	ldr	x8, [sp], #16\n"
+            "  64:	f9400eb6 	ldr	x22, [x21, #24]\n"
+            "  68:	f9402ab7 	ldr	x23, [x21, #80]\n"
+            "  6c:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+            "  70:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+            "  74:	f9000100 	str	x0, [x8]"
         >>,
     ?assertStream(aarch64, Dump, Stream).
 
 call_primitive_few_free_regs_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, Reg1} = ?BACKEND:move_to_native_register(State0, 1),
     {State2, Reg2} = ?BACKEND:move_to_native_register(State1, 2),
     {State3, Reg3} = ?BACKEND:move_to_native_register(State2, 3),
@@ -315,44 +320,46 @@ call_primitive_few_free_regs_test() ->
         "  40:	f84107e9 	ldr	x9, [sp], #16\n"
         "  44:	a8c123e7 	ldp	x7, x8, [sp], #16\n"
         "  48:	f9400eb6 	ldr	x22, [x21, #24]\n"
-        "  4c:	f9402ab7 	ldr	x23, [x21, #80]\n"
-        "  50:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-        "  54:	a946f2bb 	ldp	x27, x28, [x21, #104]"
+        "  4c:	f9402ab7 	ldr	x23, [x21, #80]"
     >>,
     ?assertStream(aarch64, Dump, Stream).
 
 call_ext_only_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State0, 2#1),
-    State2 = ?BACKEND:call_primitive_last(State1, ?PRIM_CALL_EXT, [ctx, jit_state, 2, 2, -1]),
+    State2 = ?BACKEND:call_primitive_last(State1, ?PRIM_CALL_EXT, [ctx, jit_state, offset, 2, 2, -1]),
     Stream = ?BACKEND:stream(State2),
     Dump = <<
         "   0:	f1000718 	subs	x24, x24, #0x1\n"
-        "   4:	54000141 	b.ne	0x2c\n"
-        "   8:	10000127 	adr	x7, 0x2c\n"
+        "   4:	54000161 	b.ne	0x30\n"
+        "   8:	10000147 	adr	x7, 0x30\n"
         "   c:	f9000667 	str	x7, [x19, #8]\n"
         "  10:	f9400a87 	ldr	x7, [x20, #16]\n"
         "  14:	d2800020 	mov	x0, #0x1\n"
-        "  18:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  1c:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  20:	b9001278 	str	w24, [x19, #16]\n"
-        "  24:	f9401a7e 	ldr	x30, [x19, #48]\n"
-        "  28:	d61f00e0 	br	x7\n"
-        "  2c:	f9401287 	ldr	x7, [x20, #32]\n"
-        "  30:	58fffd40 	ldr	x0, 0xffffffffffffffd8\n"
-        "  34:	d2800041 	mov	x1, #0x2\n"
-        "  38:	aa0103e2 	mov	x2, x1\n"
-        "  3c:	92800003 	mov	x3, #0xffffffffffffffff\n"
-        "  40:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  44:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  48:	b9001278 	str	w24, [x19, #16]\n"
-        "  4c:	f9401a7e 	ldr	x30, [x19, #48]\n"
-        "  50:	d61f00e0 	br	x7"
+        "  18:	f9002eb9 	str	x25, [x21, #88]\n"
+        "  1c:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  20:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  24:	b9001278 	str	w24, [x19, #16]\n"
+        "  28:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  2c:	d61f00e0 	br	x7\n"
+        "  30:	f9401287 	ldr	x7, [x20, #32]\n"
+        "  34:	58fffd20 	ldr	x0, 0xffffffffffffffd8\n"
+        "  38:	10ffffe1 	adr	x1, 0x34\n"
+        "  3c:	d2800042 	mov	x2, #0x2\n"
+        "  40:	aa0203e3 	mov	x3, x2\n"
+        "  44:	92800004 	mov	x4, #0xffffffffffffffff\n"
+        "  48:	a905eab9 	stp	x25, x26, [x21, #88]\n"
+        "  4c:	a906f2bb 	stp	x27, x28, [x21, #104]\n"
+        "  50:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  54:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  58:	b9001278 	str	w24, [x19, #16]\n"
+        "  5c:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  60:	d61f00e0 	br	x7"
     >>,
     ?assertStream(aarch64, Dump, Stream).
 
 call_primitive_last_5_args_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, RegA} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
     State2 = ?BACKEND:call_primitive_last(State1, ?PRIM_RAISE_ERROR_TUPLE, [
         ctx, jit_state, offset, ?CASE_CLAUSE_ATOM, {free, RegA}
@@ -373,37 +380,41 @@ call_primitive_last_5_args_test() ->
     ?assertStream(aarch64, Dump, Stream).
 
 call_ext_last_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State0, 2#1),
-    State2 = ?BACKEND:call_primitive_last(State1, ?PRIM_CALL_EXT, [ctx, jit_state, 2, 2, 10]),
+    State2 = ?BACKEND:call_primitive_last(State1, ?PRIM_CALL_EXT, [ctx, jit_state, offset, 2, 2, 10]),
     Stream = ?BACKEND:stream(State2),
     Dump = <<
         "   0:	f1000718 	subs	x24, x24, #0x1\n"
-        "   4:	54000141 	b.ne	0x2c\n"
-        "   8:	10000127 	adr	x7, 0x2c\n"
+        "   4:	54000161 	b.ne	0x30\n"
+        "   8:	10000147 	adr	x7, 0x30\n"
         "   c:	f9000667 	str	x7, [x19, #8]\n"
         "  10:	f9400a87 	ldr	x7, [x20, #16]\n"
         "  14:	d2800020 	mov	x0, #0x1\n"
-        "  18:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  1c:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  20:	b9001278 	str	w24, [x19, #16]\n"
-        "  24:	f9401a7e 	ldr	x30, [x19, #48]\n"
-        "  28:	d61f00e0 	br	x7\n"
-        "  2c:	f9401287 	ldr	x7, [x20, #32]\n"
-        "  30:	58fffd40 	ldr	x0, 0xffffffffffffffd8\n"
-        "  34:	d2800041 	mov	x1, #0x2\n"
-        "  38:	aa0103e2 	mov	x2, x1\n"
-        "  3c:	d2800143 	mov	x3, #0xa\n"
-        "  40:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  44:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  48:	b9001278 	str	w24, [x19, #16]\n"
-        "  4c:	f9401a7e 	ldr	x30, [x19, #48]\n"
-        "  50:	d61f00e0 	br	x7"
+        "  18:	f9002eb9 	str	x25, [x21, #88]\n"
+        "  1c:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  20:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  24:	b9001278 	str	w24, [x19, #16]\n"
+        "  28:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  2c:	d61f00e0 	br	x7\n"
+        "  30:	f9401287 	ldr	x7, [x20, #32]\n"
+        "  34:	58fffd20 	ldr	x0, 0xffffffffffffffd8\n"
+        "  38:	10ffffe1 	adr	x1, 0x34\n"
+        "  3c:	d2800042 	mov	x2, #0x2\n"
+        "  40:	aa0203e3 	mov	x3, x2\n"
+        "  44:	d2800144 	mov	x4, #0xa\n"
+        "  48:	a905eab9 	stp	x25, x26, [x21, #88]\n"
+        "  4c:	a906f2bb 	stp	x27, x28, [x21, #104]\n"
+        "  50:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  54:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  58:	b9001278 	str	w24, [x19, #16]\n"
+        "  5c:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  60:	d61f00e0 	br	x7"
     >>,
     ?assertStream(aarch64, Dump, Stream).
 
 call_primitive_last_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:call_primitive_last(State0, 0, [ctx, jit_state, 42]),
     Stream = ?BACKEND:stream(State1),
     Dump =
@@ -424,7 +435,7 @@ call_primitive_last_test() ->
 %% by module->imported_funcs[Bif]->bif0_ptr loads.
 move_imported_gcbif_to_native_register_test() ->
     State0 = ?BACKEND:set_constants_counts(
-        ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+        ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
         ?CONSTANTS_COUNTS
     ),
     {State1, r7} = ?BACKEND:move_imported_gcbif_to_native_register(State0, 2, 5),
@@ -434,20 +445,18 @@ move_imported_gcbif_to_native_register_test() ->
             "   0:	9103e2a7 	add	x7, x21, #0xf8\n"
             "   4:	f94000e8 	ldr	x8, [x7]\n"
             "   8:	eb07011f 	cmp	x8, x7\n"
-            "   c:	540000c0 	b.eq	0x24\n"
+            "   c:	54000080 	b.eq	0x1c\n"
             "  10:	f9401e90 	ldr	x16, [x20, #56]\n"
             "  14:	d2800040 	mov	x0, #0x2\n"
             "  18:	d63f0200 	blr	x16\n"
-            "  1c:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-            "  20:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
-            "  24:	58fa0327 	ldr	x7, 0xffffffffffff4088"
+            "  1c:	58fa0367 	ldr	x7, 0xffffffffffff4088"
         >>,
     ?assertStream(aarch64, Dump, Stream).
 
 %% A compile-time float constant is stored into fr[1] as its raw IEEE-754
 %% bits: load the bits, load the fr array base (ctx->fr), store.
 move_float_to_fp_reg_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:move_float_to_fp_reg(State0, 4.0, 1),
     Stream = ?BACKEND:stream(State1),
     Dump = <<
@@ -458,7 +467,7 @@ move_float_to_fp_reg_test() ->
     ?assertStream(aarch64, Dump, Stream).
 
 unreachable_test_state() ->
-    ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)).
+    ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)).
 
 setup_cached_x_reg0(State0) ->
     {State1, CondReg} = ?BACKEND:move_to_native_register(State0, 1),
@@ -516,7 +525,7 @@ jump_to_offset_if_block_preserves_cache_test() ->
     ?assertStream(aarch64, Dump, Stream).
 
 move_array_element_x_reg_invalidates_vm_loc_cache_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, r7} = ?BACKEND:move_to_native_register(State0, {x_reg, 5}),
     {State2, r8} = ?BACKEND:move_to_native_register(State1, {x_reg, 0}),
     State3 = ?BACKEND:move_array_element(State2, r8, 0, {x_reg, 5}),
@@ -533,33 +542,34 @@ move_array_element_x_reg_invalidates_vm_loc_cache_test() ->
 %% The hp/e reload must sit past the untagged early-out: an untagged result is
 %% another Context and this one may already have been freed by the primitive.
 call_primitive_direct_reloads_after_early_out_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:call_primitive_direct(State0, ?PRIM_RETURN_DIRECT, [ctx, jit_state]),
     Stream = ?BACKEND:stream(State1),
     Dump =
         <<
             "   0:	b9001278 	str	w24, [x19, #16]\n"
             "   4:	f9418e90 	ldr	x16, [x20, #792]\n"
-            "   8:	f9000eb6 	str	x22, [x21, #24]\n"
-            "   c:	f9002ab7 	str	x23, [x21, #80]\n"
-            "  10:	d63f0200 	blr	x16\n"
-            "  14:	37000060 	tbnz	w0, #0, 0x20\n"
-            "  18:	f9401a7e 	ldr	x30, [x19, #48]\n"
-            "  1c:	d65f03c0 	ret\n"
-            "  20:	f9400eb6 	ldr	x22, [x21, #24]\n"
-            "  24:	f9402ab7 	ldr	x23, [x21, #80]\n"
-            "  28:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-            "  2c:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
-            "  30:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
-            "  34:	f94072be 	ldr	x30, [x21, #224]\n"
-            "  38:	d61f0000 	br	x0"
+            "   8:	f9002eb9 	str	x25, [x21, #88]\n"
+            "   c:	f9000eb6 	str	x22, [x21, #24]\n"
+            "  10:	f9002ab7 	str	x23, [x21, #80]\n"
+            "  14:	d63f0200 	blr	x16\n"
+            "  18:	37000060 	tbnz	w0, #0, 0x24\n"
+            "  1c:	f9401a7e 	ldr	x30, [x19, #48]\n"
+            "  20:	d65f03c0 	ret\n"
+            "  24:	f9400eb6 	ldr	x22, [x21, #24]\n"
+            "  28:	f9402ab7 	ldr	x23, [x21, #80]\n"
+            "  2c:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+            "  30:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+            "  34:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
+            "  38:	f94072be 	ldr	x30, [x21, #224]\n"
+            "  3c:	d61f0000 	br	x0"
         >>,
     ?assertStream(aarch64, Dump, Stream).
 
 return_if_not_equal_to_ctx_test_() ->
     {setup,
         fun() ->
-            ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0))
+            ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0))
         end,
         fun(State0) ->
             [
@@ -576,17 +586,19 @@ return_if_not_equal_to_ctx_test_() ->
                         <<
                             "   0:	f9405690 	ldr	x16, [x20, #168]\n"
                             "   4:	58fffea0 	ldr	x0, 0xffffffffffffffd8\n"
-                            "   8:	f9000eb6 	str	x22, [x21, #24]\n"
-                            "   c:	f9002ab7 	str	x23, [x21, #80]\n"
-                            "  10:	d63f0200 	blr	x16\n"
-                            "  14:	eb15001f 	cmp	x0, x21\n"
-                            "  18:	54000060 	b.eq	0x24\n"
-                            "  1c:	f9401a7e 	ldr	x30, [x19, #48]\n"
-                            "  20:	d65f03c0 	ret\n"
-                            "  24:	f9400eb6 	ldr	x22, [x21, #24]\n"
-                            "  28:	f9402ab7 	ldr	x23, [x21, #80]\n"
-                            "  2c:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-                            "  30:	a946f2bb 	ldp	x27, x28, [x21, #104]"
+                            "   8:	a905eab9 	stp	x25, x26, [x21, #88]\n"
+                            "   c:	a906f2bb 	stp	x27, x28, [x21, #104]\n"
+                            "  10:	f9000eb6 	str	x22, [x21, #24]\n"
+                            "  14:	f9002ab7 	str	x23, [x21, #80]\n"
+                            "  18:	d63f0200 	blr	x16\n"
+                            "  1c:	eb15001f 	cmp	x0, x21\n"
+                            "  20:	54000060 	b.eq	0x2c\n"
+                            "  24:	f9401a7e 	ldr	x30, [x19, #48]\n"
+                            "  28:	d65f03c0 	ret\n"
+                            "  2c:	f9400eb6 	ldr	x22, [x21, #24]\n"
+                            "  30:	f9402ab7 	ldr	x23, [x21, #80]\n"
+                            "  34:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+                            "  38:	a946f2bb 	ldp	x27, x28, [x21, #104]"
                         >>,
                     ?assertStream(aarch64, Dump, Stream)
                 end),
@@ -605,19 +617,21 @@ return_if_not_equal_to_ctx_test_() ->
                         <<
                             "   0:	f9405690 	ldr	x16, [x20, #168]\n"
                             "   4:	58fffea0 	ldr	x0, 0xffffffffffffffd8\n"
-                            "   8:	f9000eb6 	str	x22, [x21, #24]\n"
-                            "   c:	f9002ab7 	str	x23, [x21, #80]\n"
-                            "  10:	d63f0200 	blr	x16\n"
-                            "  14:	aa0003e7 	mov	x7, x0\n"
-                            "  18:	eb1500ff 	cmp	x7, x21\n"
-                            "  1c:	54000080 	b.eq	0x2c\n"
-                            "  20:	aa0703e0 	mov	x0, x7\n"
-                            "  24:	f9401a7e 	ldr	x30, [x19, #48]\n"
-                            "  28:	d65f03c0 	ret\n"
-                            "  2c:	f9400eb6 	ldr	x22, [x21, #24]\n"
-                            "  30:	f9402ab7 	ldr	x23, [x21, #80]\n"
-                            "  34:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-                            "  38:	a946f2bb 	ldp	x27, x28, [x21, #104]"
+                            "   8:	a905eab9 	stp	x25, x26, [x21, #88]\n"
+                            "   c:	a906f2bb 	stp	x27, x28, [x21, #104]\n"
+                            "  10:	f9000eb6 	str	x22, [x21, #24]\n"
+                            "  14:	f9002ab7 	str	x23, [x21, #80]\n"
+                            "  18:	d63f0200 	blr	x16\n"
+                            "  1c:	aa0003e7 	mov	x7, x0\n"
+                            "  20:	eb1500ff 	cmp	x7, x21\n"
+                            "  24:	54000080 	b.eq	0x34\n"
+                            "  28:	aa0703e0 	mov	x0, x7\n"
+                            "  2c:	f9401a7e 	ldr	x30, [x19, #48]\n"
+                            "  30:	d65f03c0 	ret\n"
+                            "  34:	f9400eb6 	ldr	x22, [x21, #24]\n"
+                            "  38:	f9402ab7 	ldr	x23, [x21, #80]\n"
+                            "  3c:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+                            "  40:	a946f2bb 	ldp	x27, x28, [x21, #104]"
                         >>,
                     ?assertStream(aarch64, Dump, Stream)
                 end)
@@ -625,7 +639,7 @@ return_if_not_equal_to_ctx_test_() ->
         end}.
 
 move_to_cp_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:move_to_cp(State0, {y_reg, 0}),
     Stream = ?BACKEND:stream(State1),
     %% BaseReg (x7) keeps y_regs_base reserved for a follow-up increment_sp.
@@ -637,7 +651,7 @@ move_to_cp_test() ->
     ?assertStream(aarch64, Dump, Stream).
 
 increment_sp_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:increment_sp(State0, 7),
     Stream = ?BACKEND:stream(State1),
     Dump =
@@ -649,7 +663,7 @@ increment_sp_test() ->
 if_block_test_() ->
     {setup,
         fun() ->
-            State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+            State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
             {State1, RegA} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
             {State2, RegB} = ?BACKEND:move_to_native_register(State1, {x_reg, 1}),
             {State2, RegA, RegB}
@@ -1279,7 +1293,7 @@ if_block_test_() ->
         end}.
 
 if_else_block_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, Reg1} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
     {State2, Reg2} = ?BACKEND:move_to_native_register(State1, {x_reg, 1}),
     State3 = ?BACKEND:if_else_block(
@@ -1308,7 +1322,7 @@ if_else_block_test() ->
 shift_right_test_() ->
     [
         ?_test(begin
-            State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+            State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
             {State1, Reg} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
             {State2, Reg} = ?BACKEND:shift_right(State1, {free, Reg}, 3),
             Stream = ?BACKEND:stream(State2),
@@ -1320,7 +1334,7 @@ shift_right_test_() ->
             ?assertStream(aarch64, Dump, Stream)
         end),
         ?_test(begin
-            State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+            State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
             {State1, Reg} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
             {State2, OtherReg} = ?BACKEND:shift_right(State1, Reg, 3),
             ?assertNotEqual(OtherReg, Reg),
@@ -1335,7 +1349,7 @@ shift_right_test_() ->
     ].
 
 shift_left_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, Reg} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
     State2 = ?BACKEND:shift_left(State1, Reg, 3),
     Stream = ?BACKEND:stream(State2),
@@ -1347,7 +1361,7 @@ shift_left_test() ->
     ?assertStream(aarch64, Dump, Stream).
 
 call_only_or_schedule_next_and_label_relocation_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:jump_table(State0, 2),
     State2 = ?BACKEND:add_label(State1, 1),
     State3 = ?BACKEND:call_only_or_schedule_next(State2, 2, 2#1),
@@ -1360,38 +1374,41 @@ call_only_or_schedule_next_and_label_relocation_test() ->
     Stream = ?BACKEND:stream(State8),
     Dump =
         <<
-            "   0:	14000015 	b	0x54\n"
+            "   0:	14000016 	b	0x58\n"
             "   4:	14000002 	b	0xc\n"
-            "   8:	1400000d 	b	0x3c\n"
+            "   8:	1400000e 	b	0x40\n"
             "   c:	f1000718 	subs	x24, x24, #0x1\n"
-            "  10:	54000161 	b.ne	0x3c\n"
-            "  14:	10000147 	adr	x7, 0x3c\n"
+            "  10:	54000181 	b.ne	0x40\n"
+            "  14:	10000167 	adr	x7, 0x40\n"
             "  18:	914000e7 	add	x7, x7, #0x0, lsl #12\n"
             "  1c:	f9000667 	str	x7, [x19, #8]\n"
             "  20:	f9400a87 	ldr	x7, [x20, #16]\n"
             "  24:	d2800020 	mov	x0, #0x1\n"
-            "  28:	f9000eb6 	str	x22, [x21, #24]\n"
-            "  2c:	f9002ab7 	str	x23, [x21, #80]\n"
-            "  30:	b9001278 	str	w24, [x19, #16]\n"
-            "  34:	f9401a7e 	ldr	x30, [x19, #48]\n"
-            "  38:	d61f00e0 	br	x7\n"
-            "  3c:	f9400287 	ldr	x7, [x20]\n"
-            "  40:	f9000eb6 	str	x22, [x21, #24]\n"
-            "  44:	f9002ab7 	str	x23, [x21, #80]\n"
-            "  48:	b9001278 	str	w24, [x19, #16]\n"
-            "  4c:	f9401a7e 	ldr	x30, [x19, #48]\n"
-            "  50:	d61f00e0 	br	x7\n"
-            "  54:	f9400687 	ldr	x7, [x20, #8]\n"
-            "  58:	f9000eb6 	str	x22, [x21, #24]\n"
-            "  5c:	f9002ab7 	str	x23, [x21, #80]\n"
-            "  60:	b9001278 	str	w24, [x19, #16]\n"
-            "  64:	f9401a7e 	ldr	x30, [x19, #48]\n"
-            "  68:	d61f00e0 	br	x7"
+            "  28:	f9002eb9 	str	x25, [x21, #88]\n"
+            "  2c:	f9000eb6 	str	x22, [x21, #24]\n"
+            "  30:	f9002ab7 	str	x23, [x21, #80]\n"
+            "  34:	b9001278 	str	w24, [x19, #16]\n"
+            "  38:	f9401a7e 	ldr	x30, [x19, #48]\n"
+            "  3c:	d61f00e0 	br	x7\n"
+            "  40:	f9400287 	ldr	x7, [x20]\n"
+            "  44:	f9000eb6 	str	x22, [x21, #24]\n"
+            "  48:	f9002ab7 	str	x23, [x21, #80]\n"
+            "  4c:	b9001278 	str	w24, [x19, #16]\n"
+            "  50:	f9401a7e 	ldr	x30, [x19, #48]\n"
+            "  54:	d61f00e0 	br	x7\n"
+            "  58:	f9400687 	ldr	x7, [x20, #8]\n"
+            "  5c:	a905eab9 	stp	x25, x26, [x21, #88]\n"
+            "  60:	a906f2bb 	stp	x27, x28, [x21, #104]\n"
+            "  64:	f9000eb6 	str	x22, [x21, #24]\n"
+            "  68:	f9002ab7 	str	x23, [x21, #80]\n"
+            "  6c:	b9001278 	str	w24, [x19, #16]\n"
+            "  70:	f9401a7e 	ldr	x30, [x19, #48]\n"
+            "  74:	d61f00e0 	br	x7"
         >>,
     ?assertStream(aarch64, Dump, Stream).
 
 call_only_or_schedule_next_known_label_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:jump_table(State0, 2),
     State2 = ?BACKEND:add_label(State1, 1),
     State3 = ?BACKEND:add_label(State2, 2, 16#2c),
@@ -1404,37 +1421,40 @@ call_only_or_schedule_next_known_label_test() ->
     Stream = ?BACKEND:stream(State8),
     Dump =
         <<
-            "   0:	14000014 	b	0x50\n"
+            "   0:	14000015 	b	0x54\n"
             "   4:	14000002 	b	0xc\n"
-            "   8:	14000009 	b	0x30\n"
+            "   8:	14000009 	b	0x2c\n"
             "   c:	f1000718 	subs	x24, x24, #0x1\n"
-            "  10:	540000e1 	b.ne	0x30\n"
-            "  14:	100000c7 	adr	x7, 0x30\n"
+            "  10:	540000e1 	b.ne	0x2c\n"
+            "  14:	100000c7 	adr	x7, 0x2c\n"
             "  18:	f9000667 	str	x7, [x19, #8]\n"
             "  1c:	f9400a87 	ldr	x7, [x20, #16]\n"
             "  20:	d2800020 	mov	x0, #0x1\n"
-            "  24:	f9000eb6 	str	x22, [x21, #24]\n"
-            "  28:	f9002ab7 	str	x23, [x21, #80]\n"
-            "  2c:	b9001278 	str	w24, [x19, #16]\n"
-            "  30:	f9401a7e 	ldr	x30, [x19, #48]\n"
-            "  34:	d61f00e0 	br	x7\n"
-            "  38:	f9400287 	ldr	x7, [x20]\n"
-            "  3c:	f9000eb6 	str	x22, [x21, #24]\n"
-            "  40:	f9002ab7 	str	x23, [x21, #80]\n"
-            "  44:	b9001278 	str	w24, [x19, #16]\n"
-            "  48:	f9401a7e 	ldr	x30, [x19, #48]\n"
-            "  4c:	d61f00e0 	br	x7\n"
-            "  50:	f9400687 	ldr	x7, [x20, #8]\n"
-            "  54:	f9000eb6 	str	x22, [x21, #24]\n"
-            "  58:	f9002ab7 	str	x23, [x21, #80]\n"
-            "  5c:	b9001278 	str	w24, [x19, #16]\n"
-            "  60:	f9401a7e 	ldr	x30, [x19, #48]\n"
-            "  64:	d61f00e0 	br	x7"
+            "  24:	f9002eb9 	str	x25, [x21, #88]\n"
+            "  28:	f9000eb6 	str	x22, [x21, #24]\n"
+            "  2c:	f9002ab7 	str	x23, [x21, #80]\n"
+            "  30:	b9001278 	str	w24, [x19, #16]\n"
+            "  34:	f9401a7e 	ldr	x30, [x19, #48]\n"
+            "  38:	d61f00e0 	br	x7\n"
+            "  3c:	f9400287 	ldr	x7, [x20]\n"
+            "  40:	f9000eb6 	str	x22, [x21, #24]\n"
+            "  44:	f9002ab7 	str	x23, [x21, #80]\n"
+            "  48:	b9001278 	str	w24, [x19, #16]\n"
+            "  4c:	f9401a7e 	ldr	x30, [x19, #48]\n"
+            "  50:	d61f00e0 	br	x7\n"
+            "  54:	f9400687 	ldr	x7, [x20, #8]\n"
+            "  58:	a905eab9 	stp	x25, x26, [x21, #88]\n"
+            "  5c:	a906f2bb 	stp	x27, x28, [x21, #104]\n"
+            "  60:	f9000eb6 	str	x22, [x21, #24]\n"
+            "  64:	f9002ab7 	str	x23, [x21, #80]\n"
+            "  68:	b9001278 	str	w24, [x19, #16]\n"
+            "  6c:	f9401a7e 	ldr	x30, [x19, #48]\n"
+            "  70:	d61f00e0 	br	x7"
         >>,
     ?assertStream(aarch64, Dump, Stream).
 
 call_bif_with_large_literal_integer_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, FuncPtr} = ?BACKEND:call_primitive(State0, 8, [jit_state, 2]),
     {State2, ArgReg} = ?BACKEND:call_primitive(State1, 15, [ctx, {avm_int64_t, 9208452466117618637}]),
     {State3, ResultReg} = ?BACKEND:call_func_ptr(State2, {free, FuncPtr}, [
@@ -1452,48 +1472,51 @@ call_bif_with_large_literal_integer_test() ->
             "   0:	f9402290 	ldr	x16, [x20, #64]\n"
             "   4:	58fffea0 	ldr	x0, 0xffffffffffffffd8\n"
             "   8:	d2800041 	mov	x1, #0x2\n"
-            "   c:	d63f0200 	blr	x16\n"
-            "  10:	f9403e90 	ldr	x16, [x20, #120]\n"
-            "  14:	f81f0fe0 	str	x0, [sp, #-16]!\n"
-            "  18:	d29579a0 	mov	x0, #0xabcd\n"
-            "  1c:	f2b7c040 	movk	x0, #0xbe02, lsl #16\n"
-            "  20:	f2dfd740 	movk	x0, #0xfeba, lsl #32\n"
-            "  24:	f2eff940 	movk	x0, #0x7fca, lsl #48\n"
-            "  28:	f9000eb6 	str	x22, [x21, #24]\n"
-            "  2c:	f9002ab7 	str	x23, [x21, #80]\n"
-            "  30:	d63f0200 	blr	x16\n"
-            "  34:	aa0003e7 	mov	x7, x0\n"
-            "  38:	f84107e0 	ldr	x0, [sp], #16\n"
-            "  3c:	f9400eb6 	ldr	x22, [x21, #24]\n"
-            "  40:	f9402ab7 	ldr	x23, [x21, #80]\n"
-            "  44:	aa0003f0 	mov	x16, x0\n"
-            "  48:	aa1503e0 	mov	x0, x21\n"
-            "  4c:	d2800001 	mov	x1, #0x0\n"
-            "  50:	d2800022 	mov	x2, #0x1\n"
-            "  54:	aa1903e3 	mov	x3, x25\n"
-            "  58:	aa0703e4 	mov	x4, x7\n"
-            "  5c:	f9000eb6 	str	x22, [x21, #24]\n"
-            "  60:	f9002ab7 	str	x23, [x21, #80]\n"
-            "  64:	d63f0200 	blr	x16\n"
-            "  68:	f9400eb6 	ldr	x22, [x21, #24]\n"
-            "  6c:	f9402ab7 	ldr	x23, [x21, #80]\n"
-            "  70:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-            "  74:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
-            "  78:	b5000100 	cbnz	x0, 0x98\n"
-            "  7c:	f9401a87 	ldr	x7, [x20, #48]\n"
-            "  80:	10000000 	adr	x0, 0x80\n"
-            "  84:	f9000eb6 	str	x22, [x21, #24]\n"
-            "  88:	f9002ab7 	str	x23, [x21, #80]\n"
-            "  8c:	b9001278 	str	w24, [x19, #16]\n"
-            "  90:	f9401a7e 	ldr	x30, [x19, #48]\n"
-            "  94:	d61f00e0 	br	x7\n"
-            "  98:	aa0003f9 	mov	x25, x0\n"
-            "  9c:	f9002ea0 	str	x0, [x21, #88]"
+            "   c:	a905eab9 	stp	x25, x26, [x21, #88]\n"
+            "  10:	a906f2bb 	stp	x27, x28, [x21, #104]\n"
+            "  14:	d63f0200 	blr	x16\n"
+            "  18:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+            "  1c:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+            "  20:	f9403e90 	ldr	x16, [x20, #120]\n"
+            "  24:	f81f0fe0 	str	x0, [sp, #-16]!\n"
+            "  28:	d29579a0 	mov	x0, #0xabcd\n"
+            "  2c:	f2b7c040 	movk	x0, #0xbe02, lsl #16\n"
+            "  30:	f2dfd740 	movk	x0, #0xfeba, lsl #32\n"
+            "  34:	f2eff940 	movk	x0, #0x7fca, lsl #48\n"
+            "  38:	f9000eb6 	str	x22, [x21, #24]\n"
+            "  3c:	f9002ab7 	str	x23, [x21, #80]\n"
+            "  40:	d63f0200 	blr	x16\n"
+            "  44:	aa0003e7 	mov	x7, x0\n"
+            "  48:	f84107e0 	ldr	x0, [sp], #16\n"
+            "  4c:	f9400eb6 	ldr	x22, [x21, #24]\n"
+            "  50:	f9402ab7 	ldr	x23, [x21, #80]\n"
+            "  54:	aa0003f0 	mov	x16, x0\n"
+            "  58:	aa1503e0 	mov	x0, x21\n"
+            "  5c:	d2800001 	mov	x1, #0x0\n"
+            "  60:	d2800022 	mov	x2, #0x1\n"
+            "  64:	aa1903e3 	mov	x3, x25\n"
+            "  68:	aa0703e4 	mov	x4, x7\n"
+            "  6c:	f9002eb9 	str	x25, [x21, #88]\n"
+            "  70:	f9000eb6 	str	x22, [x21, #24]\n"
+            "  74:	f9002ab7 	str	x23, [x21, #80]\n"
+            "  78:	d63f0200 	blr	x16\n"
+            "  7c:	f9400eb6 	ldr	x22, [x21, #24]\n"
+            "  80:	f9402ab7 	ldr	x23, [x21, #80]\n"
+            "  84:	f9402eb9 	ldr	x25, [x21, #88]\n"
+            "  88:	b5000100 	cbnz	x0, 0xa8\n"
+            "  8c:	f9401a87 	ldr	x7, [x20, #48]\n"
+            "  90:	10000000 	adr	x0, 0x90\n"
+            "  94:	f9000eb6 	str	x22, [x21, #24]\n"
+            "  98:	f9002ab7 	str	x23, [x21, #80]\n"
+            "  9c:	b9001278 	str	w24, [x19, #16]\n"
+            "  a0:	f9401a7e 	ldr	x30, [x19, #48]\n"
+            "  a4:	d61f00e0 	br	x7\n"
+            "  a8:	aa0003f9 	mov	x25, x0"
         >>,
     ?assertStream(aarch64, Dump, Stream).
 
 get_list_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, Reg} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
     {State2, Reg} = ?BACKEND:and_(State1, {free, Reg}, -4),
     State3 = ?BACKEND:move_array_element(State2, Reg, 1, {y_reg, 1}),
@@ -1512,7 +1535,7 @@ get_list_test() ->
     ?assertStream(aarch64, Dump, Stream).
 
 is_integer_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:jump_table(State0, 1),
     Label = 1,
     Arg1 = {x_reg, 0},
@@ -1572,7 +1595,7 @@ cond_jump_to_label(Cond, Label, MMod, MSt0) ->
     end).
 
 is_number_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:jump_table(State0, 1),
     Label = 1,
     Arg1 = {x_reg, 0},
@@ -1624,7 +1647,7 @@ is_number_test() ->
     ?assertStream(aarch64, Dump, Stream).
 
 is_boolean_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:jump_table(State0, 1),
     Label = 1,
     {State2, Reg} = ?BACKEND:move_to_native_register(State1, {x_reg, 0}),
@@ -1653,7 +1676,7 @@ is_boolean_test() ->
 
 %% Test OP_WAIT_TIMEOUT pattern
 wait_timeout_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
 
     Label = 42,
     {State1, OffsetRef0} = ?BACKEND:set_continuation_to_offset(State0),
@@ -1678,7 +1701,7 @@ wait_timeout_test() ->
 
     Stream = ?BACKEND:stream(State10),
     Dump = <<
-        "   0:	100001a7 	adr	x7, 0x34\n"
+        "   0:	100001e7 	adr	x7, 0x3c\n"
         "   4:	914000e7 	add	x7, x7, #0x0, lsl #12\n"
         "   8:	f9000667 	str	x7, [x19, #8]\n"
         "   c:	d2827107 	mov	x7, #0x1388\n"
@@ -1686,42 +1709,48 @@ wait_timeout_test() ->
         "  14:	58fffe20 	ldr	x0, 0xffffffffffffffd8\n"
         "  18:	aa0703e1 	mov	x1, x7\n"
         "  1c:	d2800542 	mov	x2, #0x2a\n"
-        "  20:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  24:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  28:	b9001278 	str	w24, [x19, #16]\n"
-        "  2c:	f9401a7e 	ldr	x30, [x19, #48]\n"
-        "  30:	d61f0100 	br	x8\n"
-        "  34:	f9405690 	ldr	x16, [x20, #168]\n"
-        "  38:	58fffd00 	ldr	x0, 0xffffffffffffffd8\n"
-        "  3c:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  40:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  44:	d63f0200 	blr	x16\n"
-        "  48:	eb15001f 	cmp	x0, x21\n"
-        "  4c:	54000060 	b.eq	0x58\n"
-        "  50:	f9401a7e 	ldr	x30, [x19, #48]\n"
-        "  54:	d65f03c0 	ret\n"
-        "  58:	f9400eb6 	ldr	x22, [x21, #24]\n"
-        "  5c:	f9402ab7 	ldr	x23, [x21, #80]\n"
-        "  60:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-        "  64:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
-        "  68:	f9408690 	ldr	x16, [x20, #264]\n"
-        "  6c:	d2800040 	mov	x0, #0x2\n"
-        "  70:	d63f0200 	blr	x16\n"
-        "  74:	b5000120 	cbnz	x0, 0x98\n"
-        "  78:	f9407e87 	ldr	x7, [x20, #248]\n"
-        "  7c:	58fffae0 	ldr	x0, 0xffffffffffffffd8\n"
-        "  80:	d2800541 	mov	x1, #0x2a\n"
-        "  84:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  88:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  8c:	b9001278 	str	w24, [x19, #16]\n"
-        "  90:	f9401a7e 	ldr	x30, [x19, #48]\n"
-        "  94:	d61f00e0 	br	x7"
+        "  20:	a905eab9 	stp	x25, x26, [x21, #88]\n"
+        "  24:	a906f2bb 	stp	x27, x28, [x21, #104]\n"
+        "  28:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  2c:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  30:	b9001278 	str	w24, [x19, #16]\n"
+        "  34:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  38:	d61f0100 	br	x8\n"
+        "  3c:	f9405690 	ldr	x16, [x20, #168]\n"
+        "  40:	58fffcc0 	ldr	x0, 0xffffffffffffffd8\n"
+        "  44:	a905eab9 	stp	x25, x26, [x21, #88]\n"
+        "  48:	a906f2bb 	stp	x27, x28, [x21, #104]\n"
+        "  4c:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  50:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  54:	d63f0200 	blr	x16\n"
+        "  58:	eb15001f 	cmp	x0, x21\n"
+        "  5c:	54000060 	b.eq	0x68\n"
+        "  60:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  64:	d65f03c0 	ret\n"
+        "  68:	f9400eb6 	ldr	x22, [x21, #24]\n"
+        "  6c:	f9402ab7 	ldr	x23, [x21, #80]\n"
+        "  70:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+        "  74:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+        "  78:	f9408690 	ldr	x16, [x20, #264]\n"
+        "  7c:	d2800040 	mov	x0, #0x2\n"
+        "  80:	d63f0200 	blr	x16\n"
+        "  84:	b5000160 	cbnz	x0, 0xb0\n"
+        "  88:	f9407e87 	ldr	x7, [x20, #248]\n"
+        "  8c:	58fffa60 	ldr	x0, 0xffffffffffffffd8\n"
+        "  90:	d2800541 	mov	x1, #0x2a\n"
+        "  94:	a905eab9 	stp	x25, x26, [x21, #88]\n"
+        "  98:	a906f2bb 	stp	x27, x28, [x21, #104]\n"
+        "  9c:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  a0:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  a4:	b9001278 	str	w24, [x19, #16]\n"
+        "  a8:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  ac:	d61f00e0 	br	x7"
     >>,
     ?assertStream(aarch64, Dump, Stream).
 
 %% Test OP_WAIT pattern that uses set_continuation_to_label
 wait_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
 
     State1 = ?BACKEND:jump_table(State0, 5),
     State2 = ?BACKEND:add_label(State1, 1),
@@ -1743,17 +1772,19 @@ wait_test() ->
         "  1c:	914000e7 	add	x7, x7, #0x0, lsl #12\n"
         "  20:	f9000667 	str	x7, [x19, #8]\n"
         "  24:	f9407687 	ldr	x7, [x20, #232]\n"
-        "  28:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  2c:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  30:	b9001278 	str	w24, [x19, #16]\n"
-        "  34:	f9401a7e 	ldr	x30, [x19, #48]\n"
-        "  38:	d61f00e0 	br	x7"
+        "  28:	a905eab9 	stp	x25, x26, [x21, #88]\n"
+        "  2c:	a906f2bb 	stp	x27, x28, [x21, #104]\n"
+        "  30:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  34:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  38:	b9001278 	str	w24, [x19, #16]\n"
+        "  3c:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  40:	d61f00e0 	br	x7"
     >>,
     ?assertStream(aarch64, Dump, Stream).
 
 %% Test set_continuation_to_label with known label
 wait_known_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
 
     State1 = ?BACKEND:jump_table(State0, 5),
     State2 = ?BACKEND:add_label(State1, 1),
@@ -1774,17 +1805,19 @@ wait_known_test() ->
         "  18:	10000747 	adr	x7, 0x100\n"
         "  1c:	f9000667 	str	x7, [x19, #8]\n"
         "  20:	f9407687 	ldr	x7, [x20, #232]\n"
-        "  24:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  28:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  2c:	b9001278 	str	w24, [x19, #16]\n"
-        "  30:	f9401a7e 	ldr	x30, [x19, #48]\n"
-        "  34:	d61f00e0 	br	x7"
+        "  24:	a905eab9 	stp	x25, x26, [x21, #88]\n"
+        "  28:	a906f2bb 	stp	x27, x28, [x21, #104]\n"
+        "  2c:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  30:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  34:	b9001278 	str	w24, [x19, #16]\n"
+        "  38:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  3c:	d61f00e0 	br	x7"
     >>,
     ?assertStream(aarch64, Dump, Stream).
 
 %% set_continuation_to_label with a known label beyond ADR's ±1MB range
 wait_known_far_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:jump_table(State0, 5),
     State2 = ?BACKEND:add_label(State1, 1),
     Label = 2,
@@ -1804,7 +1837,7 @@ wait_known_far_test() ->
 
 %% set_continuation_to_label placeholder patched to a label beyond ADR range
 wait_forward_far_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:jump_table(State0, 5),
     State2 = ?BACKEND:add_label(State1, 1),
     Label = 2,
@@ -1824,7 +1857,7 @@ wait_forward_far_test() ->
 
 %% set_continuation_to_offset resolved beyond ADR range (the unicode_util case)
 set_continuation_to_offset_far_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, OffsetRef} = ?BACKEND:set_continuation_to_offset(State0),
     % Grow the stream past ADR's ±1MB range before resolving the continuation
     FillerSize = 16#1A0000,
@@ -1848,7 +1881,7 @@ set_continuation_to_offset_far_test() ->
 
 %% set_continuation_to_label with a known label far backwards
 wait_known_far_backwards_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:jump_table(State0, 5),
     Label = 2,
     State2 = ?BACKEND:add_label(State1, Label, 4),
@@ -1871,7 +1904,7 @@ wait_known_far_backwards_test() ->
     ).
 
 return_labels_and_lines_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:jump_table(State0, 2),
 
     % Test return_labels_and_lines with some sample labels and lines
@@ -1907,7 +1940,7 @@ return_labels_and_lines_test() ->
 
 %% Test call_primitive with {free, {x_reg, X}}
 gc_bif2_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, FuncPtr} = ?BACKEND:call_primitive(State0, ?PRIM_GET_IMPORTED_BIF, [jit_state, 42]),
     {State2, _ResultReg} = ?BACKEND:call_func_ptr(State1, {free, FuncPtr}, [
         ctx, 0, 3, {y_reg, 0}, {free, {x_reg, 0}}
@@ -1918,26 +1951,32 @@ gc_bif2_test() ->
         "   0:	f9402290 	ldr	x16, [x20, #64]\n"
         "   4:	58fffea0 	ldr	x0, 0xffffffffffffffd8\n"
         "   8:	d2800541 	mov	x1, #0x2a\n"
-        "   c:	d63f0200 	blr	x16\n"
-        "  10:	aa0003f0 	mov	x16, x0\n"
-        "  14:	aa1503e0 	mov	x0, x21\n"
-        "  18:	d2800001 	mov	x1, #0x0\n"
-        "  1c:	d2800062 	mov	x2, #0x3\n"
-        "  20:	f94002e3 	ldr	x3, [x23]\n"
-        "  24:	aa1903e4 	mov	x4, x25\n"
-        "  28:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  2c:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  30:	d63f0200 	blr	x16\n"
-        "  34:	f9400eb6 	ldr	x22, [x21, #24]\n"
-        "  38:	f9402ab7 	ldr	x23, [x21, #80]\n"
-        "  3c:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-        "  40:	a946f2bb 	ldp	x27, x28, [x21, #104]"
+        "   c:	a905eab9 	stp	x25, x26, [x21, #88]\n"
+        "  10:	a906f2bb 	stp	x27, x28, [x21, #104]\n"
+        "  14:	d63f0200 	blr	x16\n"
+        "  18:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+        "  1c:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+        "  20:	aa0003f0 	mov	x16, x0\n"
+        "  24:	aa1503e0 	mov	x0, x21\n"
+        "  28:	d2800001 	mov	x1, #0x0\n"
+        "  2c:	d2800062 	mov	x2, #0x3\n"
+        "  30:	f94002e3 	ldr	x3, [x23]\n"
+        "  34:	aa1903e4 	mov	x4, x25\n"
+        "  38:	a905eab9 	stp	x25, x26, [x21, #88]\n"
+        "  3c:	f90036bb 	str	x27, [x21, #104]\n"
+        "  40:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  44:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  48:	d63f0200 	blr	x16\n"
+        "  4c:	f9400eb6 	ldr	x22, [x21, #24]\n"
+        "  50:	f9402ab7 	ldr	x23, [x21, #80]\n"
+        "  54:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+        "  58:	f94036bb 	ldr	x27, [x21, #104]"
     >>,
     ?assertStream(aarch64, Dump, Stream).
 
 %% Test case where parameter value is in r1
 memory_ensure_free_with_roots_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, _FuncPtr} = ?BACKEND:call_primitive(State0, ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS, [
         ctx, jit_state, {free, r1}, 4, 1
     ]),
@@ -1948,13 +1987,15 @@ memory_ensure_free_with_roots_test() ->
         "   4:	aa0103e0 	mov	x0, x1\n"
         "   8:	d2800081 	mov	x1, #0x4\n"
         "   c:	d2800022 	mov	x2, #0x1\n"
-        "  10:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  14:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  18:	d63f0200 	blr	x16\n"
-        "  1c:	f9400eb6 	ldr	x22, [x21, #24]\n"
-        "  20:	f9402ab7 	ldr	x23, [x21, #80]\n"
-        "  24:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-        "  28:	a946f2bb 	ldp	x27, x28, [x21, #104]"
+        "  10:	a905eab9 	stp	x25, x26, [x21, #88]\n"
+        "  14:	a906f2bb 	stp	x27, x28, [x21, #104]\n"
+        "  18:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  1c:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  20:	d63f0200 	blr	x16\n"
+        "  24:	f9400eb6 	ldr	x22, [x21, #24]\n"
+        "  28:	f9402ab7 	ldr	x23, [x21, #80]\n"
+        "  2c:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+        "  30:	a946f2bb 	ldp	x27, x28, [x21, #104]"
     >>,
     ?assertStream(aarch64, Dump, Stream).
 
@@ -1964,8 +2005,10 @@ memory_ensure_free_with_roots_test() ->
 %% unreachable. Regression test: gc_bif to a y_reg followed by a compare
 %% read back a stale cached register on the inline fast path.
 call_primitive_with_cp_resumes_reachable_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
-    State1 = ?BACKEND:call_primitive_with_cp(State0, 4, [ctx, jit_state]),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
+    State1 = ?BACKEND:call_primitive_with_cp(State0, ?PRIM_CALL_EXT, [
+        ctx, jit_state, offset, 5, 2, -1
+    ]),
     % element 9 of #state{} is the regs cache
     RegsAfter = element(9, State1),
     Other = jit_regs:set_contents(jit_regs:new(0, 0), r7, {y_reg, 0}),
@@ -1973,36 +2016,42 @@ call_primitive_with_cp_resumes_reachable_test() ->
     ?assertEqual(#{}, jit_regs:get_all_contents(Merged)).
 
 call_ext_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State0, 2#1),
-    State2 = ?BACKEND:call_primitive_with_cp(State1, 4, [ctx, jit_state, 2, 5, -1]),
+    State2 = ?BACKEND:call_primitive_with_cp(State1, ?PRIM_CALL_EXT, [
+        ctx, jit_state, offset, 2, 5, -1
+    ]),
     ?BACKEND:assert_all_native_free(State2),
     Stream = ?BACKEND:stream(State2),
     Dump = <<
         "   0:	f1000718 	subs	x24, x24, #0x1\n"
-        "   4:	54000141 	b.ne	0x2c\n"
-        "   8:	10000127 	adr	x7, 0x2c\n"
+        "   4:	54000161 	b.ne	0x30\n"
+        "   8:	10000147 	adr	x7, 0x30\n"
         "   c:	f9000667 	str	x7, [x19, #8]\n"
         "  10:	f9400a87 	ldr	x7, [x20, #16]\n"
         "  14:	d2800020 	mov	x0, #0x1\n"
-        "  18:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  1c:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  20:	b9001278 	str	w24, [x19, #16]\n"
-        "  24:	f9401a7e 	ldr	x30, [x19, #48]\n"
-        "  28:	d61f00e0 	br	x7\n"
-        "  2c:	58fffdfe 	ldr	x30, 0xffffffffffffffe8\n"
-        "  30:	f280301e 	movk	x30, #0x180\n"
-        "  34:	f9401287 	ldr	x7, [x20, #32]\n"
-        "  38:	58fffd00 	ldr	x0, 0xffffffffffffffd8\n"
-        "  3c:	d2800041 	mov	x1, #0x2\n"
-        "  40:	d28000a2 	mov	x2, #0x5\n"
-        "  44:	92800003 	mov	x3, #0xffffffffffffffff\n"
-        "  48:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  4c:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  50:	b9001278 	str	w24, [x19, #16]\n"
-        "  54:	f90072be 	str	x30, [x21, #224]\n"
-        "  58:	f9401a7e 	ldr	x30, [x19, #48]\n"
-        "  5c:	d61f00e0 	br	x7"
+        "  18:	f9002eb9 	str	x25, [x21, #88]\n"
+        "  1c:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  20:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  24:	b9001278 	str	w24, [x19, #16]\n"
+        "  28:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  2c:	d61f00e0 	br	x7\n"
+        "  30:	58fffdde 	ldr	x30, 0xffffffffffffffe8\n"
+        "  34:	f280381e 	movk	x30, #0x1c0\n"
+        "  38:	f9401287 	ldr	x7, [x20, #32]\n"
+        "  3c:	58fffce0 	ldr	x0, 0xffffffffffffffd8\n"
+        "  40:	10ffffe1 	adr	x1, 0x3c\n"
+        "  44:	d2800042 	mov	x2, #0x2\n"
+        "  48:	d28000a3 	mov	x3, #0x5\n"
+        "  4c:	92800004 	mov	x4, #0xffffffffffffffff\n"
+        "  50:	a905eab9 	stp	x25, x26, [x21, #88]\n"
+        "  54:	a906f2bb 	stp	x27, x28, [x21, #104]\n"
+        "  58:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  5c:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  60:	b9001278 	str	w24, [x19, #16]\n"
+        "  64:	f90072be 	str	x30, [x21, #224]\n"
+        "  68:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  6c:	d61f00e0 	br	x7"
     >>,
     ?assertStream(aarch64, Dump, Stream).
 
@@ -2122,78 +2171,82 @@ import_stubs_test() ->
         "   4:	f9000eb6 	str	x22, [x21, #24]\n"
         "   8:	f9002ab7 	str	x23, [x21, #80]\n"
         "   c:	f90072be 	str	x30, [x21, #224]\n"
-        "  10:	f9400c30 	ldr	x16, [x1, #24]\n"
-        "  14:	b9402021 	ldr	w1, [x1, #32]\n"
-        "  18:	aa1503e0 	mov	x0, x21\n"
-        "  1c:	910162a2 	add	x2, x21, #0x58\n"
-        "  20:	b9012ea1 	str	w1, [x21, #300]\n"
-        "  24:	d63f0200 	blr	x16\n"
-        "  28:	a8c17be1 	ldp	x1, x30, [sp], #16\n"
-        "  2c:	b9012ebf 	str	wzr, [x21, #300]\n"
-        "  30:	f9400eb6 	ldr	x22, [x21, #24]\n"
-        "  34:	f9402ab7 	ldr	x23, [x21, #80]\n"
-        "  38:	f94006a3 	ldr	x3, [x21, #8]\n"
-        "  3c:	b4000720 	cbz	x0, 0x120\n"
-        "  40:	f9400063 	ldr	x3, [x3]\n"
-        "  44:	b50006e3 	cbnz	x3, 0x120\n"
-        "  48:	aa0003f9 	mov	x25, x0\n"
-        "  4c:	f9002ea0 	str	x0, [x21, #88]\n"
-        "  50:	d65f03c0 	ret\n"
-        "  54:	b9400043 	ldr	w3, [x2]\n"
-        "  58:	d341fc63 	lsr	x3, x3, #1\n"
-        "  5c:	cb030ef7 	sub	x23, x23, x3, lsl #3\n"
-        "  60:	a9bf0be1 	stp	x1, x2, [sp, #-16]!\n"
-        "  64:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  68:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  6c:	f90072be 	str	x30, [x21, #224]\n"
-        "  70:	f9400830 	ldr	x16, [x1, #16]\n"
-        "  74:	b9401821 	ldr	w1, [x1, #24]\n"
-        "  78:	aa1503e0 	mov	x0, x21\n"
-        "  7c:	910162a2 	add	x2, x21, #0x58\n"
-        "  80:	b9012ea1 	str	w1, [x21, #300]\n"
-        "  84:	d63f0200 	blr	x16\n"
-        "  88:	a8c10be1 	ldp	x1, x2, [sp], #16\n"
-        "  8c:	b9012ebf 	str	wzr, [x21, #300]\n"
-        "  90:	f9400eb6 	ldr	x22, [x21, #24]\n"
-        "  94:	f9402ab7 	ldr	x23, [x21, #80]\n"
-        "  98:	f94006a3 	ldr	x3, [x21, #8]\n"
-        "  9c:	b4000440 	cbz	x0, 0x124\n"
-        "  a0:	f9400063 	ldr	x3, [x3]\n"
-        "  a4:	b5000403 	cbnz	x3, 0x124\n"
-        "  a8:	aa0003f9 	mov	x25, x0\n"
-        "  ac:	f9002ea0 	str	x0, [x21, #88]\n"
-        "  b0:	b9400043 	ldr	w3, [x2]\n"
-        "  b4:	d341fc63 	lsr	x3, x3, #1\n"
-        "  b8:	8b030ef7 	add	x23, x23, x3, lsl #3\n"
-        "  bc:	f94072be 	ldr	x30, [x21, #224]\n"
-        "  c0:	b7f8005e 	tbnz	x30, #63, 0xc8\n"
-        "  c4:	d65f03c0 	ret\n"
-        "  c8:	14000000 	b	0xc8\n"
-        "  cc:	d2800002 	mov	x2, #0x0\n"
-        "  d0:	d2800023 	mov	x3, #0x1\n"
-        "  d4:	b9001278 	str	w24, [x19, #16]\n"
-        "  d8:	f941c290 	ldr	x16, [x20, #896]\n"
-        "  dc:	58fff7e0 	ldr	x0, 0xffffffffffffffd8\n"
-        "  e0:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  e4:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  e8:	f90072be 	str	x30, [x21, #224]\n"
-        "  ec:	d63f0200 	blr	x16\n"
-        "  f0:	37000060 	tbnz	w0, #0, 0xfc\n"
-        "  f4:	f9401a7e 	ldr	x30, [x19, #48]\n"
-        "  f8:	d65f03c0 	ret\n"
-        "  fc:	f9400eb6 	ldr	x22, [x21, #24]\n"
-        " 100:	f9402ab7 	ldr	x23, [x21, #80]\n"
-        " 104:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-        " 108:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
-        " 10c:	f94072be 	ldr	x30, [x21, #224]\n"
-        " 110:	37080060 	tbnz	w0, #1, 0x11c\n"
-        " 114:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
-        " 118:	d61f0000 	br	x0\n"
-        " 11c:	d65f03c0 	ret\n"
-        " 120:	d2800002 	mov	x2, #0x0\n"
-        " 124:	aa0003e3 	mov	x3, x0\n"
-        " 128:	f94072be 	ldr	x30, [x21, #224]\n"
-        " 12c:	17ffffea 	b	0xd4"
+        "  10:	a905eab9 	stp	x25, x26, [x21, #88]\n"
+        "  14:	a906f2bb 	stp	x27, x28, [x21, #104]\n"
+        "  18:	f9400c30 	ldr	x16, [x1, #24]\n"
+        "  1c:	b9402021 	ldr	w1, [x1, #32]\n"
+        "  20:	aa1503e0 	mov	x0, x21\n"
+        "  24:	910162a2 	add	x2, x21, #0x58\n"
+        "  28:	b9012ea1 	str	w1, [x21, #300]\n"
+        "  2c:	d63f0200 	blr	x16\n"
+        "  30:	a8c17be1 	ldp	x1, x30, [sp], #16\n"
+        "  34:	b9012ebf 	str	wzr, [x21, #300]\n"
+        "  38:	f9400eb6 	ldr	x22, [x21, #24]\n"
+        "  3c:	f9402ab7 	ldr	x23, [x21, #80]\n"
+        "  40:	f94006a3 	ldr	x3, [x21, #8]\n"
+        "  44:	b4000760 	cbz	x0, 0x130\n"
+        "  48:	f9400063 	ldr	x3, [x3]\n"
+        "  4c:	b5000723 	cbnz	x3, 0x130\n"
+        "  50:	aa0003f9 	mov	x25, x0\n"
+        "  54:	d65f03c0 	ret\n"
+        "  58:	b9400043 	ldr	w3, [x2]\n"
+        "  5c:	d341fc63 	lsr	x3, x3, #1\n"
+        "  60:	cb030ef7 	sub	x23, x23, x3, lsl #3\n"
+        "  64:	a9bf0be1 	stp	x1, x2, [sp, #-16]!\n"
+        "  68:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  6c:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  70:	f90072be 	str	x30, [x21, #224]\n"
+        "  74:	a905eab9 	stp	x25, x26, [x21, #88]\n"
+        "  78:	a906f2bb 	stp	x27, x28, [x21, #104]\n"
+        "  7c:	f9400830 	ldr	x16, [x1, #16]\n"
+        "  80:	b9401821 	ldr	w1, [x1, #24]\n"
+        "  84:	aa1503e0 	mov	x0, x21\n"
+        "  88:	910162a2 	add	x2, x21, #0x58\n"
+        "  8c:	b9012ea1 	str	w1, [x21, #300]\n"
+        "  90:	d63f0200 	blr	x16\n"
+        "  94:	a8c10be1 	ldp	x1, x2, [sp], #16\n"
+        "  98:	b9012ebf 	str	wzr, [x21, #300]\n"
+        "  9c:	f9400eb6 	ldr	x22, [x21, #24]\n"
+        "  a0:	f9402ab7 	ldr	x23, [x21, #80]\n"
+        "  a4:	f94006a3 	ldr	x3, [x21, #8]\n"
+        "  a8:	b4000460 	cbz	x0, 0x134\n"
+        "  ac:	f9400063 	ldr	x3, [x3]\n"
+        "  b0:	b5000423 	cbnz	x3, 0x134\n"
+        "  b4:	aa0003f9 	mov	x25, x0\n"
+        "  b8:	b9400043 	ldr	w3, [x2]\n"
+        "  bc:	d341fc63 	lsr	x3, x3, #1\n"
+        "  c0:	8b030ef7 	add	x23, x23, x3, lsl #3\n"
+        "  c4:	f94072be 	ldr	x30, [x21, #224]\n"
+        "  c8:	b7f8005e 	tbnz	x30, #63, 0xd0\n"
+        "  cc:	d65f03c0 	ret\n"
+        "  d0:	14000000 	b	0xd0\n"
+        "  d4:	d2800002 	mov	x2, #0x0\n"
+        "  d8:	d2800023 	mov	x3, #0x1\n"
+        "  dc:	a905eab9 	stp	x25, x26, [x21, #88]\n"
+        "  e0:	a906f2bb 	stp	x27, x28, [x21, #104]\n"
+        "  e4:	b9001278 	str	w24, [x19, #16]\n"
+        "  e8:	f941c290 	ldr	x16, [x20, #896]\n"
+        "  ec:	58fff760 	ldr	x0, 0xffffffffffffffd8\n"
+        "  f0:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  f4:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  f8:	f90072be 	str	x30, [x21, #224]\n"
+        "  fc:	d63f0200 	blr	x16\n"
+        " 100:	37000060 	tbnz	w0, #0, 0x10c\n"
+        " 104:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        " 108:	d65f03c0 	ret\n"
+        " 10c:	f9400eb6 	ldr	x22, [x21, #24]\n"
+        " 110:	f9402ab7 	ldr	x23, [x21, #80]\n"
+        " 114:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+        " 118:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+        " 11c:	f94072be 	ldr	x30, [x21, #224]\n"
+        " 120:	37080060 	tbnz	w0, #1, 0x12c\n"
+        " 124:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
+        " 128:	d61f0000 	br	x0\n"
+        " 12c:	d65f03c0 	ret\n"
+        " 130:	d2800002 	mov	x2, #0x0\n"
+        " 134:	aa0003e3 	mov	x3, x0\n"
+        " 138:	f94072be 	ldr	x30, [x21, #224]\n"
+        " 13c:	17ffffea 	b	0xe4"
     >>,
     ?assertStream(aarch64, Dump, ?BACKEND:stream(State)).
 
@@ -2203,7 +2256,7 @@ import_stubs_no_import_test() ->
     ?assertEqual(<<>>, ?BACKEND:stream(State)).
 
 call_fun_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State0, 2#1),
     FuncReg = {x_reg, 0},
     ArgsCount = 0,
@@ -2227,64 +2280,68 @@ call_fun_test() ->
     ),
     State8 = ?BACKEND:free_native_registers(State7, [RegCopy]),
     State9 = ?BACKEND:call_primitive_with_cp(State8, ?PRIM_CALL_FUN, [
-        ctx, jit_state, Reg, ArgsCount
+        ctx, jit_state, offset, Reg, ArgsCount
     ]),
     ?BACKEND:assert_all_native_free(State9),
     Stream = ?BACKEND:stream(State9),
     Dump = <<
         "   0:	f1000718 	subs	x24, x24, #0x1\n"
-        "   4:	54000141 	b.ne	0x2c\n"
-        "   8:	10000127 	adr	x7, 0x2c\n"
+        "   4:	54000161 	b.ne	0x30\n"
+        "   8:	10000147 	adr	x7, 0x30\n"
         "   c:	f9000667 	str	x7, [x19, #8]\n"
         "  10:	f9400a87 	ldr	x7, [x20, #16]\n"
         "  14:	d2800020 	mov	x0, #0x1\n"
-        "  18:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  1c:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  20:	b9001278 	str	w24, [x19, #16]\n"
-        "  24:	f9401a7e 	ldr	x30, [x19, #48]\n"
-        "  28:	d61f00e0 	br	x7\n"
-        "  2c:	aa1903e7 	mov	x7, x25\n"
-        "  30:	aa0703e8 	mov	x8, x7\n"
-        "  34:	36000148 	tbz	w8, #0, 0x5c\n"
-        "  38:	f9404e87 	ldr	x7, [x20, #152]\n"
-        "  3c:	10000000 	adr	x0, 0x3c\n"
-        "  40:	d2803161 	mov	x1, #0x18b\n"
-        "  44:	aa0803e2 	mov	x2, x8\n"
-        "  48:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  4c:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  50:	b9001278 	str	w24, [x19, #16]\n"
-        "  54:	f9401a7e 	ldr	x30, [x19, #48]\n"
-        "  58:	d61f00e0 	br	x7\n"
-        "  5c:	927ef508 	and	x8, x8, #0xfffffffffffffffc\n"
-        "  60:	f9400108 	ldr	x8, [x8]\n"
-        "  64:	92401509 	and	x9, x8, #0x3f\n"
-        "  68:	f100513f 	cmp	x9, #0x14\n"
-        "  6c:	54000140 	b.eq	0x94\n"
-        "  70:	f9404e87 	ldr	x7, [x20, #152]\n"
-        "  74:	10000000 	adr	x0, 0x74\n"
-        "  78:	d2803161 	mov	x1, #0x18b\n"
-        "  7c:	aa0803e2 	mov	x2, x8\n"
-        "  80:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  84:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  88:	b9001278 	str	w24, [x19, #16]\n"
-        "  8c:	f9401a7e 	ldr	x30, [x19, #48]\n"
-        "  90:	d61f00e0 	br	x7\n"
-        "  94:	58fffabe 	ldr	x30, 0xffffffffffffffe8\n"
-        "  98:	f280601e 	movk	x30, #0x300\n"
-        "  9c:	f9408288 	ldr	x8, [x20, #256]\n"
-        "  a0:	aa0703e0 	mov	x0, x7\n"
-        "  a4:	d2800001 	mov	x1, #0x0\n"
-        "  a8:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  ac:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  b0:	b9001278 	str	w24, [x19, #16]\n"
-        "  b4:	f90072be 	str	x30, [x21, #224]\n"
-        "  b8:	f9401a7e 	ldr	x30, [x19, #48]\n"
-        "  bc:	d61f0100 	br	x8"
+        "  18:	f9002eb9 	str	x25, [x21, #88]\n"
+        "  1c:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  20:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  24:	b9001278 	str	w24, [x19, #16]\n"
+        "  28:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  2c:	d61f00e0 	br	x7\n"
+        "  30:	aa1903e7 	mov	x7, x25\n"
+        "  34:	aa0703e8 	mov	x8, x7\n"
+        "  38:	36000148 	tbz	w8, #0, 0x60\n"
+        "  3c:	f9404e87 	ldr	x7, [x20, #152]\n"
+        "  40:	10000000 	adr	x0, 0x40\n"
+        "  44:	d2803161 	mov	x1, #0x18b\n"
+        "  48:	aa0803e2 	mov	x2, x8\n"
+        "  4c:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  50:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  54:	b9001278 	str	w24, [x19, #16]\n"
+        "  58:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  5c:	d61f00e0 	br	x7\n"
+        "  60:	927ef508 	and	x8, x8, #0xfffffffffffffffc\n"
+        "  64:	f9400108 	ldr	x8, [x8]\n"
+        "  68:	92401509 	and	x9, x8, #0x3f\n"
+        "  6c:	f100513f 	cmp	x9, #0x14\n"
+        "  70:	54000140 	b.eq	0x98\n"
+        "  74:	f9404e87 	ldr	x7, [x20, #152]\n"
+        "  78:	10000000 	adr	x0, 0x78\n"
+        "  7c:	d2803161 	mov	x1, #0x18b\n"
+        "  80:	aa0803e2 	mov	x2, x8\n"
+        "  84:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  88:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  8c:	b9001278 	str	w24, [x19, #16]\n"
+        "  90:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  94:	d61f00e0 	br	x7\n"
+        "  98:	58fffa9e 	ldr	x30, 0xffffffffffffffe8\n"
+        "  9c:	f280681e 	movk	x30, #0x340\n"
+        "  a0:	f9408288 	ldr	x8, [x20, #256]\n"
+        "  a4:	10000000 	adr	x0, 0xa4\n"
+        "  a8:	aa0703e1 	mov	x1, x7\n"
+        "  ac:	d2800002 	mov	x2, #0x0\n"
+        "  b0:	a905eab9 	stp	x25, x26, [x21, #88]\n"
+        "  b4:	a906f2bb 	stp	x27, x28, [x21, #104]\n"
+        "  b8:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  bc:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  c0:	b9001278 	str	w24, [x19, #16]\n"
+        "  c4:	f90072be 	str	x30, [x21, #224]\n"
+        "  c8:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  cc:	d61f0100 	br	x8"
     >>,
     ?assertStream(aarch64, Dump, Stream).
 
 decrement_reductions_invalidates_cache_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, Reg} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
     State2 = ?BACKEND:free_native_registers(State1, [Reg]),
     State3 = ?BACKEND:decrement_reductions_and_maybe_schedule_next(State2, 2#1),
@@ -2293,17 +2350,18 @@ decrement_reductions_invalidates_cache_test() ->
     Dump = <<
         "   0:	aa1903e7 	mov	x7, x25\n"
         "   4:	f1000718 	subs	x24, x24, #0x1\n"
-        "   8:	54000141 	b.ne	0x30\n"
-        "   c:	10000127 	adr	x7, 0x30\n"
+        "   8:	54000161 	b.ne	0x34\n"
+        "   c:	10000147 	adr	x7, 0x34\n"
         "  10:	f9000667 	str	x7, [x19, #8]\n"
         "  14:	f9400a87 	ldr	x7, [x20, #16]\n"
         "  18:	d2800020 	mov	x0, #0x1\n"
-        "  1c:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  20:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  24:	b9001278 	str	w24, [x19, #16]\n"
-        "  28:	f9401a7e 	ldr	x30, [x19, #48]\n"
-        "  2c:	d61f00e0 	br	x7\n"
-        "  30:	aa1903e7 	mov	x7, x25"
+        "  1c:	f9002eb9 	str	x25, [x21, #88]\n"
+        "  20:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  24:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  28:	b9001278 	str	w24, [x19, #16]\n"
+        "  2c:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  30:	d61f00e0 	br	x7\n"
+        "  34:	aa1903e7 	mov	x7, x25"
     >>,
     ?assertStream(aarch64, Dump, Stream).
 
@@ -2315,14 +2373,13 @@ move_to_vm_register_test0(State, Source, Dest, Dump) ->
 move_to_vm_register_test_() ->
     {setup,
         fun() ->
-            ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0))
+            ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0))
         end,
         fun(State0) ->
             [
                 ?_test(begin
                     move_to_vm_register_test0(State0, 0, {x_reg, 0}, <<
-                        "   0:	aa1f03f9 	mov	x25, xzr\n"
-                        "   4:	f9002ebf 	str	xzr, [x21, #88]"
+                        "   0:	aa1f03f9 	mov	x25, xzr"
                     >>)
                 end),
                 ?_test(begin
@@ -2348,8 +2405,7 @@ move_to_vm_register_test_() ->
                 %% Test: Immediate to x_reg
                 ?_test(begin
                     move_to_vm_register_test0(State0, 42, {x_reg, 0}, <<
-                        "   0:	d2800559 	mov	x25, #0x2a\n"
-                        "   4:	f9002eb9 	str	x25, [x21, #88]"
+                        "   0:	d2800559 	mov	x25, #0x2a"
                     >>)
                 end),
                 ?_test(begin
@@ -2380,8 +2436,7 @@ move_to_vm_register_test_() ->
                 %% Test: x_reg to x_reg
                 ?_test(begin
                     move_to_vm_register_test0(State0, {x_reg, 1}, {x_reg, 2}, <<
-                        "   0:	aa1a03fb 	mov	x27, x26\n"
-                        "   4:	f90036bb 	str	x27, [x21, #104]"
+                        "   0:	aa1a03fb 	mov	x27, x26"
                     >>)
                 end),
                 %% Test: x_reg to ptr
@@ -2393,8 +2448,7 @@ move_to_vm_register_test_() ->
                 %% Test: ptr to x_reg
                 ?_test(begin
                     move_to_vm_register_test0(State0, {ptr, r9}, {x_reg, 3}, <<
-                        "   0:	f940013c 	ldr	x28, [x9]\n"
-                        "   4:	f9003abc 	str	x28, [x21, #112]"
+                        "   0:	f940013c 	ldr	x28, [x9]"
                     >>)
                 end),
                 %% Test: x_reg to y_reg
@@ -2406,22 +2460,19 @@ move_to_vm_register_test_() ->
                 %% Test: y_reg to x_reg
                 ?_test(begin
                     move_to_vm_register_test0(State0, {y_reg, 0}, {x_reg, 3}, <<
-                        "   0:	f94002fc 	ldr	x28, [x23]\n"
-                        "   4:	f9003abc 	str	x28, [x21, #112]"
+                        "   0:	f94002fc 	ldr	x28, [x23]"
                     >>)
                 end),
                 %% Test: y_reg to y_reg
                 ?_test(begin
                     move_to_vm_register_test0(State0, {y_reg, 1}, {x_reg, 3}, <<
-                        "   0:	f94006fc 	ldr	x28, [x23, #8]\n"
-                        "   4:	f9003abc 	str	x28, [x21, #112]"
+                        "   0:	f94006fc 	ldr	x28, [x23, #8]"
                     >>)
                 end),
                 %% Test: Native register to x_reg
                 ?_test(begin
                     move_to_vm_register_test0(State0, r10, {x_reg, 0}, <<
-                        "   0:	aa0a03f9 	mov	x25, x10\n"
-                        "   4:	f9002eaa 	str	x10, [x21, #88]"
+                        "   0:	aa0a03f9 	mov	x25, x10"
                     >>)
                 end),
                 ?_test(begin
@@ -2447,8 +2498,7 @@ move_to_vm_register_test_() ->
                         "   0:	d29bde19 	mov	x25, #0xdef0\n"
                         "   4:	f2b35799 	movk	x25, #0x9abc, lsl #16\n"
                         "   8:	f2cacf19 	movk	x25, #0x5678, lsl #32\n"
-                        "   c:	f2e24699 	movk	x25, #0x1234, lsl #48\n"
-                        "  10:	f9002eb9 	str	x25, [x21, #88]"
+                        "   c:	f2e24699 	movk	x25, #0x1234, lsl #48"
                     >>)
                 end),
                 ?_test(begin
@@ -2505,8 +2555,7 @@ move_to_vm_register_test_() ->
                 %% Test: Negative immediate to x_reg
                 ?_test(begin
                     move_to_vm_register_test0(State0, -1, {x_reg, 0}, <<
-                        "   0:	92800019 	mov	x25, #0xffffffffffffffff\n"
-                        "   4:	f9002eb9 	str	x25, [x21, #88]"
+                        "   0:	92800019 	mov	x25, #0xffffffffffffffff"
                     >>)
                 end),
                 %% Test: ptr with offset to fp_reg (term_to_float)
@@ -2535,15 +2584,14 @@ move_array_element_test0(State, Reg, Index, Dest, Dump) ->
 move_array_element_test_() ->
     {setup,
         fun() ->
-            ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0))
+            ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0))
         end,
         fun(State0) ->
             [
                 %% move_array_element: reg[x] to x_reg
                 ?_test(begin
                     move_array_element_test0(State0, r8, 2, {x_reg, 0}, <<
-                        "   0:	f9400919 	ldr	x25, [x8, #16]\n"
-                        "   4:	f9002eb9 	str	x25, [x21, #88]"
+                        "   0:	f9400919 	ldr	x25, [x8, #16]"
                     >>)
                 end),
                 %% move_array_element: reg[x] to ptr
@@ -2586,8 +2634,7 @@ move_array_element_test_() ->
                     move_array_element_test0(State1, r8, {free, Reg}, {x_reg, 2}, <<
                         "   0:	f9401107 	ldr	x7, [x8, #32]\n"
                         "   4:	f8677907 	ldr	x7, [x8, x7, lsl #3]\n"
-                        "   8:	aa0703fb 	mov	x27, x7\n"
-                        "   c:	f90036a7 	str	x7, [x21, #104]"
+                        "   8:	aa0703fb 	mov	x27, x7"
                     >>)
                 end),
                 %% move_array_element: reg_x[reg_y] to pointer (large x reg)
@@ -2614,7 +2661,7 @@ move_array_element_test_() ->
 get_array_element_test_() ->
     {setup,
         fun() ->
-            ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0))
+            ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0))
         end,
         fun(State0) ->
             [
@@ -2634,7 +2681,7 @@ get_array_element_test_() ->
 move_to_array_element_test_() ->
     {setup,
         fun() ->
-            ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0))
+            ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0))
         end,
         fun(State0) ->
             [
@@ -2737,7 +2784,7 @@ move_to_array_element_test_() ->
 move_to_native_register_test_() ->
     {setup,
         fun() ->
-            ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0))
+            ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0))
         end,
         fun(State0) ->
             [
@@ -2837,7 +2884,7 @@ add_test0(State0, Reg, Imm, Dump) ->
 add_test_() ->
     {setup,
         fun() ->
-            ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0))
+            ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0))
         end,
         fun(State0) ->
             [
@@ -2867,7 +2914,7 @@ sub_test0(State0, Reg, Imm, Dump) ->
 sub_test_() ->
     {setup,
         fun() ->
-            ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0))
+            ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0))
         end,
         fun(State0) ->
             [
@@ -2897,7 +2944,7 @@ mul_test0(State0, Reg, Imm, Dump) ->
 mul_test_() ->
     {setup,
         fun() ->
-            ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0))
+            ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0))
         end,
         fun(State0) ->
             [
@@ -2968,40 +3015,42 @@ mul_test_() ->
 return_to_caller_test() ->
     Stream = jit_tests_common:compile_opcodes(?BACKEND, <<?OP_RETURN>>),
     Dump = <<
-        "   0:	b7fffcde 	tbnz	x30, #63, 0xffffffffffffff98\n"
+        "   0:	b7fffc9e 	tbnz	x30, #63, 0xffffffffffffff90\n"
         "   4:	d65f03c0 	ret\n"
         "   8:	f9402a87 	ldr	x7, [x20, #80]\n"
-        "   c:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  10:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  14:	b9001278 	str	w24, [x19, #16]\n"
-        "  18:	f90072be 	str	x30, [x21, #224]\n"
-        "  1c:	f9401a7e 	ldr	x30, [x19, #48]\n"
-        "  20:	d61f00e0 	br	x7\n"
-        "  24:	d358fbc7 	ubfx	x7, x30, #24, #39\n"
-        "  28:	f94002a8 	ldr	x8, [x21]\n"
-        "  2c:	f9400108 	ldr	x8, [x8]\n"
-        "  30:	f8677908 	ldr	x8, [x8, x7, lsl #3]\n"
-        "  34:	f9403d09 	ldr	x9, [x8, #120]\n"
-        "  38:	b4000089 	cbz	x9, 0x48\n"
-        "  3c:	d3425fc7 	ubfx	x7, x30, #2, #22\n"
-        "  40:	8b070129 	add	x9, x9, x7\n"
-        "  44:	d61f0120 	br	x9\n"
-        "  48:	b9001278 	str	w24, [x19, #16]\n"
-        "  4c:	f9418e90 	ldr	x16, [x20, #792]\n"
-        "  50:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  54:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  58:	f90072be 	str	x30, [x21, #224]\n"
-        "  5c:	d63f0200 	blr	x16\n"
-        "  60:	37000060 	tbnz	w0, #0, 0x6c\n"
-        "  64:	f9401a7e 	ldr	x30, [x19, #48]\n"
-        "  68:	d65f03c0 	ret\n"
-        "  6c:	f9400eb6 	ldr	x22, [x21, #24]\n"
-        "  70:	f9402ab7 	ldr	x23, [x21, #80]\n"
-        "  74:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-        "  78:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
-        "  7c:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
-        "  80:	f94072be 	ldr	x30, [x21, #224]\n"
-        "  84:	d61f0000 	br	x0"
+        "   c:	f9002eb9 	str	x25, [x21, #88]\n"
+        "  10:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  14:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  18:	b9001278 	str	w24, [x19, #16]\n"
+        "  1c:	f90072be 	str	x30, [x21, #224]\n"
+        "  20:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  24:	d61f00e0 	br	x7\n"
+        "  28:	d358fbc7 	ubfx	x7, x30, #24, #39\n"
+        "  2c:	f94002a8 	ldr	x8, [x21]\n"
+        "  30:	f9400108 	ldr	x8, [x8]\n"
+        "  34:	f8677908 	ldr	x8, [x8, x7, lsl #3]\n"
+        "  38:	f9403d09 	ldr	x9, [x8, #120]\n"
+        "  3c:	b4000089 	cbz	x9, 0x4c\n"
+        "  40:	d3425fc7 	ubfx	x7, x30, #2, #22\n"
+        "  44:	8b070129 	add	x9, x9, x7\n"
+        "  48:	d61f0120 	br	x9\n"
+        "  4c:	b9001278 	str	w24, [x19, #16]\n"
+        "  50:	f9418e90 	ldr	x16, [x20, #792]\n"
+        "  54:	f9002eb9 	str	x25, [x21, #88]\n"
+        "  58:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  5c:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  60:	f90072be 	str	x30, [x21, #224]\n"
+        "  64:	d63f0200 	blr	x16\n"
+        "  68:	37000060 	tbnz	w0, #0, 0x74\n"
+        "  6c:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  70:	d65f03c0 	ret\n"
+        "  74:	f9400eb6 	ldr	x22, [x21, #24]\n"
+        "  78:	f9402ab7 	ldr	x23, [x21, #80]\n"
+        "  7c:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+        "  80:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+        "  84:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
+        "  88:	f94072be 	ldr	x30, [x21, #224]\n"
+        "  8c:	d61f0000 	br	x0"
     >>,
     ?assertStream(aarch64, Dump, Stream).
 
@@ -3041,7 +3090,7 @@ call_test() ->
     Dump = <<
         "   0:	d10022f7 	sub	x23, x23, #0x8\n"
         "   4:	eb1602ff 	cmp	x23, x22\n"
-        "   8:	54000663 	b.cc	0xd4\n"
+        "   8:	540006a3 	b.cc	0xdc\n"
         "   c:	f90002fe 	str	x30, [x23]\n"
         "  10:	f1000718 	subs	x24, x24, #0x1\n"
         "  14:	54000800 	b.eq	0x114\n"
@@ -3061,51 +3110,51 @@ call_test() ->
         "  4c:	f9401a7e 	ldr	x30, [x19, #48]\n"
         "  50:	d61f00e0 	br	x7\n"
         "  54:	f9402a87 	ldr	x7, [x20, #80]\n"
-        "  58:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  5c:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  60:	b9001278 	str	w24, [x19, #16]\n"
-        "  64:	f90072be 	str	x30, [x21, #224]\n"
-        "  68:	f9401a7e 	ldr	x30, [x19, #48]\n"
-        "  6c:	d61f00e0 	br	x7\n"
-        "  70:	d358fbc7 	ubfx	x7, x30, #24, #39\n"
-        "  74:	f94002a8 	ldr	x8, [x21]\n"
-        "  78:	f9400108 	ldr	x8, [x8]\n"
-        "  7c:	f8677908 	ldr	x8, [x8, x7, lsl #3]\n"
-        "  80:	f9403d09 	ldr	x9, [x8, #120]\n"
-        "  84:	b4000089 	cbz	x9, 0x94\n"
-        "  88:	d3425fc7 	ubfx	x7, x30, #2, #22\n"
-        "  8c:	8b070129 	add	x9, x9, x7\n"
-        "  90:	d61f0120 	br	x9\n"
-        "  94:	b9001278 	str	w24, [x19, #16]\n"
-        "  98:	f9418e90 	ldr	x16, [x20, #792]\n"
-        "  9c:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  a0:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  a4:	f90072be 	str	x30, [x21, #224]\n"
-        "  a8:	d63f0200 	blr	x16\n"
-        "  ac:	37000060 	tbnz	w0, #0, 0xb8\n"
-        "  b0:	f9401a7e 	ldr	x30, [x19, #48]\n"
-        "  b4:	d65f03c0 	ret\n"
-        "  b8:	f9400eb6 	ldr	x22, [x21, #24]\n"
-        "  bc:	f9402ab7 	ldr	x23, [x21, #80]\n"
-        "  c0:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-        "  c4:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
-        "  c8:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
-        "  cc:	f94072be 	ldr	x30, [x21, #224]\n"
-        "  d0:	d61f0000 	br	x0\n"
-        "  d4:	910022f7 	add	x23, x23, #0x8\n"
-        "  d8:	f9401690 	ldr	x16, [x20, #40]\n"
-        "  dc:	d2800000 	mov	x0, #0x0\n"
-        "  e0:	aa0003e1 	mov	x1, x0\n"
-        "  e4:	aa0003e2 	mov	x2, x0\n"
-        "  e8:	f9000eb6 	str	x22, [x21, #24]\n"
-        "  ec:	f9002ab7 	str	x23, [x21, #80]\n"
-        "  f0:	f90072be 	str	x30, [x21, #224]\n"
-        "  f4:	d63f0200 	blr	x16\n"
-        "  f8:	f94072be 	ldr	x30, [x21, #224]\n"
-        "  fc:	f9400eb6 	ldr	x22, [x21, #24]\n"
-        " 100:	f9402ab7 	ldr	x23, [x21, #80]\n"
-        " 104:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-        " 108:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+        "  58:	f9002eb9 	str	x25, [x21, #88]\n"
+        "  5c:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  60:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  64:	b9001278 	str	w24, [x19, #16]\n"
+        "  68:	f90072be 	str	x30, [x21, #224]\n"
+        "  6c:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  70:	d61f00e0 	br	x7\n"
+        "  74:	d358fbc7 	ubfx	x7, x30, #24, #39\n"
+        "  78:	f94002a8 	ldr	x8, [x21]\n"
+        "  7c:	f9400108 	ldr	x8, [x8]\n"
+        "  80:	f8677908 	ldr	x8, [x8, x7, lsl #3]\n"
+        "  84:	f9403d09 	ldr	x9, [x8, #120]\n"
+        "  88:	b4000089 	cbz	x9, 0x98\n"
+        "  8c:	d3425fc7 	ubfx	x7, x30, #2, #22\n"
+        "  90:	8b070129 	add	x9, x9, x7\n"
+        "  94:	d61f0120 	br	x9\n"
+        "  98:	b9001278 	str	w24, [x19, #16]\n"
+        "  9c:	f9418e90 	ldr	x16, [x20, #792]\n"
+        "  a0:	f9002eb9 	str	x25, [x21, #88]\n"
+        "  a4:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  a8:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  ac:	f90072be 	str	x30, [x21, #224]\n"
+        "  b0:	d63f0200 	blr	x16\n"
+        "  b4:	37000060 	tbnz	w0, #0, 0xc0\n"
+        "  b8:	f9401a7e 	ldr	x30, [x19, #48]\n"
+        "  bc:	d65f03c0 	ret\n"
+        "  c0:	f9400eb6 	ldr	x22, [x21, #24]\n"
+        "  c4:	f9402ab7 	ldr	x23, [x21, #80]\n"
+        "  c8:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+        "  cc:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+        "  d0:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
+        "  d4:	f94072be 	ldr	x30, [x21, #224]\n"
+        "  d8:	d61f0000 	br	x0\n"
+        "  dc:	910022f7 	add	x23, x23, #0x8\n"
+        "  e0:	f9401690 	ldr	x16, [x20, #40]\n"
+        "  e4:	d2800000 	mov	x0, #0x0\n"
+        "  e8:	aa0003e1 	mov	x1, x0\n"
+        "  ec:	aa0003e2 	mov	x2, x0\n"
+        "  f0:	f9000eb6 	str	x22, [x21, #24]\n"
+        "  f4:	f9002ab7 	str	x23, [x21, #80]\n"
+        "  f8:	f90072be 	str	x30, [x21, #224]\n"
+        "  fc:	d63f0200 	blr	x16\n"
+        " 100:	f94072be 	ldr	x30, [x21, #224]\n"
+        " 104:	f9400eb6 	ldr	x22, [x21, #24]\n"
+        " 108:	f9402ab7 	ldr	x23, [x21, #80]\n"
         " 10c:	360001e0 	tbz	w0, #0, 0x148\n"
         " 110:	17ffffc0 	b	0x10\n"
         " 114:	10fff85e 	adr	x30, 0x1c\n"
@@ -3233,7 +3282,7 @@ lr_around_calls_test_() ->
 %% tell if there is a stack frame.
 site_offset_test() ->
     Stream = jit_stream_binary:append(jit_stream_binary:new(0), <<0:160>>),
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, Stream),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, Stream),
     State1 = ?BACKEND:debugger(State0),
     ?assertEqual(24, ?BACKEND:offset(State1)),
     Framed = ?BACKEND:set_frame_state(State1, framed),
@@ -3267,10 +3316,92 @@ site_address_test_() ->
     ].
 
 new_state() ->
+    new_state(?VARIANT).
+
+new_state(Variant) ->
     ?BACKEND:set_constants_counts(
-        ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+        ?BACKEND:new(Variant, jit_stream_binary, jit_stream_binary:new(0)),
         ?CONSTANTS_COUNTS
     ).
+
+%% The virtual machine does not load code that has x0-x3 somewhere else
+new_without_x_regs_in_cpu_test() ->
+    ?assertError(
+        {unsupported_variant, ?JIT_VARIANT_PIC},
+        ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0))
+    ).
+
+%% Which of x0-x3 are stored before the call of a primitive, and loaded after it
+x_regs_of_primitives_test_() ->
+    [
+        {Name, ?_assertEqual({Stored, Loaded}, x_regs_of_call(?VARIANT, Primitive, Args))}
+     || {Name, Primitive, Args, Stored, Loaded} <- x_regs_calls()
+    ].
+
+%% With ?JIT_VARIANT_POISON_X_REGS, those that are not stored get the poison, and
+%% those that are not loaded are checked: the number of the primitive is in the brk
+%% instructions, that are not reached if it does what prim_x_regs/1 says.
+poison_x_regs_test_() ->
+    Variant = ?VARIANT bor ?JIT_VARIANT_POISON_X_REGS,
+    [
+        {Name, fun() ->
+            ?assertEqual({Stored, Loaded}, x_regs_of_call(Variant, Primitive, Args)),
+            Code = primitive_call_code(Variant, Primitive, Args),
+            ?assertEqual([0, 1, 2, 3] -- Stored, [
+                Imm - 11
+             || <<I:4/binary>> <= Code,
+                <<2#1111100100:10, Imm:12, 21:5, 17:5>> <- [little_to_big(I)]
+            ]),
+            Brk = jit_aarch64_asm:brk(Primitive),
+            ?assertEqual(4 - length(Loaded), length([I || <<I:4/binary>> <= Code, I =:= Brk]))
+        end}
+     || {Name, Primitive, Args, Stored, Loaded} <- x_regs_calls()
+    ].
+
+x_regs_calls() ->
+    All = [0, 1, 2, 3],
+    [
+        {"none", ?PRIM_TERM_COMPARE, [ctx, jit_state, 1, 2, 3], [], []},
+        {"arguments, and result in x0", ?PRIM_SEND, [ctx, jit_state], [0, 1], [0]},
+        {"not in the table", 255, [ctx], All, All}
+        | [
+            {
+                integer_to_list(Live) ++ " live registers",
+                ?PRIM_TEST_HEAP,
+                [ctx, jit_state, 8, Live],
+                lists:sublist(All, Live),
+                lists:sublist(All, Live)
+            }
+         || Live <- [0, 1, 2, 3, 4, 5, 15]
+        ]
+    ].
+
+primitive_call_code(Variant, Primitive, Args) ->
+    {State, _ResultReg} = ?BACKEND:call_primitive(new_state(Variant), Primitive, Args),
+    ?BACKEND:stream(State).
+
+x_regs_of_call(Variant, Primitive, Args) ->
+    Code = primitive_call_code(Variant, Primitive, Args),
+    Accesses = lists:append([x_reg_accesses(little_to_big(I)) || <<I:4/binary>> <= Code]),
+    {[X || {store, X} <- Accesses], [X || {load, X} <- Accesses]}.
+
+little_to_big(<<I:32/little>>) -> <<I:32>>.
+
+%% x0-x3 are in r25-r28, and ctx->x is at 11 words of r21
+x_reg_accesses(<<2#1111100100:10, Imm:12, 21:5, R:5>>) when R >= 25, R =< 28, Imm =:= R - 14 ->
+    [{store, R - 25}];
+x_reg_accesses(<<2#1111100101:10, Imm:12, 21:5, R:5>>) when R >= 25, R =< 28, Imm =:= R - 14 ->
+    [{load, R - 25}];
+x_reg_accesses(<<2#1010100100:10, Imm:7, R2:5, 21:5, R:5>>) when
+    R >= 25, R =< 28, Imm =:= R - 14, R2 =:= R + 1
+->
+    [{store, R - 25}, {store, R - 24}];
+x_reg_accesses(<<2#1010100101:10, Imm:7, R2:5, 21:5, R:5>>) when
+    R >= 25, R =< 28, Imm =:= R - 14, R2 =:= R + 1
+->
+    [{load, R - 25}, {load, R - 24}];
+x_reg_accesses(_) ->
+    [].
 
 count(Instr1, Instr2, State) ->
     Code = [Instr || <<Instr:4/binary>> <= ?BACKEND:stream(State)],
@@ -3278,7 +3409,7 @@ count(Instr1, Instr2, State) ->
 
 %% After freeing a register, cache is preserved so reload is elided
 cached_load_after_free_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, r7} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
     State2 = ?BACKEND:free_native_registers(State1, [r7]),
     {State3, r7} = ?BACKEND:move_to_native_register(State2, {x_reg, 0}),
@@ -3290,7 +3421,7 @@ cached_load_after_free_test() ->
     ?assertStream(aarch64, Dump, Stream).
 
 fixed_dst_x_reg_load_preserves_cache_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:move_to_native_register(State0, {x_reg, 2}, r8),
     Offset1 = ?BACKEND:offset(State1),
     {State2, Reg} = ?BACKEND:move_to_native_register(State1, {x_reg, 2}),
@@ -3303,7 +3434,7 @@ fixed_dst_x_reg_load_preserves_cache_test() ->
     ?assertStream(aarch64, Dump, Stream).
 
 fixed_dst_y_reg_load_preserves_cache_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:move_to_native_register(State0, {y_reg, 2}, r8),
     Offset1 = ?BACKEND:offset(State1),
     {State2, Reg} = ?BACKEND:move_to_native_register(State1, {y_reg, 2}),
@@ -3327,7 +3458,7 @@ home_register_forgets_overwritten_value_test_() ->
             lists:flatten(io_lib:format("~p overwritten in x0, ~p, ~p", [Value, Writer, Reader])),
             fun() ->
                 State0 = ?BACKEND:new(
-                    ?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)
+                    ?VARIANT, jit_stream_binary, jit_stream_binary:new(0)
                 ),
                 State1 = ?BACKEND:move_to_vm_register(State0, Value, {x_reg, 0}),
                 %% While it has it, the home register is what is read
@@ -3386,7 +3517,7 @@ reads_home(_, _) -> false.
 %% The same with the registers that a jump back to the start of a loop expects x
 %% registers in.
 home_register_forgets_overwritten_value_loop_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:set_live_masks(State0, {#{1 => 1 bsl 5, 2 => 1 bsl 5}, #{1 => true}}),
     State2 = ?BACKEND:jump_table(State1, 2),
     State3 = ?BACKEND:add_label(State2, 1),
@@ -3400,8 +3531,8 @@ home_register_forgets_overwritten_value_loop_test() ->
     Dump = <<
         "   0:	f94042ab 	ldr	x11, [x21, #128]\n"
         "   4:	f1000718 	subs	x24, x24, #0x1\n"
-        "   8:	54ffff01 	b.ne	0xffffffffffffffe8\n"
-        "   c:	10fffec7 	adr	x7, 0xffffffffffffffe4\n"
+        "   8:	54ffff41 	b.ne	0xfffffffffffffff0\n"
+        "   c:	10ffff07 	adr	x7, 0xffffffffffffffec\n"
         "  10:	f9000667 	str	x7, [x19, #8]\n"
         "  14:	f9400a87 	ldr	x7, [x20, #16]\n"
         "  18:	d2800400 	mov	x0, #0x20\n"
@@ -3421,7 +3552,7 @@ home_register_forgets_overwritten_value_loop_test() ->
 %% trade measures as a net win -- erl_scan's native code drops 0.98% -- but it
 %% is a trade, so this covers the case where the temp still exists.
 cached_move_to_vm_x_reg_reuse_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:move_to_vm_register(State0, {x_reg, 1}, {x_reg, 5}),
     Offset1 = ?BACKEND:offset(State1),
     {State2, r7} = ?BACKEND:move_to_native_register(State1, {x_reg, 1}),
@@ -3437,7 +3568,7 @@ cached_move_to_vm_x_reg_reuse_test() ->
 %% is cached so a subsequent load of the same y_reg skips the ldr. Above x3,
 %% for the reason above.
 cached_move_to_vm_y_reg_reuse_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:move_to_vm_register(State0, {y_reg, 0}, {x_reg, 5}),
     Offset1 = ?BACKEND:offset(State1),
     {State2, r7} = ?BACKEND:move_to_native_register(State1, {y_reg, 0}),
@@ -3450,7 +3581,7 @@ cached_move_to_vm_y_reg_reuse_test() ->
     ?assertStream(aarch64, Dump, Stream).
 
 float_op_fadd_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, Reg} = ?BACKEND:float_op(State0, ?PRIM_FADD, 1, 2, 3),
     ?assertEqual(r7, Reg),
     Stream = ?BACKEND:stream(State1),
@@ -3469,7 +3600,7 @@ float_op_fadd_test() ->
     ?assertStream(aarch64, Dump, Stream).
 
 float_op_fmul_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, Reg} = ?BACKEND:float_op(State0, ?PRIM_FMUL, 1, 2, 3),
     ?assertEqual(r7, Reg),
     Stream = ?BACKEND:stream(State1),
@@ -3491,16 +3622,16 @@ float_op_fmul_test() ->
 %% back to the C primitive.
 float_op_float32_unsupported_test() ->
     State0 = ?BACKEND:new(
-        ?JIT_VARIANT_PIC bor ?JIT_VARIANT_FLOAT32, jit_stream_binary, jit_stream_binary:new(0)
+        ?VARIANT bor ?JIT_VARIANT_FLOAT32, jit_stream_binary, jit_stream_binary:new(0)
     ),
     ?assertEqual(false, ?BACKEND:supports_fp(State0)).
 
 float_op_supported_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     ?assertEqual(true, ?BACKEND:supports_fp(State0)).
 
 float_conv_int_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, IntReg} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
     State2 = ?BACKEND:float_conv_int(State1, IntReg, 1),
     Stream = ?BACKEND:stream(State2),
@@ -3513,7 +3644,7 @@ float_conv_int_test() ->
     ?assertStream(aarch64, Dump, Stream).
 
 float_conv_float_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, BoxedReg} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
     State2 = ?BACKEND:float_conv_float(State1, {free, BoxedReg}, 1),
     Stream = ?BACKEND:stream(State2),
@@ -3529,7 +3660,7 @@ float_conv_float_test() ->
 %% call_only_or_schedule_next to a label beyond bcc's ±1MB range must use
 %% an inverted-condition + unconditional branch pair
 call_only_or_schedule_next_far_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:jump_table(State0, 2),
     State2 = ?BACKEND:add_label(State1, 1),
     State3 = ?BACKEND:add_label(State2, 2, 16#200000),
@@ -3551,7 +3682,7 @@ call_only_or_schedule_next_far_test() ->
 %% jump_to_label_cond fuses a widenable guard into a single conditional branch
 %% to a backward label, in place of the two-branch skip + jump form.
 jump_to_label_cond_fused_backward_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:jump_table(State0, 4),
     LabelOffset = ?BACKEND:offset(State1),
     %% Label 1 sits here; the guard below jumps back to it.
@@ -3573,7 +3704,7 @@ jump_to_label_cond_fused_backward_test() ->
 %% The register-test conditions (cbz/cbnz/tbz) are invertible too, so a guard
 %% like "jump when Reg != 0" fuses into a single cbnz to a backward label.
 jump_to_label_cond_fused_backward_cbnz_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:jump_table(State0, 4),
     LabelOffset = ?BACKEND:offset(State1),
     State2 = ?BACKEND:add_label(State1, 1),
@@ -3589,7 +3720,7 @@ jump_to_label_cond_fused_backward_cbnz_test() ->
 %% label offset is known. jit_stream_binary is backtrackable, so the forward
 %% path is taken.
 jump_to_label_cond_fused_forward_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:jump_table(State0, 8),
     {State2, RegA} = ?BACKEND:move_to_native_register(State1, {x_reg, 0}),
     %% Forward guard jump to label 5 (not yet defined): optimistic 4-byte branch.
@@ -3611,7 +3742,7 @@ jump_to_label_cond_fused_forward_test() ->
 %% re-emit pass (branch hints pinning it to 8 bytes) produces the
 %% inverted-skip + b pair -- the full backtrack contract at unit level.
 jump_to_label_cond_fused_forward_far_test() ->
-    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = ?BACKEND:jump_table(State0, 8),
     {State2, RegA} = ?BACKEND:move_to_native_register(State1, {x_reg, 0}),
     State3 = ?BACKEND:jump_to_label_cond(State2, {RegA, '!=', 5}, 5),
@@ -3623,7 +3754,7 @@ jump_to_label_cond_fused_forward_far_test() ->
     ?assertEqual(#{0 => 8}, ?BACKEND:take_overflows(State5)),
     %% Second pass, as driven by jit:compile's emit_finalize_loop: same emission
     %% with the overflowing branch pinned to 8 bytes.
-    StateR0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    StateR0 = ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)),
     StateR1 = ?BACKEND:jump_table(StateR0, 8),
     StateR2 = ?BACKEND:set_branch_hints(StateR1, #{0 => 8}),
     {StateR3, RegA} = ?BACKEND:move_to_native_register(StateR2, {x_reg, 0}),
@@ -3688,8 +3819,7 @@ large_operand_test_() ->
                 State2,
                 <<
                     "   0:	aa1903e7 	mov	x7, x25\n"
-                    "   4:	f95000fa 	ldr	x26, [x7, #8192]\n"
-                    "   8:	f90032ba 	str	x26, [x21, #96]"
+                    "   4:	f95000fa 	ldr	x26, [x7, #8192]"
                 >>
             )
         end},
@@ -3738,8 +3868,7 @@ large_operand_test_() ->
                 State2,
                 <<
                     "   0:	d28acf1a 	mov	x26, #0x5678\n"
-                    "   4:	f2a2469a 	movk	x26, #0x1234, lsl #16\n"
-                    "   8:	f90032ba 	str	x26, [x21, #96]"
+                    "   4:	f2a2469a 	movk	x26, #0x1234, lsl #16"
                 >>
             )
         end},
@@ -3837,16 +3966,15 @@ large_operand_test_() ->
                     "   4:	d28acf10 	mov	x16, #0x5678\n"
                     "   8:	f2a24690 	movk	x16, #0x1234, lsl #16\n"
                     "   c:	eb1000ff 	cmp	x7, x16\n"
-                    "  10:	54000061 	b.ne	0x1c\n"
-                    "  14:	aa1f03fa 	mov	x26, xzr\n"
-                    "  18:	f90032bf 	str	xzr, [x21, #96]"
+                    "  10:	54000041 	b.ne	0x18\n"
+                    "  14:	aa1f03fa 	mov	x26, xzr"
                 >>
             )
         end}
     ].
 
 large_operand_state() ->
-    ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)).
+    ?BACKEND:new(?VARIANT, jit_stream_binary, jit_stream_binary:new(0)).
 
 large_operand_dump(State, Dump) ->
     ?assertStream(aarch64, Dump, ?BACKEND:stream(?BACKEND:flush(State))).
@@ -3893,58 +4021,62 @@ put_map_one_test_() ->
                 "   8:	aa1a03e1 	mov	x1, x26\n"
                 "   c:	aa1b03e2 	mov	x2, x27\n"
                 "  10:	d2800063 	mov	x3, #0x3\n"
-                "  14:	f9000eb6 	str	x22, [x21, #24]\n"
-                "  18:	f9002ab7 	str	x23, [x21, #80]\n"
-                "  1c:	f90072be 	str	x30, [x21, #224]\n"
-                "  20:	d63f0200 	blr	x16\n"
-                "  24:	f94072be 	ldr	x30, [x21, #224]\n"
-                "  28:	f9400eb6 	ldr	x22, [x21, #24]\n"
-                "  2c:	f9402ab7 	ldr	x23, [x21, #80]\n"
-                "  30:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-                "  34:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
-                "  38:	b4000440 	cbz	x0, 0xc0\n"
-                "  3c:	f90002e0 	str	x0, [x23]\n"
-                "  40:	f9402a87 	ldr	x7, [x20, #80]\n"
-                "  44:	f9000eb6 	str	x22, [x21, #24]\n"
-                "  48:	f9002ab7 	str	x23, [x21, #80]\n"
-                "  4c:	b9001278 	str	w24, [x19, #16]\n"
-                "  50:	f90072be 	str	x30, [x21, #224]\n"
-                "  54:	f9401a7e 	ldr	x30, [x19, #48]\n"
-                "  58:	d61f00e0 	br	x7\n"
-                "  5c:	d358fbc7 	ubfx	x7, x30, #24, #39\n"
-                "  60:	f94002a8 	ldr	x8, [x21]\n"
-                "  64:	f9400108 	ldr	x8, [x8]\n"
-                "  68:	f8677908 	ldr	x8, [x8, x7, lsl #3]\n"
-                "  6c:	f9403d09 	ldr	x9, [x8, #120]\n"
-                "  70:	b4000089 	cbz	x9, 0x80\n"
-                "  74:	d3425fc7 	ubfx	x7, x30, #2, #22\n"
-                "  78:	8b070129 	add	x9, x9, x7\n"
-                "  7c:	d61f0120 	br	x9\n"
-                "  80:	b9001278 	str	w24, [x19, #16]\n"
-                "  84:	f9418e90 	ldr	x16, [x20, #792]\n"
-                "  88:	f9000eb6 	str	x22, [x21, #24]\n"
-                "  8c:	f9002ab7 	str	x23, [x21, #80]\n"
-                "  90:	f90072be 	str	x30, [x21, #224]\n"
-                "  94:	d63f0200 	blr	x16\n"
-                "  98:	37000060 	tbnz	w0, #0, 0xa4\n"
-                "  9c:	f9401a7e 	ldr	x30, [x19, #48]\n"
-                "  a0:	d65f03c0 	ret\n"
-                "  a4:	f9400eb6 	ldr	x22, [x21, #24]\n"
-                "  a8:	f9402ab7 	ldr	x23, [x21, #80]\n"
-                "  ac:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-                "  b0:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
-                "  b4:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
-                "  b8:	f94072be 	ldr	x30, [x21, #224]\n"
-                "  bc:	d61f0000 	br	x0\n"
-                "  c0:	30fffbc7 	adr	x7, 0x39\n"
-                "  c4:	f9401a88 	ldr	x8, [x20, #48]\n"
-                "  c8:	aa0703e0 	mov	x0, x7\n"
-                "  cc:	f9000eb6 	str	x22, [x21, #24]\n"
-                "  d0:	f9002ab7 	str	x23, [x21, #80]\n"
-                "  d4:	b9001278 	str	w24, [x19, #16]\n"
-                "  d8:	f90072be 	str	x30, [x21, #224]\n"
-                "  dc:	f9401a7e 	ldr	x30, [x19, #48]\n"
-                "  e0:	d61f0100 	br	x8"
+                "  14:	a905eab9 	stp	x25, x26, [x21, #88]\n"
+                "  18:	f90036bb 	str	x27, [x21, #104]\n"
+                "  1c:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  20:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  24:	f90072be 	str	x30, [x21, #224]\n"
+                "  28:	d63f0200 	blr	x16\n"
+                "  2c:	f94072be 	ldr	x30, [x21, #224]\n"
+                "  30:	f9400eb6 	ldr	x22, [x21, #24]\n"
+                "  34:	f9402ab7 	ldr	x23, [x21, #80]\n"
+                "  38:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+                "  3c:	f94036bb 	ldr	x27, [x21, #104]\n"
+                "  40:	b4000480 	cbz	x0, 0xd0\n"
+                "  44:	f90002e0 	str	x0, [x23]\n"
+                "  48:	f9402a87 	ldr	x7, [x20, #80]\n"
+                "  4c:	f9002eb9 	str	x25, [x21, #88]\n"
+                "  50:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  54:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  58:	b9001278 	str	w24, [x19, #16]\n"
+                "  5c:	f90072be 	str	x30, [x21, #224]\n"
+                "  60:	f9401a7e 	ldr	x30, [x19, #48]\n"
+                "  64:	d61f00e0 	br	x7\n"
+                "  68:	d358fbc7 	ubfx	x7, x30, #24, #39\n"
+                "  6c:	f94002a8 	ldr	x8, [x21]\n"
+                "  70:	f9400108 	ldr	x8, [x8]\n"
+                "  74:	f8677908 	ldr	x8, [x8, x7, lsl #3]\n"
+                "  78:	f9403d09 	ldr	x9, [x8, #120]\n"
+                "  7c:	b4000089 	cbz	x9, 0x8c\n"
+                "  80:	d3425fc7 	ubfx	x7, x30, #2, #22\n"
+                "  84:	8b070129 	add	x9, x9, x7\n"
+                "  88:	d61f0120 	br	x9\n"
+                "  8c:	b9001278 	str	w24, [x19, #16]\n"
+                "  90:	f9418e90 	ldr	x16, [x20, #792]\n"
+                "  94:	f9002eb9 	str	x25, [x21, #88]\n"
+                "  98:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  9c:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  a0:	f90072be 	str	x30, [x21, #224]\n"
+                "  a4:	d63f0200 	blr	x16\n"
+                "  a8:	37000060 	tbnz	w0, #0, 0xb4\n"
+                "  ac:	f9401a7e 	ldr	x30, [x19, #48]\n"
+                "  b0:	d65f03c0 	ret\n"
+                "  b4:	f9400eb6 	ldr	x22, [x21, #24]\n"
+                "  b8:	f9402ab7 	ldr	x23, [x21, #80]\n"
+                "  bc:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+                "  c0:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+                "  c4:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
+                "  c8:	f94072be 	ldr	x30, [x21, #224]\n"
+                "  cc:	d61f0000 	br	x0\n"
+                "  d0:	30fffb87 	adr	x7, 0x41\n"
+                "  d4:	f9401a88 	ldr	x8, [x20, #48]\n"
+                "  d8:	aa0703e0 	mov	x0, x7\n"
+                "  dc:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  e0:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  e4:	b9001278 	str	w24, [x19, #16]\n"
+                "  e8:	f90072be 	str	x30, [x21, #224]\n"
+                "  ec:	f9401a7e 	ldr	x30, [x19, #48]\n"
+                "  f0:	d61f0100 	br	x8"
             >>,
             ?assertStream(aarch64, Dump, Stream)
         end},
@@ -3956,69 +4088,73 @@ put_map_one_test_() ->
                 "   8:	aa1a03e1 	mov	x1, x26\n"
                 "   c:	aa1b03e2 	mov	x2, x27\n"
                 "  10:	d2800063 	mov	x3, #0x3\n"
-                "  14:	f9000eb6 	str	x22, [x21, #24]\n"
-                "  18:	f9002ab7 	str	x23, [x21, #80]\n"
-                "  1c:	f90072be 	str	x30, [x21, #224]\n"
-                "  20:	d63f0200 	blr	x16\n"
-                "  24:	f94072be 	ldr	x30, [x21, #224]\n"
-                "  28:	f9400eb6 	ldr	x22, [x21, #24]\n"
-                "  2c:	f9402ab7 	ldr	x23, [x21, #80]\n"
-                "  30:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-                "  34:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
-                "  38:	f240001f 	tst	x0, #0x1\n"
-                "  3c:	54000140 	b.eq	0x64\n"
-                "  40:	f1000c1f 	cmp	x0, #0x3\n"
-                "  44:	54000520 	b.eq	0xe8\n"
-                "  48:	f9401a87 	ldr	x7, [x20, #48]\n"
-                "  4c:	30000000 	adr	x0, 0x4d\n"
-                "  50:	f9000eb6 	str	x22, [x21, #24]\n"
-                "  54:	f9002ab7 	str	x23, [x21, #80]\n"
-                "  58:	b9001278 	str	w24, [x19, #16]\n"
-                "  5c:	f9401a7e 	ldr	x30, [x19, #48]\n"
-                "  60:	d61f00e0 	br	x7\n"
-                "  64:	f90002e0 	str	x0, [x23]\n"
-                "  68:	f9402a87 	ldr	x7, [x20, #80]\n"
-                "  6c:	f9000eb6 	str	x22, [x21, #24]\n"
-                "  70:	f9002ab7 	str	x23, [x21, #80]\n"
-                "  74:	b9001278 	str	w24, [x19, #16]\n"
-                "  78:	f90072be 	str	x30, [x21, #224]\n"
-                "  7c:	f9401a7e 	ldr	x30, [x19, #48]\n"
-                "  80:	d61f00e0 	br	x7\n"
-                "  84:	d358fbc7 	ubfx	x7, x30, #24, #39\n"
-                "  88:	f94002a8 	ldr	x8, [x21]\n"
-                "  8c:	f9400108 	ldr	x8, [x8]\n"
-                "  90:	f8677908 	ldr	x8, [x8, x7, lsl #3]\n"
-                "  94:	f9403d09 	ldr	x9, [x8, #120]\n"
-                "  98:	b4000089 	cbz	x9, 0xa8\n"
-                "  9c:	d3425fc7 	ubfx	x7, x30, #2, #22\n"
-                "  a0:	8b070129 	add	x9, x9, x7\n"
-                "  a4:	d61f0120 	br	x9\n"
-                "  a8:	b9001278 	str	w24, [x19, #16]\n"
-                "  ac:	f9418e90 	ldr	x16, [x20, #792]\n"
-                "  b0:	f9000eb6 	str	x22, [x21, #24]\n"
-                "  b4:	f9002ab7 	str	x23, [x21, #80]\n"
-                "  b8:	f90072be 	str	x30, [x21, #224]\n"
-                "  bc:	d63f0200 	blr	x16\n"
-                "  c0:	37000060 	tbnz	w0, #0, 0xcc\n"
-                "  c4:	f9401a7e 	ldr	x30, [x19, #48]\n"
-                "  c8:	d65f03c0 	ret\n"
-                "  cc:	f9400eb6 	ldr	x22, [x21, #24]\n"
-                "  d0:	f9402ab7 	ldr	x23, [x21, #80]\n"
-                "  d4:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-                "  d8:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
-                "  dc:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
-                "  e0:	f94072be 	ldr	x30, [x21, #224]\n"
-                "  e4:	d61f0000 	br	x0\n"
-                "  e8:	30fffac7 	adr	x7, 0x41\n"
-                "  ec:	f9400288 	ldr	x8, [x20]\n"
-                "  f0:	aa0703e0 	mov	x0, x7\n"
-                "  f4:	d2802161 	mov	x1, #0x10b\n"
-                "  f8:	f9000eb6 	str	x22, [x21, #24]\n"
-                "  fc:	f9002ab7 	str	x23, [x21, #80]\n"
-                " 100:	b9001278 	str	w24, [x19, #16]\n"
-                " 104:	f90072be 	str	x30, [x21, #224]\n"
-                " 108:	f9401a7e 	ldr	x30, [x19, #48]\n"
-                " 10c:	d61f0100 	br	x8"
+                "  14:	a905eab9 	stp	x25, x26, [x21, #88]\n"
+                "  18:	f90036bb 	str	x27, [x21, #104]\n"
+                "  1c:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  20:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  24:	f90072be 	str	x30, [x21, #224]\n"
+                "  28:	d63f0200 	blr	x16\n"
+                "  2c:	f94072be 	ldr	x30, [x21, #224]\n"
+                "  30:	f9400eb6 	ldr	x22, [x21, #24]\n"
+                "  34:	f9402ab7 	ldr	x23, [x21, #80]\n"
+                "  38:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+                "  3c:	f94036bb 	ldr	x27, [x21, #104]\n"
+                "  40:	f240001f 	tst	x0, #0x1\n"
+                "  44:	54000140 	b.eq	0x6c\n"
+                "  48:	f1000c1f 	cmp	x0, #0x3\n"
+                "  4c:	54000560 	b.eq	0xf8\n"
+                "  50:	f9401a87 	ldr	x7, [x20, #48]\n"
+                "  54:	30000000 	adr	x0, 0x55\n"
+                "  58:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  5c:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  60:	b9001278 	str	w24, [x19, #16]\n"
+                "  64:	f9401a7e 	ldr	x30, [x19, #48]\n"
+                "  68:	d61f00e0 	br	x7\n"
+                "  6c:	f90002e0 	str	x0, [x23]\n"
+                "  70:	f9402a87 	ldr	x7, [x20, #80]\n"
+                "  74:	f9002eb9 	str	x25, [x21, #88]\n"
+                "  78:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  7c:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  80:	b9001278 	str	w24, [x19, #16]\n"
+                "  84:	f90072be 	str	x30, [x21, #224]\n"
+                "  88:	f9401a7e 	ldr	x30, [x19, #48]\n"
+                "  8c:	d61f00e0 	br	x7\n"
+                "  90:	d358fbc7 	ubfx	x7, x30, #24, #39\n"
+                "  94:	f94002a8 	ldr	x8, [x21]\n"
+                "  98:	f9400108 	ldr	x8, [x8]\n"
+                "  9c:	f8677908 	ldr	x8, [x8, x7, lsl #3]\n"
+                "  a0:	f9403d09 	ldr	x9, [x8, #120]\n"
+                "  a4:	b4000089 	cbz	x9, 0xb4\n"
+                "  a8:	d3425fc7 	ubfx	x7, x30, #2, #22\n"
+                "  ac:	8b070129 	add	x9, x9, x7\n"
+                "  b0:	d61f0120 	br	x9\n"
+                "  b4:	b9001278 	str	w24, [x19, #16]\n"
+                "  b8:	f9418e90 	ldr	x16, [x20, #792]\n"
+                "  bc:	f9002eb9 	str	x25, [x21, #88]\n"
+                "  c0:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  c4:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  c8:	f90072be 	str	x30, [x21, #224]\n"
+                "  cc:	d63f0200 	blr	x16\n"
+                "  d0:	37000060 	tbnz	w0, #0, 0xdc\n"
+                "  d4:	f9401a7e 	ldr	x30, [x19, #48]\n"
+                "  d8:	d65f03c0 	ret\n"
+                "  dc:	f9400eb6 	ldr	x22, [x21, #24]\n"
+                "  e0:	f9402ab7 	ldr	x23, [x21, #80]\n"
+                "  e4:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+                "  e8:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+                "  ec:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
+                "  f0:	f94072be 	ldr	x30, [x21, #224]\n"
+                "  f4:	d61f0000 	br	x0\n"
+                "  f8:	30fffa87 	adr	x7, 0x49\n"
+                "  fc:	f9400288 	ldr	x8, [x20]\n"
+                " 100:	aa0703e0 	mov	x0, x7\n"
+                " 104:	d2802161 	mov	x1, #0x10b\n"
+                " 108:	f9000eb6 	str	x22, [x21, #24]\n"
+                " 10c:	f9002ab7 	str	x23, [x21, #80]\n"
+                " 110:	b9001278 	str	w24, [x19, #16]\n"
+                " 114:	f90072be 	str	x30, [x21, #224]\n"
+                " 118:	f9401a7e 	ldr	x30, [x19, #48]\n"
+                " 11c:	d61f0100 	br	x8"
             >>,
             ?assertStream(aarch64, Dump, Stream)
         end},
@@ -4032,59 +4168,63 @@ put_map_one_test_() ->
                 "   8:	aa1a03e1 	mov	x1, x26\n"
                 "   c:	aa1b03e2 	mov	x2, x27\n"
                 "  10:	d2800063 	mov	x3, #0x3\n"
-                "  14:	f9000eb6 	str	x22, [x21, #24]\n"
-                "  18:	f9002ab7 	str	x23, [x21, #80]\n"
-                "  1c:	f90072be 	str	x30, [x21, #224]\n"
-                "  20:	d63f0200 	blr	x16\n"
-                "  24:	f94072be 	ldr	x30, [x21, #224]\n"
-                "  28:	f9400eb6 	ldr	x22, [x21, #24]\n"
-                "  2c:	f9402ab7 	ldr	x23, [x21, #80]\n"
-                "  30:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-                "  34:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
-                "  38:	f240001f 	tst	x0, #0x1\n"
-                "  3c:	54000140 	b.eq	0x64\n"
-                "  40:	f1000c1f 	cmp	x0, #0x3\n"
-                "  44:	54fffde0 	b.eq	0x0\n"
-                "  48:	f9401a87 	ldr	x7, [x20, #48]\n"
-                "  4c:	30000000 	adr	x0, 0x4d\n"
-                "  50:	f9000eb6 	str	x22, [x21, #24]\n"
-                "  54:	f9002ab7 	str	x23, [x21, #80]\n"
-                "  58:	b9001278 	str	w24, [x19, #16]\n"
-                "  5c:	f9401a7e 	ldr	x30, [x19, #48]\n"
-                "  60:	d61f00e0 	br	x7\n"
-                "  64:	f90002e0 	str	x0, [x23]\n"
-                "  68:	f9402a87 	ldr	x7, [x20, #80]\n"
-                "  6c:	f9000eb6 	str	x22, [x21, #24]\n"
-                "  70:	f9002ab7 	str	x23, [x21, #80]\n"
-                "  74:	b9001278 	str	w24, [x19, #16]\n"
-                "  78:	f90072be 	str	x30, [x21, #224]\n"
-                "  7c:	f9401a7e 	ldr	x30, [x19, #48]\n"
-                "  80:	d61f00e0 	br	x7\n"
-                "  84:	d358fbc7 	ubfx	x7, x30, #24, #39\n"
-                "  88:	f94002a8 	ldr	x8, [x21]\n"
-                "  8c:	f9400108 	ldr	x8, [x8]\n"
-                "  90:	f8677908 	ldr	x8, [x8, x7, lsl #3]\n"
-                "  94:	f9403d09 	ldr	x9, [x8, #120]\n"
-                "  98:	b4000089 	cbz	x9, 0xa8\n"
-                "  9c:	d3425fc7 	ubfx	x7, x30, #2, #22\n"
-                "  a0:	8b070129 	add	x9, x9, x7\n"
-                "  a4:	d61f0120 	br	x9\n"
-                "  a8:	b9001278 	str	w24, [x19, #16]\n"
-                "  ac:	f9418e90 	ldr	x16, [x20, #792]\n"
-                "  b0:	f9000eb6 	str	x22, [x21, #24]\n"
-                "  b4:	f9002ab7 	str	x23, [x21, #80]\n"
-                "  b8:	f90072be 	str	x30, [x21, #224]\n"
-                "  bc:	d63f0200 	blr	x16\n"
-                "  c0:	37000060 	tbnz	w0, #0, 0xcc\n"
-                "  c4:	f9401a7e 	ldr	x30, [x19, #48]\n"
-                "  c8:	d65f03c0 	ret\n"
-                "  cc:	f9400eb6 	ldr	x22, [x21, #24]\n"
-                "  d0:	f9402ab7 	ldr	x23, [x21, #80]\n"
-                "  d4:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-                "  d8:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
-                "  dc:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
-                "  e0:	f94072be 	ldr	x30, [x21, #224]\n"
-                "  e4:	d61f0000 	br	x0"
+                "  14:	a905eab9 	stp	x25, x26, [x21, #88]\n"
+                "  18:	f90036bb 	str	x27, [x21, #104]\n"
+                "  1c:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  20:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  24:	f90072be 	str	x30, [x21, #224]\n"
+                "  28:	d63f0200 	blr	x16\n"
+                "  2c:	f94072be 	ldr	x30, [x21, #224]\n"
+                "  30:	f9400eb6 	ldr	x22, [x21, #24]\n"
+                "  34:	f9402ab7 	ldr	x23, [x21, #80]\n"
+                "  38:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+                "  3c:	f94036bb 	ldr	x27, [x21, #104]\n"
+                "  40:	f240001f 	tst	x0, #0x1\n"
+                "  44:	54000140 	b.eq	0x6c\n"
+                "  48:	f1000c1f 	cmp	x0, #0x3\n"
+                "  4c:	54fffda0 	b.eq	0x0\n"
+                "  50:	f9401a87 	ldr	x7, [x20, #48]\n"
+                "  54:	30000000 	adr	x0, 0x55\n"
+                "  58:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  5c:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  60:	b9001278 	str	w24, [x19, #16]\n"
+                "  64:	f9401a7e 	ldr	x30, [x19, #48]\n"
+                "  68:	d61f00e0 	br	x7\n"
+                "  6c:	f90002e0 	str	x0, [x23]\n"
+                "  70:	f9402a87 	ldr	x7, [x20, #80]\n"
+                "  74:	f9002eb9 	str	x25, [x21, #88]\n"
+                "  78:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  7c:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  80:	b9001278 	str	w24, [x19, #16]\n"
+                "  84:	f90072be 	str	x30, [x21, #224]\n"
+                "  88:	f9401a7e 	ldr	x30, [x19, #48]\n"
+                "  8c:	d61f00e0 	br	x7\n"
+                "  90:	d358fbc7 	ubfx	x7, x30, #24, #39\n"
+                "  94:	f94002a8 	ldr	x8, [x21]\n"
+                "  98:	f9400108 	ldr	x8, [x8]\n"
+                "  9c:	f8677908 	ldr	x8, [x8, x7, lsl #3]\n"
+                "  a0:	f9403d09 	ldr	x9, [x8, #120]\n"
+                "  a4:	b4000089 	cbz	x9, 0xb4\n"
+                "  a8:	d3425fc7 	ubfx	x7, x30, #2, #22\n"
+                "  ac:	8b070129 	add	x9, x9, x7\n"
+                "  b0:	d61f0120 	br	x9\n"
+                "  b4:	b9001278 	str	w24, [x19, #16]\n"
+                "  b8:	f9418e90 	ldr	x16, [x20, #792]\n"
+                "  bc:	f9002eb9 	str	x25, [x21, #88]\n"
+                "  c0:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  c4:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  c8:	f90072be 	str	x30, [x21, #224]\n"
+                "  cc:	d63f0200 	blr	x16\n"
+                "  d0:	37000060 	tbnz	w0, #0, 0xdc\n"
+                "  d4:	f9401a7e 	ldr	x30, [x19, #48]\n"
+                "  d8:	d65f03c0 	ret\n"
+                "  dc:	f9400eb6 	ldr	x22, [x21, #24]\n"
+                "  e0:	f9402ab7 	ldr	x23, [x21, #80]\n"
+                "  e4:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+                "  e8:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+                "  ec:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
+                "  f0:	f94072be 	ldr	x30, [x21, #224]\n"
+                "  f4:	d61f0000 	br	x0"
             >>,
             ?assertStream(aarch64, Dump, Stream)
         end}
@@ -4186,66 +4326,68 @@ test_heap_test() ->
     Code = jit_tests_common:compile_opcodes(?BACKEND, ?TEST_HEAP_OPCODES),
     Dump =
         <<
-            "   0:\tcb1602e7 \tsub\tx7, x23, x22\n"
-            "   4:\td10040e7 \tsub\tx7, x7, #0x10\n"
-            "   8:\tf940d2a8 \tldr\tx8, [x21, #416]\n"
-            "   c:\teb0800ff \tcmp\tx7, x8\n"
-            "  10:\t54000422 \tb.cs\t0x94\n"
-            "  14:\tf9402a87 \tldr\tx7, [x20, #80]\n"
-            "  18:\tf9000eb6 \tstr\tx22, [x21, #24]\n"
-            "  1c:\tf9002ab7 \tstr\tx23, [x21, #80]\n"
-            "  20:\tb9001278 \tstr\tw24, [x19, #16]\n"
-            "  24:\tf90072be \tstr\tx30, [x21, #224]\n"
-            "  28:\tf9401a7e \tldr\tx30, [x19, #48]\n"
-            "  2c:\td61f00e0 \tbr\tx7\n"
-            "  30:\td358fbc7 \tubfx\tx7, x30, #24, #39\n"
-            "  34:\tf94002a8 \tldr\tx8, [x21]\n"
-            "  38:\tf9400108 \tldr\tx8, [x8]\n"
-            "  3c:\tf8677908 \tldr\tx8, [x8, x7, lsl #3]\n"
-            "  40:\tf9403d09 \tldr\tx9, [x8, #120]\n"
-            "  44:\tb4000089 \tcbz\tx9, 0x54\n"
-            "  48:\td3425fc7 \tubfx\tx7, x30, #2, #22\n"
-            "  4c:\t8b070129 \tadd\tx9, x9, x7\n"
-            "  50:\td61f0120 \tbr\tx9\n"
-            "  54:\tb9001278 \tstr\tw24, [x19, #16]\n"
-            "  58:\tf9418e90 \tldr\tx16, [x20, #792]\n"
-            "  5c:\tf9000eb6 \tstr\tx22, [x21, #24]\n"
-            "  60:\tf9002ab7 \tstr\tx23, [x21, #80]\n"
-            "  64:\tf90072be \tstr\tx30, [x21, #224]\n"
-            "  68:\td63f0200 \tblr\tx16\n"
-            "  6c:\t37000060 \ttbnz\tw0, #0, 0x78\n"
-            "  70:\tf9401a7e \tldr\tx30, [x19, #48]\n"
-            "  74:\td65f03c0 \tret\n"
-            "  78:\tf9400eb6 \tldr\tx22, [x21, #24]\n"
-            "  7c:\tf9402ab7 \tldr\tx23, [x21, #80]\n"
-            "  80:\ta945eab9 \tldp\tx25, x26, [x21, #88]\n"
-            "  84:\ta946f2bb \tldp\tx27, x28, [x21, #104]\n"
-            "  88:\t927ef400 \tand\tx0, x0, #0xfffffffffffffffc\n"
-            "  8c:\tf94072be \tldr\tx30, [x21, #224]\n"
-            "  90:\td61f0000 \tbr\tx0\n"
-            "  94:\tf9403290 \tldr\tx16, [x20, #96]\n"
-            "  98:\td2800040 \tmov\tx0, #0x2\n"
-            "  9c:\td2800021 \tmov\tx1, #0x1\n"
-            "  a0:\tf9000eb6 \tstr\tx22, [x21, #24]\n"
-            "  a4:\tf9002ab7 \tstr\tx23, [x21, #80]\n"
-            "  a8:\tf90072be \tstr\tx30, [x21, #224]\n"
-            "  ac:\td63f0200 \tblr\tx16\n"
-            "  b0:\tf94072be \tldr\tx30, [x21, #224]\n"
-            "  b4:\tf9400eb6 \tldr\tx22, [x21, #24]\n"
-            "  b8:\tf9402ab7 \tldr\tx23, [x21, #80]\n"
-            "  bc:\ta945eab9 \tldp\tx25, x26, [x21, #88]\n"
-            "  c0:\ta946f2bb \tldp\tx27, x28, [x21, #104]\n"
-            "  c4:\t36000040 \ttbz\tw0, #0, 0xcc\n"
-            "  c8:\t17ffffd3 \tb\t0x14\n"
-            "  cc:\t30fff9a7 \tadr\tx7, 0x1\n"
-            "  d0:\tf9401a88 \tldr\tx8, [x20, #48]\n"
-            "  d4:\taa0703e0 \tmov\tx0, x7\n"
-            "  d8:\tf9000eb6 \tstr\tx22, [x21, #24]\n"
-            "  dc:\tf9002ab7 \tstr\tx23, [x21, #80]\n"
-            "  e0:\tb9001278 \tstr\tw24, [x19, #16]\n"
-            "  e4:\tf90072be \tstr\tx30, [x21, #224]\n"
-            "  e8:\tf9401a7e \tldr\tx30, [x19, #48]\n"
-            "  ec:\td61f0100 \tbr\tx8"
+            "   0:	cb1602e7 	sub	x7, x23, x22\n"
+            "   4:	d10040e7 	sub	x7, x7, #0x10\n"
+            "   8:	f940d2a8 	ldr	x8, [x21, #416]\n"
+            "   c:	eb0800ff 	cmp	x7, x8\n"
+            "  10:	54000462 	b.cs	0x9c\n"
+            "  14:	f9402a87 	ldr	x7, [x20, #80]\n"
+            "  18:	f9002eb9 	str	x25, [x21, #88]\n"
+            "  1c:	f9000eb6 	str	x22, [x21, #24]\n"
+            "  20:	f9002ab7 	str	x23, [x21, #80]\n"
+            "  24:	b9001278 	str	w24, [x19, #16]\n"
+            "  28:	f90072be 	str	x30, [x21, #224]\n"
+            "  2c:	f9401a7e 	ldr	x30, [x19, #48]\n"
+            "  30:	d61f00e0 	br	x7\n"
+            "  34:	d358fbc7 	ubfx	x7, x30, #24, #39\n"
+            "  38:	f94002a8 	ldr	x8, [x21]\n"
+            "  3c:	f9400108 	ldr	x8, [x8]\n"
+            "  40:	f8677908 	ldr	x8, [x8, x7, lsl #3]\n"
+            "  44:	f9403d09 	ldr	x9, [x8, #120]\n"
+            "  48:	b4000089 	cbz	x9, 0x58\n"
+            "  4c:	d3425fc7 	ubfx	x7, x30, #2, #22\n"
+            "  50:	8b070129 	add	x9, x9, x7\n"
+            "  54:	d61f0120 	br	x9\n"
+            "  58:	b9001278 	str	w24, [x19, #16]\n"
+            "  5c:	f9418e90 	ldr	x16, [x20, #792]\n"
+            "  60:	f9002eb9 	str	x25, [x21, #88]\n"
+            "  64:	f9000eb6 	str	x22, [x21, #24]\n"
+            "  68:	f9002ab7 	str	x23, [x21, #80]\n"
+            "  6c:	f90072be 	str	x30, [x21, #224]\n"
+            "  70:	d63f0200 	blr	x16\n"
+            "  74:	37000060 	tbnz	w0, #0, 0x80\n"
+            "  78:	f9401a7e 	ldr	x30, [x19, #48]\n"
+            "  7c:	d65f03c0 	ret\n"
+            "  80:	f9400eb6 	ldr	x22, [x21, #24]\n"
+            "  84:	f9402ab7 	ldr	x23, [x21, #80]\n"
+            "  88:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+            "  8c:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+            "  90:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
+            "  94:	f94072be 	ldr	x30, [x21, #224]\n"
+            "  98:	d61f0000 	br	x0\n"
+            "  9c:	f9403290 	ldr	x16, [x20, #96]\n"
+            "  a0:	d2800040 	mov	x0, #0x2\n"
+            "  a4:	d2800021 	mov	x1, #0x1\n"
+            "  a8:	f9002eb9 	str	x25, [x21, #88]\n"
+            "  ac:	f9000eb6 	str	x22, [x21, #24]\n"
+            "  b0:	f9002ab7 	str	x23, [x21, #80]\n"
+            "  b4:	f90072be 	str	x30, [x21, #224]\n"
+            "  b8:	d63f0200 	blr	x16\n"
+            "  bc:	f94072be 	ldr	x30, [x21, #224]\n"
+            "  c0:	f9400eb6 	ldr	x22, [x21, #24]\n"
+            "  c4:	f9402ab7 	ldr	x23, [x21, #80]\n"
+            "  c8:	f9402eb9 	ldr	x25, [x21, #88]\n"
+            "  cc:	36000040 	tbz	w0, #0, 0xd4\n"
+            "  d0:	17ffffd1 	b	0x14\n"
+            "  d4:	30fff967 	adr	x7, 0x1\n"
+            "  d8:	f9401a88 	ldr	x8, [x20, #48]\n"
+            "  dc:	aa0703e0 	mov	x0, x7\n"
+            "  e0:	f9000eb6 	str	x22, [x21, #24]\n"
+            "  e4:	f9002ab7 	str	x23, [x21, #80]\n"
+            "  e8:	b9001278 	str	w24, [x19, #16]\n"
+            "  ec:	f90072be 	str	x30, [x21, #224]\n"
+            "  f0:	f9401a7e 	ldr	x30, [x19, #48]\n"
+            "  f4:	d61f0100 	br	x8"
         >>,
     ?assertStream(aarch64, Dump, Code).
 
@@ -4254,91 +4396,93 @@ load_literal_test_() ->
         {"two literals", fun() ->
             Stream = jit_tests_common:compile_opcodes(?BACKEND, ?LOAD_LITERALS_OPCODES),
             Dump = <<
-                "   0:	58fa1927 	ldr	x7, 0xffffffffffff4324\n"
-                "   4:	b40007e7 	cbz	x7, 0x100\n"
+                "   0:	58fa18a7 	ldr	x7, 0xffffffffffff4314\n"
+                "   4:	b4000827 	cbz	x7, 0x108\n"
                 "   8:	f90002e7 	str	x7, [x23]\n"
-                "   c:	58fa1907 	ldr	x7, 0xffffffffffff432c\n"
-                "  10:	b4000827 	cbz	x7, 0x114\n"
+                "   c:	58fa1887 	ldr	x7, 0xffffffffffff431c\n"
+                "  10:	b4000867 	cbz	x7, 0x11c\n"
                 "  14:	f90006e7 	str	x7, [x23, #8]\n"
                 "  18:	f9402a87 	ldr	x7, [x20, #80]\n"
-                "  1c:	f9000eb6 	str	x22, [x21, #24]\n"
-                "  20:	f9002ab7 	str	x23, [x21, #80]\n"
-                "  24:	b9001278 	str	w24, [x19, #16]\n"
-                "  28:	f90072be 	str	x30, [x21, #224]\n"
-                "  2c:	f9401a7e 	ldr	x30, [x19, #48]\n"
-                "  30:	d61f00e0 	br	x7\n"
-                "  34:	d358fbc7 	ubfx	x7, x30, #24, #39\n"
-                "  38:	f94002a8 	ldr	x8, [x21]\n"
-                "  3c:	f9400108 	ldr	x8, [x8]\n"
-                "  40:	f8677908 	ldr	x8, [x8, x7, lsl #3]\n"
-                "  44:	f9403d09 	ldr	x9, [x8, #120]\n"
-                "  48:	b4000089 	cbz	x9, 0x58\n"
-                "  4c:	d3425fc7 	ubfx	x7, x30, #2, #22\n"
-                "  50:	8b070129 	add	x9, x9, x7\n"
-                "  54:	d61f0120 	br	x9\n"
-                "  58:	b9001278 	str	w24, [x19, #16]\n"
-                "  5c:	f9418e90 	ldr	x16, [x20, #792]\n"
-                "  60:	f9000eb6 	str	x22, [x21, #24]\n"
-                "  64:	f9002ab7 	str	x23, [x21, #80]\n"
-                "  68:	f90072be 	str	x30, [x21, #224]\n"
-                "  6c:	d63f0200 	blr	x16\n"
-                "  70:	37000060 	tbnz	w0, #0, 0x7c\n"
-                "  74:	f9401a7e 	ldr	x30, [x19, #48]\n"
-                "  78:	d65f03c0 	ret\n"
-                "  7c:	f9400eb6 	ldr	x22, [x21, #24]\n"
-                "  80:	f9402ab7 	ldr	x23, [x21, #80]\n"
-                "  84:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-                "  88:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
-                "  8c:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
-                "  90:	f94072be 	ldr	x30, [x21, #224]\n"
-                "  94:	d61f0000 	br	x0\n"
-                "  98:	a9bf7bef 	stp	x15, x30, [sp, #-16]!\n"
-                "  9c:	f9403a90 	ldr	x16, [x20, #112]\n"
-                "  a0:	a9bf27e8 	stp	x8, x9, [sp, #-16]!\n"
-                "  a4:	a9bf2fea 	stp	x10, x11, [sp, #-16]!\n"
-                "  a8:	a9bf37ec 	stp	x12, x13, [sp, #-16]!\n"
-                "  ac:	a9bf0fee 	stp	x14, x3, [sp, #-16]!\n"
-                "  b0:	a9bf17e4 	stp	x4, x5, [sp, #-16]!\n"
-                "  b4:	a9bf0be6 	stp	x6, x2, [sp, #-16]!\n"
-                "  b8:	a9bf03e1 	stp	x1, x0, [sp, #-16]!\n"
-                "  bc:	58ffef00 	ldr	x0, 0xfffffffffffffe9c\n"
-                "  c0:	aa0703e1 	mov	x1, x7\n"
-                "  c4:	f9000eb6 	str	x22, [x21, #24]\n"
-                "  c8:	f9002ab7 	str	x23, [x21, #80]\n"
-                "  cc:	d63f0200 	blr	x16\n"
-                "  d0:	aa0003e7 	mov	x7, x0\n"
-                "  d4:	a8c103e1 	ldp	x1, x0, [sp], #16\n"
-                "  d8:	a8c10be6 	ldp	x6, x2, [sp], #16\n"
-                "  dc:	a8c117e4 	ldp	x4, x5, [sp], #16\n"
-                "  e0:	a8c10fee 	ldp	x14, x3, [sp], #16\n"
-                "  e4:	a8c137ec 	ldp	x12, x13, [sp], #16\n"
-                "  e8:	a8c12fea 	ldp	x10, x11, [sp], #16\n"
-                "  ec:	a8c127e8 	ldp	x8, x9, [sp], #16\n"
-                "  f0:	f9400eb6 	ldr	x22, [x21, #24]\n"
-                "  f4:	f9402ab7 	ldr	x23, [x21, #80]\n"
-                "  f8:	a8c17bef 	ldp	x15, x30, [sp], #16\n"
-                "  fc:	d65f03c0 	ret\n"
-                " 100:	d2800027 	mov	x7, #0x1\n"
-                " 104:	f90072be 	str	x30, [x21, #224]\n"
-                " 108:	97ffffe4 	bl	0x98\n"
-                " 10c:	f94072be 	ldr	x30, [x21, #224]\n"
-                " 110:	17ffffbe 	b	0x8\n"
-                " 114:	d2800047 	mov	x7, #0x2\n"
-                " 118:	f90072be 	str	x30, [x21, #224]\n"
-                " 11c:	97ffffdf 	bl	0x98\n"
-                " 120:	f94072be 	ldr	x30, [x21, #224]\n"
-                " 124:	17ffffbc 	b	0x14"
+                "  1c:	f9002eb9 	str	x25, [x21, #88]\n"
+                "  20:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  24:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  28:	b9001278 	str	w24, [x19, #16]\n"
+                "  2c:	f90072be 	str	x30, [x21, #224]\n"
+                "  30:	f9401a7e 	ldr	x30, [x19, #48]\n"
+                "  34:	d61f00e0 	br	x7\n"
+                "  38:	d358fbc7 	ubfx	x7, x30, #24, #39\n"
+                "  3c:	f94002a8 	ldr	x8, [x21]\n"
+                "  40:	f9400108 	ldr	x8, [x8]\n"
+                "  44:	f8677908 	ldr	x8, [x8, x7, lsl #3]\n"
+                "  48:	f9403d09 	ldr	x9, [x8, #120]\n"
+                "  4c:	b4000089 	cbz	x9, 0x5c\n"
+                "  50:	d3425fc7 	ubfx	x7, x30, #2, #22\n"
+                "  54:	8b070129 	add	x9, x9, x7\n"
+                "  58:	d61f0120 	br	x9\n"
+                "  5c:	b9001278 	str	w24, [x19, #16]\n"
+                "  60:	f9418e90 	ldr	x16, [x20, #792]\n"
+                "  64:	f9002eb9 	str	x25, [x21, #88]\n"
+                "  68:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  6c:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  70:	f90072be 	str	x30, [x21, #224]\n"
+                "  74:	d63f0200 	blr	x16\n"
+                "  78:	37000060 	tbnz	w0, #0, 0x84\n"
+                "  7c:	f9401a7e 	ldr	x30, [x19, #48]\n"
+                "  80:	d65f03c0 	ret\n"
+                "  84:	f9400eb6 	ldr	x22, [x21, #24]\n"
+                "  88:	f9402ab7 	ldr	x23, [x21, #80]\n"
+                "  8c:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+                "  90:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+                "  94:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
+                "  98:	f94072be 	ldr	x30, [x21, #224]\n"
+                "  9c:	d61f0000 	br	x0\n"
+                "  a0:	a9bf7bef 	stp	x15, x30, [sp, #-16]!\n"
+                "  a4:	f9403a90 	ldr	x16, [x20, #112]\n"
+                "  a8:	a9bf27e8 	stp	x8, x9, [sp, #-16]!\n"
+                "  ac:	a9bf2fea 	stp	x10, x11, [sp, #-16]!\n"
+                "  b0:	a9bf37ec 	stp	x12, x13, [sp, #-16]!\n"
+                "  b4:	a9bf0fee 	stp	x14, x3, [sp, #-16]!\n"
+                "  b8:	a9bf17e4 	stp	x4, x5, [sp, #-16]!\n"
+                "  bc:	a9bf0be6 	stp	x6, x2, [sp, #-16]!\n"
+                "  c0:	a9bf03e1 	stp	x1, x0, [sp, #-16]!\n"
+                "  c4:	58ffee40 	ldr	x0, 0xfffffffffffffe8c\n"
+                "  c8:	aa0703e1 	mov	x1, x7\n"
+                "  cc:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  d0:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  d4:	d63f0200 	blr	x16\n"
+                "  d8:	aa0003e7 	mov	x7, x0\n"
+                "  dc:	a8c103e1 	ldp	x1, x0, [sp], #16\n"
+                "  e0:	a8c10be6 	ldp	x6, x2, [sp], #16\n"
+                "  e4:	a8c117e4 	ldp	x4, x5, [sp], #16\n"
+                "  e8:	a8c10fee 	ldp	x14, x3, [sp], #16\n"
+                "  ec:	a8c137ec 	ldp	x12, x13, [sp], #16\n"
+                "  f0:	a8c12fea 	ldp	x10, x11, [sp], #16\n"
+                "  f4:	a8c127e8 	ldp	x8, x9, [sp], #16\n"
+                "  f8:	f9400eb6 	ldr	x22, [x21, #24]\n"
+                "  fc:	f9402ab7 	ldr	x23, [x21, #80]\n"
+                " 100:	a8c17bef 	ldp	x15, x30, [sp], #16\n"
+                " 104:	d65f03c0 	ret\n"
+                " 108:	d2800027 	mov	x7, #0x1\n"
+                " 10c:	f90072be 	str	x30, [x21, #224]\n"
+                " 110:	97ffffe4 	bl	0xa0\n"
+                " 114:	f94072be 	ldr	x30, [x21, #224]\n"
+                " 118:	17ffffbc 	b	0x8\n"
+                " 11c:	d2800047 	mov	x7, #0x2\n"
+                " 120:	f90072be 	str	x30, [x21, #224]\n"
+                " 124:	97ffffdf 	bl	0xa0\n"
+                " 128:	f94072be 	ldr	x30, [x21, #224]\n"
+                " 12c:	17ffffba 	b	0x14"
             >>,
             ?assertStream(aarch64, Dump, Stream)
         end},
         {"literals in use", fun() ->
             Stream = jit_tests_common:compile_opcodes(?BACKEND, ?LOAD_LIVE_LITERALS_OPCODES),
             Dump = <<
-                "   0:	58fa1927 	ldr	x7, 0xffffffffffff4324\n"
+                "   0:	58fa18a7 	ldr	x7, 0xffffffffffff4314\n"
                 "   4:	b40009e7 	cbz	x7, 0x140\n"
-                "   8:	58fa1928 	ldr	x8, 0xffffffffffff432c\n"
+                "   8:	58fa18a8 	ldr	x8, 0xffffffffffff431c\n"
                 "   c:	b4000d88 	cbz	x8, 0x1bc\n"
-                "  10:	58fa1929 	ldr	x9, 0xffffffffffff4334\n"
+                "  10:	58fa18a9 	ldr	x9, 0xffffffffffff4324\n"
                 "  14:	b4001129 	cbz	x9, 0x238\n"
                 "  18:	f941ba90 	ldr	x16, [x20, #880]\n"
                 "  1c:	aa0703e0 	mov	x0, x7\n"
@@ -4352,28 +4496,28 @@ load_literal_test_() ->
                 "  3c:	f94072be 	ldr	x30, [x21, #224]\n"
                 "  40:	f9400eb6 	ldr	x22, [x21, #24]\n"
                 "  44:	f9402ab7 	ldr	x23, [x21, #80]\n"
-                "  48:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-                "  4c:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
-                "  50:	b4000fe0 	cbz	x0, 0x24c\n"
-                "  54:	f90002e0 	str	x0, [x23]\n"
-                "  58:	f9402a87 	ldr	x7, [x20, #80]\n"
-                "  5c:	f9000eb6 	str	x22, [x21, #24]\n"
-                "  60:	f9002ab7 	str	x23, [x21, #80]\n"
-                "  64:	b9001278 	str	w24, [x19, #16]\n"
-                "  68:	f90072be 	str	x30, [x21, #224]\n"
-                "  6c:	f9401a7e 	ldr	x30, [x19, #48]\n"
-                "  70:	d61f00e0 	br	x7\n"
-                "  74:	d358fbc7 	ubfx	x7, x30, #24, #39\n"
-                "  78:	f94002a8 	ldr	x8, [x21]\n"
-                "  7c:	f9400108 	ldr	x8, [x8]\n"
-                "  80:	f8677908 	ldr	x8, [x8, x7, lsl #3]\n"
-                "  84:	f9403d09 	ldr	x9, [x8, #120]\n"
-                "  88:	b4000089 	cbz	x9, 0x98\n"
-                "  8c:	d3425fc7 	ubfx	x7, x30, #2, #22\n"
-                "  90:	8b070129 	add	x9, x9, x7\n"
-                "  94:	d61f0120 	br	x9\n"
-                "  98:	b9001278 	str	w24, [x19, #16]\n"
-                "  9c:	f9418e90 	ldr	x16, [x20, #792]\n"
+                "  48:	b4001020 	cbz	x0, 0x24c\n"
+                "  4c:	f90002e0 	str	x0, [x23]\n"
+                "  50:	f9402a87 	ldr	x7, [x20, #80]\n"
+                "  54:	f9002eb9 	str	x25, [x21, #88]\n"
+                "  58:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  5c:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  60:	b9001278 	str	w24, [x19, #16]\n"
+                "  64:	f90072be 	str	x30, [x21, #224]\n"
+                "  68:	f9401a7e 	ldr	x30, [x19, #48]\n"
+                "  6c:	d61f00e0 	br	x7\n"
+                "  70:	d358fbc7 	ubfx	x7, x30, #24, #39\n"
+                "  74:	f94002a8 	ldr	x8, [x21]\n"
+                "  78:	f9400108 	ldr	x8, [x8]\n"
+                "  7c:	f8677908 	ldr	x8, [x8, x7, lsl #3]\n"
+                "  80:	f9403d09 	ldr	x9, [x8, #120]\n"
+                "  84:	b4000089 	cbz	x9, 0x94\n"
+                "  88:	d3425fc7 	ubfx	x7, x30, #2, #22\n"
+                "  8c:	8b070129 	add	x9, x9, x7\n"
+                "  90:	d61f0120 	br	x9\n"
+                "  94:	b9001278 	str	w24, [x19, #16]\n"
+                "  98:	f9418e90 	ldr	x16, [x20, #792]\n"
+                "  9c:	f9002eb9 	str	x25, [x21, #88]\n"
                 "  a0:	f9000eb6 	str	x22, [x21, #24]\n"
                 "  a4:	f9002ab7 	str	x23, [x21, #80]\n"
                 "  a8:	f90072be 	str	x30, [x21, #224]\n"
@@ -4397,7 +4541,7 @@ load_literal_test_() ->
                 "  f0:	a9bf17e4 	stp	x4, x5, [sp, #-16]!\n"
                 "  f4:	a9bf0be6 	stp	x6, x2, [sp, #-16]!\n"
                 "  f8:	a9bf03e1 	stp	x1, x0, [sp, #-16]!\n"
-                "  fc:	58ffed00 	ldr	x0, 0xfffffffffffffe9c\n"
+                "  fc:	58ffec80 	ldr	x0, 0xfffffffffffffe8c\n"
                 " 100:	aa0703e1 	mov	x1, x7\n"
                 " 104:	f9000eb6 	str	x22, [x21, #24]\n"
                 " 108:	f9002ab7 	str	x23, [x21, #80]\n"
@@ -4428,7 +4572,7 @@ load_literal_test_() ->
                 " 16c:	a9bf17e4 	stp	x4, x5, [sp, #-16]!\n"
                 " 170:	a9bf0be6 	stp	x6, x2, [sp, #-16]!\n"
                 " 174:	a9bf03e1 	stp	x1, x0, [sp, #-16]!\n"
-                " 178:	58ffe920 	ldr	x0, 0xfffffffffffffe9c\n"
+                " 178:	58ffe8a0 	ldr	x0, 0xfffffffffffffe8c\n"
                 " 17c:	aa0803e1 	mov	x1, x8\n"
                 " 180:	f9000eb6 	str	x22, [x21, #24]\n"
                 " 184:	f9002ab7 	str	x23, [x21, #80]\n"
@@ -4459,7 +4603,7 @@ load_literal_test_() ->
                 " 1e8:	a9bf17e4 	stp	x4, x5, [sp, #-16]!\n"
                 " 1ec:	a9bf0be6 	stp	x6, x2, [sp, #-16]!\n"
                 " 1f0:	a9bf03e1 	stp	x1, x0, [sp, #-16]!\n"
-                " 1f4:	58ffe540 	ldr	x0, 0xfffffffffffffe9c\n"
+                " 1f4:	58ffe4c0 	ldr	x0, 0xfffffffffffffe8c\n"
                 " 1f8:	aa0903e1 	mov	x1, x9\n"
                 " 1fc:	f9000eb6 	str	x22, [x21, #24]\n"
                 " 200:	f9002ab7 	str	x23, [x21, #80]\n"
@@ -4481,7 +4625,7 @@ load_literal_test_() ->
                 " 240:	97ffffe4 	bl	0x1d0\n"
                 " 244:	f94072be 	ldr	x30, [x21, #224]\n"
                 " 248:	17ffff74 	b	0x18\n"
-                " 24c:	30fff027 	adr	x7, 0x51\n"
+                " 24c:	30ffefe7 	adr	x7, 0x49\n"
                 " 250:	f9401a88 	ldr	x8, [x20, #48]\n"
                 " 254:	aa0703e0 	mov	x0, x7\n"
                 " 258:	f9000eb6 	str	x22, [x21, #24]\n"
@@ -4496,72 +4640,74 @@ load_literal_test_() ->
         {"far literal", fun() ->
             Stream = jit_tests_common:compile_opcodes(?BACKEND, ?LOAD_FAR_LITERAL_OPCODES),
             Dump = <<
-                "   0:	58fefae7 	ldr	x7, 0xffffffffffffdf5c\n"
-                "   4:	b4000787 	cbz	x7, 0xf4\n"
+                "   0:	58fefa67 	ldr	x7, 0xffffffffffffdf4c\n"
+                "   4:	b40007c7 	cbz	x7, 0xfc\n"
                 "   8:	f90002e7 	str	x7, [x23]\n"
                 "   c:	f9402a87 	ldr	x7, [x20, #80]\n"
-                "  10:	f9000eb6 	str	x22, [x21, #24]\n"
-                "  14:	f9002ab7 	str	x23, [x21, #80]\n"
-                "  18:	b9001278 	str	w24, [x19, #16]\n"
-                "  1c:	f90072be 	str	x30, [x21, #224]\n"
-                "  20:	f9401a7e 	ldr	x30, [x19, #48]\n"
-                "  24:	d61f00e0 	br	x7\n"
-                "  28:	d358fbc7 	ubfx	x7, x30, #24, #39\n"
-                "  2c:	f94002a8 	ldr	x8, [x21]\n"
-                "  30:	f9400108 	ldr	x8, [x8]\n"
-                "  34:	f8677908 	ldr	x8, [x8, x7, lsl #3]\n"
-                "  38:	f9403d09 	ldr	x9, [x8, #120]\n"
-                "  3c:	b4000089 	cbz	x9, 0x4c\n"
-                "  40:	d3425fc7 	ubfx	x7, x30, #2, #22\n"
-                "  44:	8b070129 	add	x9, x9, x7\n"
-                "  48:	d61f0120 	br	x9\n"
-                "  4c:	b9001278 	str	w24, [x19, #16]\n"
-                "  50:	f9418e90 	ldr	x16, [x20, #792]\n"
-                "  54:	f9000eb6 	str	x22, [x21, #24]\n"
-                "  58:	f9002ab7 	str	x23, [x21, #80]\n"
-                "  5c:	f90072be 	str	x30, [x21, #224]\n"
-                "  60:	d63f0200 	blr	x16\n"
-                "  64:	37000060 	tbnz	w0, #0, 0x70\n"
-                "  68:	f9401a7e 	ldr	x30, [x19, #48]\n"
-                "  6c:	d65f03c0 	ret\n"
-                "  70:	f9400eb6 	ldr	x22, [x21, #24]\n"
-                "  74:	f9402ab7 	ldr	x23, [x21, #80]\n"
-                "  78:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
-                "  7c:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
-                "  80:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
-                "  84:	f94072be 	ldr	x30, [x21, #224]\n"
-                "  88:	d61f0000 	br	x0\n"
-                "  8c:	a9bf7bef 	stp	x15, x30, [sp, #-16]!\n"
-                "  90:	f9403a90 	ldr	x16, [x20, #112]\n"
-                "  94:	a9bf27e8 	stp	x8, x9, [sp, #-16]!\n"
-                "  98:	a9bf2fea 	stp	x10, x11, [sp, #-16]!\n"
-                "  9c:	a9bf37ec 	stp	x12, x13, [sp, #-16]!\n"
-                "  a0:	a9bf0fee 	stp	x14, x3, [sp, #-16]!\n"
-                "  a4:	a9bf17e4 	stp	x4, x5, [sp, #-16]!\n"
-                "  a8:	a9bf0be6 	stp	x6, x2, [sp, #-16]!\n"
-                "  ac:	a9bf03e1 	stp	x1, x0, [sp, #-16]!\n"
-                "  b0:	58ffef60 	ldr	x0, 0xfffffffffffffe9c\n"
-                "  b4:	aa0703e1 	mov	x1, x7\n"
-                "  b8:	f9000eb6 	str	x22, [x21, #24]\n"
-                "  bc:	f9002ab7 	str	x23, [x21, #80]\n"
-                "  c0:	d63f0200 	blr	x16\n"
-                "  c4:	aa0003e7 	mov	x7, x0\n"
-                "  c8:	a8c103e1 	ldp	x1, x0, [sp], #16\n"
-                "  cc:	a8c10be6 	ldp	x6, x2, [sp], #16\n"
-                "  d0:	a8c117e4 	ldp	x4, x5, [sp], #16\n"
-                "  d4:	a8c10fee 	ldp	x14, x3, [sp], #16\n"
-                "  d8:	a8c137ec 	ldp	x12, x13, [sp], #16\n"
-                "  dc:	a8c12fea 	ldp	x10, x11, [sp], #16\n"
-                "  e0:	a8c127e8 	ldp	x8, x9, [sp], #16\n"
-                "  e4:	f9400eb6 	ldr	x22, [x21, #24]\n"
-                "  e8:	f9402ab7 	ldr	x23, [x21, #80]\n"
-                "  ec:	a8c17bef 	ldp	x15, x30, [sp], #16\n"
-                "  f0:	d65f03c0 	ret\n"
-                "  f4:	d2827107 	mov	x7, #0x1388\n"
-                "  f8:	f90072be 	str	x30, [x21, #224]\n"
-                "  fc:	97ffffe4 	bl	0x8c\n"
-                " 100:	f94072be 	ldr	x30, [x21, #224]\n"
-                " 104:	17ffffc1 	b	0x8"
+                "  10:	f9002eb9 	str	x25, [x21, #88]\n"
+                "  14:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  18:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  1c:	b9001278 	str	w24, [x19, #16]\n"
+                "  20:	f90072be 	str	x30, [x21, #224]\n"
+                "  24:	f9401a7e 	ldr	x30, [x19, #48]\n"
+                "  28:	d61f00e0 	br	x7\n"
+                "  2c:	d358fbc7 	ubfx	x7, x30, #24, #39\n"
+                "  30:	f94002a8 	ldr	x8, [x21]\n"
+                "  34:	f9400108 	ldr	x8, [x8]\n"
+                "  38:	f8677908 	ldr	x8, [x8, x7, lsl #3]\n"
+                "  3c:	f9403d09 	ldr	x9, [x8, #120]\n"
+                "  40:	b4000089 	cbz	x9, 0x50\n"
+                "  44:	d3425fc7 	ubfx	x7, x30, #2, #22\n"
+                "  48:	8b070129 	add	x9, x9, x7\n"
+                "  4c:	d61f0120 	br	x9\n"
+                "  50:	b9001278 	str	w24, [x19, #16]\n"
+                "  54:	f9418e90 	ldr	x16, [x20, #792]\n"
+                "  58:	f9002eb9 	str	x25, [x21, #88]\n"
+                "  5c:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  60:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  64:	f90072be 	str	x30, [x21, #224]\n"
+                "  68:	d63f0200 	blr	x16\n"
+                "  6c:	37000060 	tbnz	w0, #0, 0x78\n"
+                "  70:	f9401a7e 	ldr	x30, [x19, #48]\n"
+                "  74:	d65f03c0 	ret\n"
+                "  78:	f9400eb6 	ldr	x22, [x21, #24]\n"
+                "  7c:	f9402ab7 	ldr	x23, [x21, #80]\n"
+                "  80:	a945eab9 	ldp	x25, x26, [x21, #88]\n"
+                "  84:	a946f2bb 	ldp	x27, x28, [x21, #104]\n"
+                "  88:	927ef400 	and	x0, x0, #0xfffffffffffffffc\n"
+                "  8c:	f94072be 	ldr	x30, [x21, #224]\n"
+                "  90:	d61f0000 	br	x0\n"
+                "  94:	a9bf7bef 	stp	x15, x30, [sp, #-16]!\n"
+                "  98:	f9403a90 	ldr	x16, [x20, #112]\n"
+                "  9c:	a9bf27e8 	stp	x8, x9, [sp, #-16]!\n"
+                "  a0:	a9bf2fea 	stp	x10, x11, [sp, #-16]!\n"
+                "  a4:	a9bf37ec 	stp	x12, x13, [sp, #-16]!\n"
+                "  a8:	a9bf0fee 	stp	x14, x3, [sp, #-16]!\n"
+                "  ac:	a9bf17e4 	stp	x4, x5, [sp, #-16]!\n"
+                "  b0:	a9bf0be6 	stp	x6, x2, [sp, #-16]!\n"
+                "  b4:	a9bf03e1 	stp	x1, x0, [sp, #-16]!\n"
+                "  b8:	58ffeea0 	ldr	x0, 0xfffffffffffffe8c\n"
+                "  bc:	aa0703e1 	mov	x1, x7\n"
+                "  c0:	f9000eb6 	str	x22, [x21, #24]\n"
+                "  c4:	f9002ab7 	str	x23, [x21, #80]\n"
+                "  c8:	d63f0200 	blr	x16\n"
+                "  cc:	aa0003e7 	mov	x7, x0\n"
+                "  d0:	a8c103e1 	ldp	x1, x0, [sp], #16\n"
+                "  d4:	a8c10be6 	ldp	x6, x2, [sp], #16\n"
+                "  d8:	a8c117e4 	ldp	x4, x5, [sp], #16\n"
+                "  dc:	a8c10fee 	ldp	x14, x3, [sp], #16\n"
+                "  e0:	a8c137ec 	ldp	x12, x13, [sp], #16\n"
+                "  e4:	a8c12fea 	ldp	x10, x11, [sp], #16\n"
+                "  e8:	a8c127e8 	ldp	x8, x9, [sp], #16\n"
+                "  ec:	f9400eb6 	ldr	x22, [x21, #24]\n"
+                "  f0:	f9402ab7 	ldr	x23, [x21, #80]\n"
+                "  f4:	a8c17bef 	ldp	x15, x30, [sp], #16\n"
+                "  f8:	d65f03c0 	ret\n"
+                "  fc:	d2827107 	mov	x7, #0x1388\n"
+                " 100:	f90072be 	str	x30, [x21, #224]\n"
+                " 104:	97ffffe4 	bl	0x94\n"
+                " 108:	f94072be 	ldr	x30, [x21, #224]\n"
+                " 10c:	17ffffbf 	b	0x8"
             >>,
             ?assertStream(aarch64, Dump, Stream)
         end}
@@ -4620,7 +4766,7 @@ module_constants_test_() ->
 
 constant_code(Function, Index, PC) ->
     State0 = ?BACKEND:set_constants_counts(
-        ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_offset_mock, jit_stream_offset_mock:new(0)),
+        ?BACKEND:new(?VARIANT, jit_stream_offset_mock, jit_stream_offset_mock:new(0)),
         ?CONSTANTS_COUNTS
     ),
     % element 3 of #state{} is the stream

@@ -8171,6 +8171,7 @@ static term nif_jit_variant(Context *ctx, int argc, term argv[])
 #ifdef AVM_JIT_THUMB2
     variant |= JIT_VARIANT_THUMB2;
 #endif
+    variant |= JIT_VARIANT_X_REGS;
     return term_from_int(variant);
 }
 #endif

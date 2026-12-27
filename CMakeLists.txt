@@ -38,6 +38,7 @@ option(AVM_ENABLE_MSACC "Enable microstate accounting and reduction-sampled hotn
 option(AVM_ENABLE_JIT_LINE_PROFILING "Emit source-line tracking in JIT-compiled code for atomvm:profile_stop/0 (see msacc.h); adds real per-line overhead to every JIT-compiled module, not just while profiling, so it is off by default. aarch64 only." OFF)
 option(AVM_USE_32BIT_FLOAT "Use 32 bit floats." OFF)
 option(AVM_JIT_RELOC "JIT native code calls primitives with direct loader-relocated branches instead of an indirect native-interface table load." OFF)
+option(AVM_JIT_POISON_X_REGS "Debugging aid, aarch64 only: the x registers that native code keeps in CPU registers have a term that cannot be used in memory, so that a primitive that is wrong in the table of libs/jit/src/jit_prim_x_regs.hrl crashes at once. Native code is for target aarch64+poison, that no other build runs." OFF)
 option(AVM_VERBOSE_ABORT "Print module and line number on VM abort" OFF)
 set(AVM_REDUCTIONS_AMOUNT "" CACHE STRING "Debugging aid: number of reductions of a time slice, instead of the default. With 2, emulated code yields at every call and native code at every other call.")
 set(AVM_IMPORT_SLOT_UPDATE_DELAY "" CACHE STRING "Debugging aid: microseconds between the two steps of the update of the slot of an imported function, on platforms where native code calls through slots. With 200, test_code_load_running makes hundreds of calls in between, whose number is printed on exit.")
@@ -84,6 +85,19 @@ if (NOT AVM_DISABLE_JIT_DWARF)
     if ("wasm32" IN_LIST AVM_PRECOMPILED_TARGETS)
         list(REMOVE_ITEM AVM_PRECOMPILED_TARGETS "wasm32")
     endif()
+endif()
+
+# Native code of this build is a variant of its own, which neither another VM
+# loads nor this one accepts anything else.
+if (AVM_JIT_POISON_X_REGS)
+    if (AVM_ENABLE_PRECOMPILED AND NOT DEFINED AVM_JIT_TARGET_ARCH)
+        set(AVM_JIT_TARGET_ARCH "aarch64")
+    endif()
+    if (NOT AVM_JIT_TARGET_ARCH MATCHES "^aarch64")
+        message(FATAL_ERROR "AVM_JIT_POISON_X_REGS requires AVM_JIT_TARGET_ARCH=aarch64 (got ${AVM_JIT_TARGET_ARCH})")
+    endif()
+    set(AVM_JIT_TARGET_ARCH "aarch64+poison")
+    set(AVM_PRECOMPILED_TARGETS "aarch64+poison" CACHE STRING "" FORCE)
 endif()
 
 # JIT line profiling (atomvm:profile_stop/0 native-code line tracking) is

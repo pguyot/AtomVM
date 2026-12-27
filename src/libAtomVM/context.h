@@ -114,6 +114,18 @@ struct Context
     term *e;
 
     // Following fields offsets are also hard-coded in jit backends
+    //
+    // On aarch64, x[0] to x[3] are in CPU registers while native code runs, and have
+    // old values here, that can be terms that were collected. A primitive can only
+    // read those that native code stores for it, and native code only sees what a
+    // primitive writes to those that it loads back. Which ones is in a table,
+    // prim_x_regs/1 in libs/jit/src/jit_prim_x_regs.hrl: change it with what a
+    // primitive, or a function that it calls, reads or writes here, including the
+    // roots of a garbage collection. Build with AVM_JIT_POISON_X_REGS to check it.
+    //
+    // NIFs have their arguments here, and emulated code all the registers. BIFs that
+    // get their arguments as parameters cannot read them from here; those that can
+    // collect garbage have the live registers here.
     term x[MAX_REG + 1];
     // Continuation pointer: 64-bit wide, so on 32-bit term platforms it spans
     // two stack slots and can hold a full Module pointer plus a code offset.

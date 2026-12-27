@@ -964,6 +964,7 @@ generate_named_var_loc_section(
             WSBits = WordSize * 8,
             CtxRegNum = Backend:dwarf_ctx_register(),
             XArrayOffset = Backend:dwarf_x_reg_offset(),
+            XRegHomes = x_reg_homes(Backend),
             {_LowPC, HighPC} = calculate_address_range(State),
             SortedVars = lists:sort(fun({A, _}, {B, _}) -> A =< B end, Variables),
             SortedFuncs = lists:sort([{Off, FN, Ar} || {Off, FN, Ar} <- Functions, Off >= 0]),
@@ -972,7 +973,7 @@ generate_named_var_loc_section(
             lists:foldl(
                 fun({FuncStart, FuncEnd, VarName, VarSnapshots}, {AccSection, AccOffsets}) ->
                     LocList = build_named_var_loc_list(
-                        VarSnapshots, FuncEnd, WordSize, WSBits, CtxRegNum, XArrayOffset
+                        VarSnapshots, FuncEnd, WordSize, WSBits, CtxRegNum, XArrayOffset, XRegHomes
                     ),
                     case LocList of
                         <<>> ->
@@ -1049,18 +1050,23 @@ collect_vars_per_function(SortedVars, FuncRanges) ->
     4 | 8,
     32 | 64,
     non_neg_integer(),
-    non_neg_integer()
+    non_neg_integer(),
+    [{non_neg_integer(), non_neg_integer()}]
 ) -> binary().
-build_named_var_loc_list(VarSnapshots, FuncEnd, WordSize, WSBits, CtxRegNum, XArrayOffset) ->
+build_named_var_loc_list(
+    VarSnapshots, FuncEnd, WordSize, WSBits, CtxRegNum, XArrayOffset, XRegHomes
+) ->
     %% Each snapshot defines the variable location from that offset until the next snapshot
     Ranges = build_named_var_ranges(VarSnapshots, FuncEnd),
     LocEntries = lists:filtermap(
         fun
             ({Start, End, _}) when Start =:= End -> false;
             ({Start, End, {x, N}}) ->
-                MemOffset = XArrayOffset + N * WordSize,
-                BregOp = 16#70 + CtxRegNum,
-                Expr = <<BregOp, (encode_sleb128(MemOffset))/binary>>,
+                Expr =
+                    case lists:keyfind(N, 1, XRegHomes) of
+                        {N, DwarfReg} -> reg_location(DwarfReg);
+                        false -> x_reg_memory_location(N, WordSize, CtxRegNum, XArrayOffset)
+                    end,
                 {true,
                     <<Start:WSBits/little, End:WSBits/little, (byte_size(Expr)):16/little,
                         Expr/binary>>};
@@ -1133,11 +1139,13 @@ generate_x_reg_variable_dies(LocListOffsets, TermTypeOffset) ->
 %%-----------------------------------------------------------------------------
 -spec generate_debug_loc_section(state()) ->
     {binary(), [{non_neg_integer(), non_neg_integer()}]}.
-generate_debug_loc_section(#dwarf{reg_locations = RegLocs, backend = Backend}) ->
+generate_debug_loc_section(#dwarf{reg_locations = RegLocs, backend = Backend} = State) ->
     WordSize = Backend:word_size(),
     WSBits = WordSize * 8,
     CtxRegNum = Backend:dwarf_ctx_register(),
     XArrayOffset = Backend:dwarf_x_reg_offset(),
+    XRegHomes = x_reg_homes(Backend),
+    {_LowPC, HighPC} = calculate_address_range(State),
 
     % Sort snapshots by offset (they're stored in reverse)
     Sorted = lists:sort(fun({A, _}, {B, _}) -> A =< B end, RegLocs),
@@ -1145,7 +1153,15 @@ generate_debug_loc_section(#dwarf{reg_locations = RegLocs, backend = Backend}) -
     MaxXReg = 16,
     {LocData, LocOffsets} = lists:foldl(
         fun(XIdx, {AccBin, AccOffsets}) ->
-            LocList = build_x_reg_loc_list(XIdx, Sorted, WordSize, WSBits, CtxRegNum, XArrayOffset),
+            LocList =
+                case lists:keyfind(XIdx, 1, XRegHomes) of
+                    {XIdx, DwarfReg} ->
+                        x_reg_home_loc_list(DwarfReg, HighPC, WSBits);
+                    false ->
+                        build_x_reg_loc_list(
+                            XIdx, Sorted, WordSize, WSBits, CtxRegNum, XArrayOffset
+                        )
+                end,
             case LocList of
                 <<>> ->
                     {AccBin, AccOffsets};
@@ -1183,21 +1199,12 @@ build_x_reg_loc_list(XIdx, SortedSnapshots, WordSize, WSBits, CtxRegNum, XArrayO
         fun
             ({Start, End, _}) when Start =:= End -> false;
             ({Start, End, {reg, DwarfReg}}) ->
-                % DW_OP_regN (register 0-31)
-                Expr =
-                    if
-                        DwarfReg =< 31 -> <<(?DW_OP_reg0 + DwarfReg)>>;
-                        true -> <<16#90, (encode_uleb128(DwarfReg))/binary>>
-                    end,
+                Expr = reg_location(DwarfReg),
                 {true,
                     <<Start:WSBits/little, End:WSBits/little, (byte_size(Expr)):16/little,
                         Expr/binary>>};
             ({Start, End, memory}) ->
-                % DW_OP_bregN(x_array_offset + XIdx * WordSize) where N = ctx register
-                % DW_OP_breg0 = 0x70, DW_OP_bregN = 0x70 + N
-                MemOffset = XArrayOffset + XIdx * WordSize,
-                BregOp = 16#70 + CtxRegNum,
-                Expr = <<BregOp, (encode_sleb128(MemOffset))/binary>>,
+                Expr = x_reg_memory_location(XIdx, WordSize, CtxRegNum, XArrayOffset),
                 {true,
                     <<Start:WSBits/little, End:WSBits/little, (byte_size(Expr)):16/little,
                         Expr/binary>>};
@@ -1213,6 +1220,29 @@ build_x_reg_loc_list(XIdx, SortedSnapshots, WordSize, WSBits, CtxRegNum, XArrayO
             Terminator = <<0:WSBits, 0:WSBits>>,
             iolist_to_binary(LocEntries ++ [Terminator])
     end.
+
+%% The x registers that are always in the same CPU register, and never in memory
+%% while native code runs, for the backends that have some.
+x_reg_homes(Backend) ->
+    case erlang:function_exported(Backend, dwarf_x_reg_homes, 0) of
+        true -> Backend:dwarf_x_reg_homes();
+        false -> []
+    end.
+
+%% The location list of a register that is in the same CPU register in all the code
+x_reg_home_loc_list(DwarfReg, HighPC, WSBits) ->
+    Expr = reg_location(DwarfReg),
+    <<0:WSBits, HighPC:WSBits/little, (byte_size(Expr)):16/little, Expr/binary, 0:WSBits,
+        0:WSBits>>.
+
+%% DW_OP_regN (register 0-31), or DW_OP_regx
+reg_location(DwarfReg) when DwarfReg =< 31 -> <<(?DW_OP_reg0 + DwarfReg)>>;
+reg_location(DwarfReg) -> <<16#90, (encode_uleb128(DwarfReg))/binary>>.
+
+%% DW_OP_bregN(x_array_offset + XIdx * WordSize) where N = ctx register
+%% DW_OP_breg0 = 0x70, DW_OP_bregN = 0x70 + N
+x_reg_memory_location(XIdx, WordSize, CtxRegNum, XArrayOffset) ->
+    <<(16#70 + CtxRegNum), (encode_sleb128(XArrayOffset + XIdx * WordSize))/binary>>.
 
 find_x_reg_in_snapshot(XIdx, XRegMap) ->
     case lists:keyfind(XIdx, 1, XRegMap) of

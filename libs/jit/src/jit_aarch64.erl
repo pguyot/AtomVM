@@ -162,7 +162,8 @@
     dwarf_line/2,
     dwarf_variables/2,
     dwarf_ctx_register/0,
-    dwarf_register_number/1
+    dwarf_register_number/1,
+    dwarf_x_reg_homes/0
 ]).
 -endif.
 
@@ -407,7 +408,7 @@
 -define(SET_CP_MAX_SEQUENCE, 2048).
 -define(Y_REGS, {?CTX_REG, 16#50}).
 -define(HEAP_PTR, {?CTX_REG, 16#18}).
--define(X_REG(N), {?CTX_REG, 16#58 + (N * ?WORD_SIZE)}).
+-define(X_REG(N), {?CTX_REG, 16#58 + ((N) * ?WORD_SIZE)}).
 -define(CP, {?CTX_REG, 16#E0}).
 -define(HEAP_SLACK_LIMIT, {?CTX_REG, 16#1A0}).
 -define(FP_REGS, {?JITSTATE_REG, 16#18}).
@@ -504,14 +505,13 @@
 -define(REG_BIT_R19, (1 bsl 19)).
 -define(REG_BIT_R20, (1 bsl 20)).
 -define(REG_BIT_R21, (1 bsl 21)).
-%% x25-x28: pinned HOME registers for VM x0-x3 (write-through). The dispatch
-%% loop declares them clobbered and seeds them from ctx->x[0..3] at every
-%% C->native crossing; generated code keeps them current on every VM x0-x3
-%% write (memory stays authoritative: the str is still emitted, subject to
-%% the usual pending elision) and reads x0-x3 from them with a reg-reg mov
-%% instead of a load. C primitives preserve them per the AAPCS64; after a
-%% call that may write VM registers or move terms (not cache-safe), they
-%% are reloaded from ctx->x[0..3].
+%% x25-x28: pinned HOME registers for VM x0-x3 (?JIT_VARIANT_X_REGS_IN_CPU).
+%% While native code runs, x0-x3 are there and nowhere else: ctx->x[0..3] has
+%% old values, that can be terms that were collected. The dispatch loop
+%% declares them clobbered and loads them from ctx->x[0..3] at every
+%% C->native crossing. C functions preserve them per the AAPCS64. What a C
+%% function reads is stored before the call and what it writes, or moves by
+%% collecting garbage, is loaded back after it: see jit_prim_x_regs.hrl.
 -define(REG_BIT_R25, (1 bsl 25)).
 -define(REG_BIT_R26, (1 bsl 26)).
 -define(REG_BIT_R27, (1 bsl 27)).
@@ -520,6 +520,12 @@
     (?REG_BIT_R25 bor ?REG_BIT_R26 bor ?REG_BIT_R27 bor ?REG_BIT_R28)
 ).
 -define(X_HOME_COUNT, 4).
+-define(ALL_X_HOMES, ((1 bsl ?X_HOME_COUNT) - 1)).
+%% What the memory of an x register has in a VM that is built with
+%% AVM_JIT_POISON_X_REGS, when it is not the value of the register: a boxed term at
+%% an address that is never mapped. It is in opcodesswitch.h too.
+-define(X_POISON, 16#00BAD0BAD0BAD002).
+-define(X_POISON_BIF, 16#FFF).
 %% Registers that hold the preloaded x registers of a loop, in order. They are
 %% not the first ones that an instruction takes as scratch registers, so what is
 %% preloaded is not lost with the first instruction of the loop.
@@ -569,12 +575,16 @@ word_size() -> ?WORD_SIZE.
 %%-----------------------------------------------------------------------------
 %% @doc Create a new backend state for provided variant, module and stream.
 %% @end
-%% @param Variant JIT variant to use (currently ?JIT_VARIANT_PIC)
+%% @param Variant JIT variant to use, ?JIT_VARIANT_PIC with
+%% ?JIT_VARIANT_X_REGS_IN_CPU, that is not optional: this is how the VM knows
+%% that it can run the code
 %% @param StreamModule module to stream instructions
 %% @param Stream stream state
 %% @return New backend state
 %%-----------------------------------------------------------------------------
 -spec new(any(), module(), stream()) -> state().
+new(Variant, _StreamModule, _Stream) when Variant band ?JIT_VARIANT_X_REGS_IN_CPU =:= 0 ->
+    error({unsupported_variant, Variant});
 new(Variant, StreamModule, Stream) ->
     #state{
         stream_module = StreamModule,
@@ -756,9 +766,8 @@ x_read(Dst, X) when is_integer(X), X < ?X_HOME_COUNT ->
 x_read(Dst, X) ->
     jit_aarch64_asm:ldr(Dst, ?X_REG(X)).
 
-%% Write-through home update, emitted BEFORE the memory store so the
-%% pending-elision bookkeeping (which assumes the str is the last emitted
-%% instruction) stays correct.
+%% Copy Src to VM x register X if it has a home. The others are stored to memory:
+%% see x_store_code/2.
 %%
 %% Every copy of a register to a home is done here, with what the home was known
 %% to have being forgotten: a load to an x register is done in its home, that is
@@ -773,6 +782,112 @@ x_home_update(Src, X, Regs) when is_integer(X), X < ?X_HOME_COUNT ->
     end;
 x_home_update(_Src, _X, Regs) ->
     {<<>>, Regs}.
+
+%% @private
+%% Store Src to VM x register X, except if it has a home, which is then what is to
+%% be written.
+x_store_code(_Src, X) when is_integer(X), X < ?X_HOME_COUNT -> <<>>;
+x_store_code(Src, X) -> jit_aarch64_asm:str(Src, ?X_REG(X)).
+
+%% @private
+%% The registers of a set of prim_x_regs/1 that have a home, one bit for each.
+x_homes_mask(none, _Args) ->
+    0;
+x_homes_mask(stored, _Args) ->
+    0;
+x_homes_mask(all, _Args) ->
+    ?ALL_X_HOMES;
+x_homes_mask({regs, N}, _Args) ->
+    first_x_homes(N);
+x_homes_mask({live, Pos}, Args) ->
+    case lists:nth(Pos, Args) of
+        Live when is_integer(Live), Live >= 0 -> first_x_homes(Live);
+        _ -> ?ALL_X_HOMES
+    end;
+x_homes_mask({mask, Pos}, Args) ->
+    case lists:nth(Pos, Args) of
+        Mask when is_integer(Mask), Mask >= 0, Mask < ?LIVE_UNKNOWN -> Mask band ?ALL_X_HOMES;
+        _ -> ?ALL_X_HOMES
+    end.
+
+%% @private
+first_x_homes(N) when N < ?X_HOME_COUNT -> (1 bsl N) - 1;
+first_x_homes(_N) -> ?ALL_X_HOMES.
+
+%% @private
+%% What goes before a call to a C function that reads the x registers of Mask, and
+%% what goes after it if they are to be loaded back.
+store_x_homes_code(Mask) ->
+    x_homes_code(Mask, fun jit_aarch64_asm:stp/3, fun jit_aarch64_asm:str/2).
+
+%% @private
+load_x_homes_code(Mask) ->
+    x_homes_code(Mask, fun jit_aarch64_asm:ldp/3, fun jit_aarch64_asm:ldr/2).
+
+%% @private
+x_homes_code(Mask, Pair, Single) ->
+    <<
+        <<
+            (case (Mask bsr X) band 3 of
+                0 -> <<>>;
+                1 -> Single(x_home(X), ?X_REG(X));
+                2 -> Single(x_home(X + 1), ?X_REG(X + 1));
+                3 -> Pair(x_home(X), x_home(X + 1), ?X_REG(X))
+            end)/binary
+        >>
+     || X <- [0, 2]
+    >>.
+
+%% @private
+%% With ?JIT_VARIANT_POISON_X_REGS, every x register that has a home and that is not
+%% stored before a call to a C function has ?X_POISON in memory during the call: a
+%% function that reads it does not get an old value that may happen to be right.
+%% After the call, those that are not loaded back must have the same as before: if
+%% not, the function wrote to them, and native code does not see it. In both cases
+%% prim_x_regs/1 is wrong. The brk instruction has the number of the primitive, or
+%% ?X_POISON_BIF.
+poison_before_call(#state{variant = Variant}, _Stored) when
+    Variant band ?JIT_VARIANT_POISON_X_REGS =:= 0
+->
+    <<>>;
+poison_before_call(_State, already_stored) ->
+    <<>>;
+poison_before_call(_State, Stored) ->
+    Stores = <<
+        <<(jit_aarch64_asm:str(r17, ?X_REG(X)))/binary>>
+     || X <- lists:seq(0, ?X_HOME_COUNT - 1), Stored band (1 bsl X) =:= 0
+    >>,
+    case Stores of
+        <<>> -> <<>>;
+        _ -> <<(jit_aarch64_asm:mov(r17, ?X_POISON))/binary, Stores/binary>>
+    end.
+
+%% @private
+%% ip0 and r17 are free after a call. Written has the registers that the function
+%% may write to, because they are loaded back or because they are not live.
+check_after_call(#state{variant = Variant}, _Stored, _Written, _Who) when
+    Variant band ?JIT_VARIANT_POISON_X_REGS =:= 0
+->
+    <<>>;
+check_after_call(_State, already_stored, _Written, _Who) ->
+    <<>>;
+check_after_call(_State, Stored, Written, Who) ->
+    Checks = <<
+        <<
+            (jit_aarch64_asm:ldr(r17, ?X_REG(X)))/binary,
+            (case Stored band (1 bsl X) of
+                0 -> jit_aarch64_asm:cmp(r17, ?IP0_REG);
+                _ -> jit_aarch64_asm:cmp(r17, x_home(X))
+            end)/binary,
+            (jit_aarch64_asm:bcc(eq, 8))/binary,
+            (jit_aarch64_asm:brk(Who))/binary
+        >>
+     || X <- lists:seq(0, ?X_HOME_COUNT - 1), Written band (1 bsl X) =:= 0
+    >>,
+    case Checks of
+        <<>> -> <<>>;
+        _ -> <<(jit_aarch64_asm:mov(?IP0_REG, ?X_POISON))/binary, Checks/binary>>
+    end.
 -define(MASK_TO_LIST_REGS, ?FIRST_AVAIL_REGS).
 -define(JITSTATE_ARG_REG, ?JITSTATE_REG).
 -include("jit_backend_regs_impl.hrl").
@@ -950,18 +1065,34 @@ call_primitive(
             {_, true} -> deferred;
             _ -> here
         end,
-    %% Register-cache contents (and the VM x0-x3 homes) survive the call
-    %% when the primitive neither collects — pure, or allocating strictly
-    %% within the caller's reservation (prim_no_gc) — nor writes VM x
-    %% registers (trim). Pure alone still gates the hp/e sync.
-    CacheSafe =
-        (Pure orelse prim_no_gc(Primitive)) andalso
-            Primitive =/= ?PRIM_TRIM_LIVE_REGS,
+    %% What the homes of x0-x3 are known to have, in addition to the x registers,
+    %% survives the call when the primitive does not collect: pure (this includes
+    %% ?PRIM_TRIM_LIVE_REGS, that only frees extended registers), or allocating
+    %% strictly within the caller's reservation (prim_no_gc). Pure alone still
+    %% gates the hp/e sync.
+    CacheSafe = Pure orelse prim_no_gc(Primitive),
+    {StoredSet, LoadedSet} = prim_x_regs(Primitive),
+    Loaded =
+        case Reload of
+            %% The code that checks the result loads all of them: the function that
+            %% it goes to reads its arguments there
+            deferred ->
+                all = LoadedSet,
+                ?ALL_X_HOMES;
+            _ ->
+                x_homes_mask(LoadedSet, Args0)
+        end,
+    Stored =
+        case StoredSet of
+            stored -> already_stored;
+            _ -> x_homes_mask(StoredSet, Args0)
+        end,
+    XRegs = {Stored, Loaded, Loaded, Primitive},
     case (State#state.variant band ?JIT_VARIANT_RELOC) =/= 0 of
         true ->
             %% Direct, loader-relocated call: no table load, emit the branch in
             %% call_func_ptr from the {primitive, _} form.
-            call_func_ptr0(State, {primitive, Primitive}, Args, {Pure, Reload, CacheSafe});
+            call_func_ptr0(State, {primitive, Primitive}, Args, {Pure, Reload, CacheSafe, XRegs});
         false ->
             PrepCall =
                 case Primitive of
@@ -972,7 +1103,7 @@ call_primitive(
                 end,
             Stream1 = StreamModule:append(Stream0, PrepCall),
             StateCall = State#state{stream = Stream1},
-            call_func_ptr0(StateCall, {free, ?IP0_REG}, Args, {Pure, Reload, CacheSafe})
+            call_func_ptr0(StateCall, {free, ?IP0_REG}, Args, {Pure, Reload, CacheSafe, XRegs})
     end.
 
 %%-----------------------------------------------------------------------------
@@ -1036,7 +1167,12 @@ call_primitive_last(
     %% not return directly (trap/reschedule), the only class of call visible
     %% to jit_direct_continuation / jit_schedule_next_cp, so every call
     %% through here needs the register's current value in memory.
+    %% Nothing is loaded back: the scheduler loop does it.
+    {StoredSet, _LoadedSet} = prim_x_regs(Primitive),
+    Stored = x_homes_mask(StoredSet, Args0),
     WB = <<
+        (store_x_homes_code(Stored))/binary,
+        (poison_before_call(State0, Stored))/binary,
         (jit_aarch64_asm:str(?HP_REG, ?HEAP_PTR))/binary,
         (jit_aarch64_asm:str(?E_REG, ?Y_REGS))/binary,
         (jit_aarch64_asm:str_w(?REDUCTIONS_REG, ?JITSTATE_REDUCTIONCOUNT))/binary
@@ -1400,24 +1536,14 @@ reload_hp_e_code() ->
 
 %% @private
 %% Everything re-read out of ctx after a call: hp/e unless the primitive is
-%% pure, plus the VM x0-x3 home registers unless the call is cache safe.
-post_call_reload_code(Reload, CacheSafe) ->
+%% pure, plus the homes of the x registers of Loaded.
+post_call_reload_code(Reload, Loaded) ->
     HPE =
         case Reload of
             none -> <<>>;
             _ -> reload_hp_e_code()
         end,
-    XRL =
-        case CacheSafe of
-            true ->
-                <<>>;
-            false ->
-                <<
-                    (jit_aarch64_asm:ldp(r25, r26, {?CTX_REG, 16#58}))/binary,
-                    (jit_aarch64_asm:ldp(r27, r28, {?CTX_REG, 16#68}))/binary
-                >>
-        end,
-    <<HPE/binary, XRL/binary>>.
+    <<HPE/binary, (load_x_homes_code(Loaded))/binary>>.
 
 %% @private
 %% Return to the scheduler loop with the Context that Reg has.
@@ -1457,11 +1583,9 @@ return_if_not_equal_to_ctx(
     %% Falling through means the primitive stayed with this context, so it is
     %% still alive and hp/e can be reloaded from it -- which the call itself
     %% deferred, precisely because the other edge may have freed it. So is lr.
-    %% The full post-call reload, deferred by the call itself: a
-    %% Context-returning primitive is never cache safe, and the x1-x3 homes are
-    %% dead here, so reloading all four unconditionally is both correct and
-    %% independent of the pre-call state the call site no longer has.
-    RL = post_call_reload_code(here, false),
+    %% The full post-call reload, deferred by the call itself: the primitive
+    %% can have written x registers, all of which were stored before the call.
+    RL = post_call_reload_code(here, ?ALL_X_HOMES),
     Stream1 = StreamModule:append(
         Stream0,
         <<I1/binary, I2/binary, I3/binary, RL/binary, (restore_lr_code(LR))/binary>>
@@ -2756,21 +2880,43 @@ shift_left(
 -spec call_func_ptr(state(), {free, aarch64_register()} | {primitive, non_neg_integer()}, [arg()]) ->
     {state(), aarch64_register()}.
 call_func_ptr(#state{} = StateP, FuncPtrTuple, Args) ->
-    call_func_ptr0(StateP, FuncPtrTuple, Args, {false, here, false}).
+    {StoredSet, LoadedSet} = bif_x_regs(Args),
+    Loaded = x_homes_mask(LoadedSet, Args),
+    XRegs = {
+        x_homes_mask(StoredSet, Args), Loaded, Loaded bor bif_scratch_x_reg(Args), ?X_POISON_BIF
+    },
+    call_func_ptr0(StateP, FuncPtrTuple, Args, {false, here, false, XRegs}).
+
+%% @private
+%% GC BIFs use the x register that follows the live ones, which is not live, to have
+%% one more root.
+bif_scratch_x_reg([ctx, _FailLabel, Live | _]) when is_integer(Live) -> 1 bsl Live;
+bif_scratch_x_reg(_Args) -> 0.
 
 -spec call_func_ptr0(
     state(),
     {free, aarch64_register()} | {primitive, non_neg_integer()},
     [arg()],
-    {boolean(), boolean()}
+    {
+        Pure :: boolean(),
+        Reload :: none | here | deferred,
+        CacheSafe :: boolean(),
+        XRegs :: {
+            Stored :: non_neg_integer() | already_stored,
+            Loaded :: non_neg_integer(),
+            Written :: non_neg_integer(),
+            Who :: non_neg_integer()
+        }
+    }
 ) ->
     {state(), aarch64_register()}.
 call_func_ptr0(
     #state{} = StateP,
     FuncPtrTuple,
     Args,
-    {Pure, Reload, CacheSafe}
+    {Pure, Reload, CacheSafe, XRegs}
 ) ->
+    {Stored, Loaded, Written, Who} = XRegs,
     %% The callee can read any x register from ctx (and clobbers the
     %% register cache): all pending stores must persist. ctx/jit_state args
     %% are NOT filtered here: BIFs and computed function pointers take ctx
@@ -2848,19 +2994,27 @@ call_func_ptr0(
                 {?IP0_REG, StreamModule:append(Stream2, PrepCall)}
         end,
 
+    XStore =
+        case Stored of
+            already_stored -> <<>>;
+            _ -> store_x_homes_code(Stored)
+        end,
+    Stream3a = StreamModule:append(
+        Stream3, <<XStore/binary, (poison_before_call(State0, Stored))/binary>>
+    ),
     %% Write hp/e back to ctx: the callee — and any GC it triggers — must
     %% see a coherent heap/stack state. Skipped for pure primitives, which
     %% neither observe nor move hp/e (see prim_pure/1).
     Stream3b =
         case Pure of
             Skip when Skip =:= true orelse Skip =:= none ->
-                Stream3;
+                Stream3a;
             _ ->
                 WB = <<
                     (jit_aarch64_asm:str(?HP_REG, ?HEAP_PTR))/binary,
                     (jit_aarch64_asm:str(?E_REG, ?Y_REGS))/binary
                 >>,
-                StreamModule:append(Stream3, WB)
+                StreamModule:append(Stream3a, WB)
         end,
 
     % Call the function pointer: a direct BL (loader-relocated) in reloc mode,
@@ -2914,11 +3068,14 @@ call_func_ptr0(
 
     Stream6a = pop_registers(SavedRegsOdd, lists:reverse(SavedRegs), StreamModule, Stream5),
     %% Everything that has to be re-read out of ctx after the call: hp/e, and
-    %% the VM x0-x3 home registers when the callee may have written VM
-    %% registers or moved terms. A primitive that can terminate the process
-    %% leaves ctx freed, so for those this whole block is deferred to the
-    %% dispatch, on the edges where the context is still ours.
-    PostCall = post_call_reload_code(Reload, CacheSafe),
+    %% the homes of the x registers that the callee may have written or moved. A
+    %% primitive that can terminate the process leaves ctx freed, so for those
+    %% this whole block is deferred to the dispatch, on the edges where the
+    %% context is still ours, and has all the homes.
+    PostCall = <<
+        (check_after_call(State0, Stored, Written, Who))/binary,
+        (post_call_reload_code(Reload, Loaded))/binary
+    >>,
     Stream6 =
         case Reload of
             deferred -> Stream6a;
@@ -3213,7 +3370,7 @@ move_to_vm_register_emit(State0, Src, {x_reg, extra}) when is_atom(Src) ->
     State0#state{stream = Stream1};
 move_to_vm_register_emit(State0, Src, {x_reg, X}) when is_atom(Src) ->
     {I1, Regs1} = x_home_update(Src, X, State0#state.regs),
-    I2 = jit_aarch64_asm:str(Src, ?X_REG(X)),
+    I2 = x_store_code(Src, X),
     Stream1 = (State0#state.stream_module):append(State0#state.stream, <<I1/binary, I2/binary>>),
     State0#state{stream = Stream1, regs = Regs1};
 move_to_vm_register_emit(State0, Src, {ptr, Reg}) when is_atom(Src) ->
@@ -3359,8 +3516,7 @@ get_list_head_tail(State0, {free, ListReg}, {x_reg, H}, {x_reg, T}) when
     %% writes the home directly and no mov-to-home is needed afterwards --
     %% BeamAsm loads get_list cells into its XREG machine registers the same
     %% way. x4+ has no home register: use a scratch and rely on the memory
-    %% store below. Reusing a home target later is safe because the
-    %% write-through str keeps ctx->x authoritative (a reused home reloads).
+    %% store below.
     %% Targets are distinct: H =/= T, home regs are outside available_regs
     %% (so a scratch target never collides with a home), and ListReg is
     %% already allocated (excluded from available_regs).
@@ -3370,12 +3526,12 @@ get_list_head_tail(State0, {free, ListReg}, {x_reg, H}, {x_reg, T}) when
     %% ldp TailReg, HeadReg, [ListReg]  -> TailReg=cell[0]=tail, HeadReg=cell[1]=head
     Ldp = jit_aarch64_asm:ldp(TailReg, HeadReg, {ListReg, 0}),
     StreamA = SM:append(State1#state.stream, Ldp),
-    %% Write-through store only; note each store while its str is the last
-    %% instruction so pending_note_store records the correct offset.
-    StH = jit_aarch64_asm:str(HeadReg, ?X_REG(H)),
+    %% Note each store while its str is the last instruction so
+    %% pending_note_store records the correct offset.
+    StH = x_store_code(HeadReg, H),
     StreamB = SM:append(StreamA, StH),
     StateB = pending_note_store(State1#state{stream = StreamB}, H),
-    StT = jit_aarch64_asm:str(TailReg, ?X_REG(T)),
+    StT = x_store_code(TailReg, T),
     StreamC = SM:append(StateB#state.stream, StT),
     StateC = pending_note_store(StateB#state{stream = StreamC}, T),
     %% ListReg freed; track head/tail in their destination registers.
@@ -3455,7 +3611,7 @@ move_array_element(
             false -> first_avail(jit_regs:available_regs(Regs0))
         end,
     I1 = load_element(Dest, Reg, Index),
-    I2 = jit_aarch64_asm:str(Dest, ?X_REG(X)),
+    I2 = x_store_code(Dest, X),
     Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary>>),
     Regs1 = jit_regs:invalidate_vm_loc(Regs0, {x_reg, X}),
     Regs2 = jit_regs:set_contents(Regs1, Dest, {x_reg, X}),
@@ -3524,7 +3680,7 @@ move_array_element(
     } = State = pending_elide_prev(State0, X),
     I1 = jit_aarch64_asm:ldr(IndexReg, {Reg, IndexReg, lsl, 3}),
     {I2, Regs1} = x_home_update(IndexReg, X, jit_regs:invalidate_vm_loc(Regs0, {x_reg, X})),
-    I3 = jit_aarch64_asm:str(IndexReg, ?X_REG(X)),
+    I3 = x_store_code(IndexReg, X),
     Bit = reg_bit(IndexReg),
     Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary, I3/binary>>),
     Regs2 = jit_regs:invalidate_reg(Regs1, IndexReg),
@@ -4484,9 +4640,9 @@ move_array_elements_pair(State0, Reg, Index, {x_reg, X1}, {x_reg, X2}) when
     StreamA = SM:append(State1#state.stream, Ldp),
     %% Each store is noted while it is the last instruction emitted, so
     %% pending_note_store records the right offset.
-    St1 = jit_aarch64_asm:str(Reg1, ?X_REG(X1)),
+    St1 = x_store_code(Reg1, X1),
     StateB = pending_note_store(State1#state{stream = SM:append(StreamA, St1)}, X1),
-    St2 = jit_aarch64_asm:str(Reg2, ?X_REG(X2)),
+    St2 = x_store_code(Reg2, X2),
     StateC = pending_note_store(StateB#state{stream = SM:append(StateB#state.stream, St2)}, X2),
     Regs1 = jit_regs:invalidate_vm_loc(StateC#state.regs, {x_reg, X1}),
     Regs2 = jit_regs:invalidate_vm_loc(Regs1, {x_reg, X2}),
@@ -5279,7 +5435,9 @@ supports_loop_residency() -> true.
 -include("jit_backend_pending_impl.hrl").
 
 %% The store is the last emitted 4-byte instruction, so it started 4 bytes
-%% before the current offset.
+%% before the current offset. x registers that have a home are not stored.
+pending_note_store(State, X) when X < ?X_HOME_COUNT ->
+    State;
 pending_note_store(#state{stream_module = SM, stream = St} = State, X) ->
     pending_note_store(State, X, SM:offset(St) - 4).
 
@@ -5662,7 +5820,7 @@ loaded_y(State, ?LR_REG, _Y, ?LR_REG) ->
     State;
 loaded_y(State0, Reg, Y, {x_reg, X} = Dest) ->
     #state{regs = Regs0} =
-        State1 = pending_note_store(append_code(State0, jit_aarch64_asm:str(Reg, ?X_REG(X))), X),
+        State1 = pending_note_store(append_code(State0, x_store_code(Reg, X)), X),
     Regs1 = jit_regs:invalidate_vm_loc(Regs0, Dest),
     State1#state{regs = jit_regs:set_contents(Regs1, Reg, {y_reg, Y})}.
 
@@ -5919,7 +6077,7 @@ call_fun_with_cp_direct(
     is_integer(ArgsCount)
 ->
     %% The fast path branches away without a C call, so deferred vm-register
-    %% stores must be committed first (the callee reads ctx->x[]).
+    %% stores must be committed first (the callee reads x4 and above in ctx->x[]).
     #state{regs = Regs1} = State1 = pending_clear_all(State0),
     FunReg =
         case FunRegArg of
@@ -5966,9 +6124,8 @@ call_fun_with_cp_direct(
 %% What follows a call to a primitive that returns a tagged address, or another
 %% Context, which is untagged: this one may already be freed then, so hp/e are
 %% reloaded only past that early-out. This is the full post-call reload, deferred
-%% by the call itself: a Context-returning primitive is never cache safe, and the
-%% x1-x3 homes are dead here, so reloading all four unconditionally is both
-%% correct and independent of the pre-call state the call site no longer has.
+%% by the call itself, with all the x registers that have a home: the function that
+%% is at the address reads its arguments there.
 %%
 %% If CanReturn is true, the primitive may also have done everything there was to
 %% do, and execution continues after this code: bit 1 says so. The code at the
@@ -5988,7 +6145,7 @@ dispatch_result_code(ResultReg, CanReturn) ->
     <<
         (jit_aarch64_asm:tbnz(ResultReg, 0, 4 + byte_size(Exit)))/binary,
         Exit/binary,
-        (post_call_reload_code(here, false))/binary,
+        (post_call_reload_code(here, ?ALL_X_HOMES))/binary,
         Continue/binary,
         Branch/binary
     >>.
@@ -6000,11 +6157,11 @@ dispatch_result_code(ResultReg, CanReturn) ->
 %% returns to, is a branch to be written by the caller, whose offset is returned.
 emit_call_fun_fast_path(State0, FunReg, ArgsCount, T0, T1, T2, T3, T4, T5, T6) ->
     #state{stream_module = StreamModule, stream = Stream0} = State0,
-    NWords =
-        case ArgsCount < ?X_HOME_COUNT of
-            true -> 39;
-            false -> 37
-        end,
+    %% The frozen variables are copied to ctx->x[ArgsCount..], and those that go to
+    %% x registers that have a home are then loaded there. The arguments are in the
+    %% others, that have no value in ctx->x.
+    LoadFrozen = load_x_homes_code(?ALL_X_HOMES band (bnot first_x_homes(ArgsCount))),
+    NWords = 37 + byte_size(LoadFrozen) div 4,
     Slow = fun(Idx) -> (NWords - Idx) * 4 end,
     Code = <<
         % 0: unbox the fun (verify_is_function checked the boxed fun header)
@@ -6053,18 +6210,8 @@ emit_call_fun_fast_path(State0, FunReg, ArgsCount, T0, T1, T2, T3, T4, T5, T6) -
         (jit_aarch64_asm:add(T0, T0, 8))/binary,
         (jit_aarch64_asm:sub(T6, T6, 1))/binary,
         (jit_aarch64_asm:cbnz(T6, -((33 - 28) * 4)))/binary,
-        % 34a: the frozen-var copy above stores into ctx->x[ArgsCount..]
-        % directly; when that range can overlap the homed VM x0-x3, refresh
-        % the home registers from memory (two loads, only for ArgsCount < 4).
-        (case ArgsCount < ?X_HOME_COUNT of
-            true ->
-                <<
-                    (jit_aarch64_asm:ldp(r25, r26, {?CTX_REG, 16#58}))/binary,
-                    (jit_aarch64_asm:ldp(r27, r28, {?CTX_REG, 16#68}))/binary
-                >>;
-            false ->
-                <<>>
-        end)/binary,
+        % 34a: up to two loads, only for ArgsCount < 4
+        LoadFrozen/binary,
         % 34-35: call the callee's jump-table entry (4 bytes per label)
         (jit_aarch64_asm:add(T4, T4, T5, {lsl, 2}))/binary,
         (jit_aarch64_asm:blr(T4))/binary,
@@ -6100,7 +6247,11 @@ import_stubs(#state{constants_counts = {_, ImportsCount, _}} = State0) when Impo
     #state{stream = Stream3} =
         State3 = append_code(State2, <<
             (jit_aarch64_asm:mov(r2, 0))/binary,
-            (jit_aarch64_asm:mov(r3, ?NIF_NOT_CALLED))/binary
+            (jit_aarch64_asm:mov(r3, ?NIF_NOT_CALLED))/binary,
+            %% Not after a NIF, that was called with them in ctx->x: it can have
+            %% collected garbage, and the homes then have terms that moved. Those
+            %% in ctx->x are right, and are in the stacktrace if there is an error.
+            (store_x_homes_code(?ALL_X_HOMES))/binary
         >>),
     PrimitiveOffset = StreamModule:offset(Stream3),
     Args = [r1, r2, r3],
@@ -6134,8 +6285,9 @@ import_stubs(State) ->
 %% The NIF gets everything as it does from C code:
 %% <ul>
 %% <li>the heap and stack pointers are stored to ctx before the call and loaded back
-%% after it, as the NIF may collect garbage. VM x registers are in ctx->x already, and
-%% those that are arguments are roots for the garbage collector;</li>
+%% after it, as the NIF may collect garbage. VM x registers are stored to ctx->x: those
+%% that are arguments are roots for the garbage collector. They are not loaded back, as
+%% they are not live after the call;</li>
 %% <li>ctx->cp is lr;</li>
 %% <li>the stack frame that a tail call has removed is put back, as described in
 %% jit_call_import (jit.c), and removed after the call.</li>
@@ -6184,12 +6336,14 @@ nif_stub(State0, Field) ->
         (jit_aarch64_asm:str(?HP_REG, ?HEAP_PTR))/binary,
         (jit_aarch64_asm:str(?E_REG, ?Y_REGS))/binary,
         (jit_aarch64_asm:str(?LR_REG, ?CP))/binary,
+        (store_x_homes_code(?ALL_X_HOMES))/binary,
         (jit_aarch64_asm:ldr(?IP0_REG, {r1, SlotOffset(function)}))/binary,
         (jit_aarch64_asm:ldr_w(r1, {r1, SlotOffset(arity)}))/binary,
         (jit_aarch64_asm:mov(r0, ?CTX_REG))/binary,
         (jit_aarch64_asm:add(r2, X0, X0Offset))/binary,
         (jit_aarch64_asm:str_w(r1, ?NIF_CALL_ARITY))/binary,
         (jit_aarch64_asm:blr(?IP0_REG))/binary,
+        (poison_x_homes(State0))/binary,
         Restore/binary,
         (jit_aarch64_asm:str_w(xzr, ?NIF_CALL_ARITY))/binary,
         (reload_hp_e_code())/binary,
@@ -6200,7 +6354,6 @@ nif_stub(State0, Field) ->
     {State4, FragmentExit} = append_exit(State3, {cbnz, r3}),
     State5 = append_code(State4, <<
         (jit_aarch64_asm:mov(x_home(0), r0))/binary,
-        (jit_aarch64_asm:str(r0, ?X_REG(0)))/binary,
         Return/binary
     >>),
     State6 =
@@ -6209,6 +6362,16 @@ nif_stub(State0, Field) ->
             tail_call -> return_to_caller(State5)
         end,
     {State6#state{regs = State0#state.regs}, [InvalidExit, FragmentExit]}.
+
+%% @private
+%% The homes have old values after a NIF was called.
+poison_x_homes(#state{variant = Variant}) when Variant band ?JIT_VARIANT_POISON_X_REGS =:= 0 ->
+    <<>>;
+poison_x_homes(_State) ->
+    <<
+        (jit_aarch64_asm:mov(r17, ?X_POISON))/binary,
+        <<(jit_aarch64_asm:mov(x_home(X), r17)) || X <- lists:seq(0, ?X_HOME_COUNT - 1)>>/binary
+    >>.
 
 %% @private
 append_code(#state{stream_module = StreamModule, stream = Stream0} = State, Code) ->
@@ -6245,7 +6408,7 @@ dispatch_import_result_code(ResultReg) ->
     <<
         (jit_aarch64_asm:tbnz(ResultReg, 0, 4 + byte_size(Exit)))/binary,
         Exit/binary,
-        (post_call_reload_code(here, false))/binary,
+        (post_call_reload_code(here, ?ALL_X_HOMES))/binary,
         (restore_lr_code(saved))/binary,
         (jit_aarch64_asm:tbnz(ResultReg, 1, 12))/binary,
         (jit_aarch64_asm:and_(ResultReg, ResultReg, bnot 3))/binary,
@@ -6525,6 +6688,7 @@ return_labels_and_lines(
 
 -include("jit_prim_pure.hrl").
 -include("jit_prim_module.hrl").
+-include("jit_prim_x_regs.hrl").
 
 reg_bit(r0) -> ?REG_BIT_R0;
 reg_bit(r1) -> ?REG_BIT_R1;
@@ -6681,6 +6845,16 @@ get_vm_record_type(#state{regs = Regs}, VmLoc) ->
 dwarf_ctx_register() ->
     dwarf_register_number(?CTX_REG).
 
+%%-----------------------------------------------------------------------------
+%% @doc Return the x registers that are in a CPU register, that never changes, and
+%% not in memory
+%% @returns List of x registers with their DWARF register number
+%% @end
+%%-----------------------------------------------------------------------------
+-spec dwarf_x_reg_homes() -> [{non_neg_integer(), non_neg_integer()}].
+dwarf_x_reg_homes() ->
+    [{X, dwarf_register_number(x_home(X))} || X <- lists:seq(0, ?X_HOME_COUNT - 1)].
+
 -spec dwarf_register_number(atom()) -> non_neg_integer().
 dwarf_register_number(r0) -> 0;
 dwarf_register_number(r1) -> 1;
@@ -6703,8 +6877,7 @@ dwarf_register_number(r17) -> 17;
 dwarf_register_number(r19) -> 19;
 dwarf_register_number(r20) -> 20;
 dwarf_register_number(r21) -> 21;
-%% x25-x28 are the home registers for VM x0-x3 (?CALLEE_SAVED_CACHE_MASK), so
-%% they show up in the jit_regs contents map like any other cache register.
+%% x25-x28 are the home registers for VM x0-x3: see dwarf_x_reg_homes/0.
 dwarf_register_number(r25) -> 25;
 dwarf_register_number(r26) -> 26;
 dwarf_register_number(r27) -> 27;
