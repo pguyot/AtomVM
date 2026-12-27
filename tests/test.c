@@ -219,6 +219,7 @@ struct Test tests[] = {
     TEST_CASE_EXPECTED(test_badarith2, -87381),
     TEST_CASE_EXPECTED(test_badarith3, -1365),
     TEST_CASE_EXPECTED(test_badarith4, -1365),
+    TEST_CASE(test_badarity),
     TEST_CASE_EXPECTED(test_bif_badargument, -5592405),
     TEST_CASE_EXPECTED(test_bif_badargument2, -85),
     TEST_CASE_EXPECTED(test_bif_badargument3, -85),

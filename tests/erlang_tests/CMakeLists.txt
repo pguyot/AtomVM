@@ -239,6 +239,7 @@ compile_erlang(test_badarith)
 compile_erlang(test_badarith2)
 compile_erlang(test_badarith3)
 compile_erlang(test_badarith4)
+compile_erlang(test_badarity)
 compile_erlang(test_bif_badargument)
 compile_erlang(test_bif_badargument2)
 compile_erlang(test_bif_badargument3)
@@ -807,6 +808,7 @@ set(erlang_test_beams
     test_badarith2.beam
     test_badarith3.beam
     test_badarith4.beam
+    test_badarity.beam
     test_bif_badargument.beam
     test_bif_badargument2.beam
     test_bif_badargument3.beam
