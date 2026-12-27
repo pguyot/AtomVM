@@ -191,10 +191,13 @@ compile_stream_setup_for_backend(Backend, CodeChunk) ->
     Stream0 = jit_dwarf:new(Backend, test_module, jit_stream_binary, 0),
     <<16:32, 0:32, _OpcodeMax:32, LabelsCount:32, _FunctionsCount:32, _Opcodes/binary>> = CodeChunk,
     Stream1 = jit_dwarf:append(
-        Stream0, jit:beam_chunk_header(LabelsCount, Arch, ?JIT_VARIANT_PIC, ?CONSTANTS_COUNTS)
+        Stream0,
+        jit:beam_chunk_header(
+            LabelsCount, Arch, jit_tests_common:variant(Backend), ?CONSTANTS_COUNTS
+        )
     ),
     Stream2 = Backend:set_constants_counts(
-        Backend:new(?JIT_VARIANT_PIC, jit_dwarf, Stream1), ?CONSTANTS_COUNTS
+        Backend:new(jit_tests_common:variant(Backend), jit_dwarf, Stream1), ?CONSTANTS_COUNTS
     ),
     {LabelsCount, Stream2}.
 
@@ -213,10 +216,14 @@ compile_stream_setup_for_backend(Backend, CodeChunk) ->
     Stream0 = jit_stream_binary:new(0),
     <<16:32, 0:32, _OpcodeMax:32, LabelsCount:32, _FunctionsCount:32, _Opcodes/binary>> = CodeChunk,
     Stream1 = jit_stream_binary:append(
-        Stream0, jit:beam_chunk_header(LabelsCount, Arch, ?JIT_VARIANT_PIC, ?CONSTANTS_COUNTS)
+        Stream0,
+        jit:beam_chunk_header(
+            LabelsCount, Arch, jit_tests_common:variant(Backend), ?CONSTANTS_COUNTS
+        )
     ),
     Stream2 = Backend:set_constants_counts(
-        Backend:new(?JIT_VARIANT_PIC, jit_stream_binary, Stream1), ?CONSTANTS_COUNTS
+        Backend:new(jit_tests_common:variant(Backend), jit_stream_binary, Stream1),
+        ?CONSTANTS_COUNTS
     ),
     {LabelsCount, Stream2}.
 
@@ -929,7 +936,9 @@ if_block_unsigned_less_than_test_() ->
     ],
     [
         {atom_to_list(Backend), fun() ->
-            State0 = Backend:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+            State0 = Backend:new(
+                jit_tests_common:variant(Backend), jit_stream_binary, jit_stream_binary:new(0)
+            ),
             {State1, RegA} = Backend:move_to_native_register(State0, {x_reg, 0}),
             {State2, RegB} = Backend:move_to_native_register(State1, {x_reg, 1}),
             %% Emitting is the assertion: a backend that cannot encode this
@@ -1566,13 +1575,14 @@ sizing_emit_flash_identity_test() ->
     Header = jit:beam_chunk_header(
         LabelsCount,
         jit_tests_common:backend_to_arch(Backend),
-        ?JIT_VARIANT_PIC,
+        jit_tests_common:variant(Backend),
         ?CONSTANTS_COUNTS
     ),
     %% Pass 1: sizing on the counting stream. It must start at the same base
     %% offset as the emission stream (label offsets are absolute).
     SizeState = Backend:set_constants_counts(
-        Backend:new(?JIT_VARIANT_PIC, jit_stream_size, jit_stream_size:new(0)), ?CONSTANTS_COUNTS
+        Backend:new(jit_tests_common:variant(Backend), jit_stream_size, jit_stream_size:new(0)),
+        ?CONSTANTS_COUNTS
     ),
     {LabelsCount, Plan} = jit:compile_sizing(
         Chunk, Nil, Nil, AnyType, ImportResolver, NoDebug, Nil, Backend, SizeState
@@ -1583,7 +1593,9 @@ sizing_emit_flash_identity_test() ->
     %% flush eagerly, so the mock's bit-clear discipline below the advancing
     %% horizon is actually exercised.
     EmitState0 = Backend:set_constants_counts(
-        Backend:new(?JIT_VARIANT_PIC, jit_stream_flash_mock, jit_stream_flash_mock:new(0)),
+        Backend:new(
+            jit_tests_common:variant(Backend), jit_stream_flash_mock, jit_stream_flash_mock:new(0)
+        ),
         ?CONSTANTS_COUNTS
     ),
     {LabelsCount, EmitState1} = jit:compile_emit(
@@ -1795,8 +1807,11 @@ x86_64_lines_table(<<16#E9, Distance:32/little-signed, _/binary>> = Code) ->
 
 %% Whether the code of a call loads the address of the module to r0 first
 aarch64_primitive_gets_module(Primitive) ->
-    State0 = jit_aarch64:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
-    State1 = jit_aarch64:call_primitive_last(State0, Primitive, [ctx, jit_state]),
+    State0 = jit_aarch64:new(
+        jit_tests_common:variant(jit_aarch64), jit_stream_binary, jit_stream_binary:new(0)
+    ),
+    %% The numbers of live registers are some of the arguments
+    State1 = jit_aarch64:call_primitive_last(State0, Primitive, [ctx, jit_state, 0, 0, 0, 0]),
     LoadModule = jit_aarch64_asm:ldr_literal(
         r0, jit_constants:code_module_offset(module) - 4
     ),
@@ -2153,7 +2168,9 @@ type_resolver_v4_record_is_tuple_test() ->
 backends_track_record_types_test_() ->
     [
         {atom_to_list(Backend), fun() ->
-            State0 = Backend:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+            State0 = Backend:new(
+                jit_tests_common:variant(Backend), jit_stream_binary, jit_stream_binary:new(0)
+            ),
             ?assertEqual(undefined, Backend:get_vm_record_type(State0, {x_reg, 0})),
             Info = #{index => 3, fields => [a, b], is_exported => false},
             State1 = Backend:set_vm_record_type(State0, {x_reg, 0}, Info),
@@ -2185,7 +2202,9 @@ backends_track_record_types_test_() ->
 backends_forget_y_regs_on_trim_test_() ->
     [
         {atom_to_list(Backend), fun() ->
-            State0 = Backend:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+            State0 = Backend:new(
+                jit_tests_common:variant(Backend), jit_stream_binary, jit_stream_binary:new(0)
+            ),
             Info = #{index => 3, fields => [a, b], is_exported => false},
             State1 = Backend:set_vm_record_type(State0, {y_reg, 1}, Info),
             {State2, Reg1} = Backend:move_to_native_register(State1, {y_reg, 1}),
@@ -2900,7 +2919,7 @@ stack_frame_hot_path_test_() ->
             )
         end}
      || {Backend, Arch, Range, Dump} <- [
-            {jit_aarch64, aarch64, {16#174, 16#18c}, stack_frame_hot_path_aarch64()},
+            {jit_aarch64, aarch64, {16#18c, 16#1a4}, stack_frame_hot_path_aarch64()},
             {jit_arm32, arm32, {16#38, 16#60}, stack_frame_hot_path_arm32()},
             {jit_x86_64, x86_64, {16#69, 16#94}, stack_frame_hot_path_x86_64()}
         ]
@@ -2910,7 +2929,7 @@ stack_frame_hot_path_aarch64() ->
     <<
         "   0:	d10042f7 	sub	x23, x23, #0x10\n"
         "   4:	eb1602ff 	cmp	x23, x22\n"
-        "   8:	540004c3 	b.cc	0xa0\n"
+        "   8:	54000503 	b.cc	0xa8\n"
         "   c:	f90006fe 	str	x30, [x23, #8]\n"
         "  10:	f94006fe 	ldr	x30, [x23, #8]\n"
         "  14:	910042f7 	add	x23, x23, #0x10"
@@ -2963,16 +2982,16 @@ type_test_of_literal_test_() ->
     ].
 
 type_test_of_literal_dump_test() ->
-    Code = function_code(jit_aarch64, type_test_of_literal_body(?OP_IS_MAP), {16#184, 16#1a8}),
+    Code = function_code(jit_aarch64, type_test_of_literal_body(?OP_IS_MAP), {16#19c, 16#1c0}),
     Dump =
         <<
-            "   0:	58fa16a7 	ldr	x7, 0xffffffffffff42d4\n"
+            "   0:	58fa15e7 	ldr	x7, 0xffffffffffff42bc\n"
             "   4:	b4000c47 	cbz	x7, 0x18c\n"
-            "   8:	3707fda7 	tbnz	w7, #0, 0xffffffffffffffbc\n"
+            "   8:	3707fd67 	tbnz	w7, #0, 0xffffffffffffffb4\n"
             "   c:	f85fe0e8 	ldur	x8, [x7, #-2]\n"
             "  10:	92401510 	and	x16, x8, #0x3f\n"
             "  14:	f100b21f 	cmp	x16, #0x2c\n"
-            "  18:	54fffd21 	b.ne	0xffffffffffffffbc\n"
+            "  18:	54fffce1 	b.ne	0xffffffffffffffb4\n"
             "  1c:	f1000718 	subs	x24, x24, #0x1\n"
             "  20:	54000141 	b.ne	0x48"
         >>,
@@ -2990,25 +3009,23 @@ loop_registers_test_() ->
         {integer_to_list(Arity) ++ " arguments", fun() ->
             Body =
                 <<?OP_IS_NONEMPTY_LIST, 21, 3, ?OP_GET_TL, 3, 3, ?OP_CALL_ONLY, Arity:4, 0:4, 37>>,
-            ?assertStream(aarch64, Dump, function_code(jit_aarch64, Body, {16#174, End}))
+            ?assertStream(aarch64, Dump, function_code(jit_aarch64, Body, {16#18c, End}))
         end}
      || {Arity, End, Dump} <- [
-            {2, 16#18c, <<
-                "   0:	370ffe79 	tbnz	w25, #1, 0xffffffffffffffcc\n"
+            {2, 16#1a0, <<
+                "   0:	370ffe39 	tbnz	w25, #1, 0xffffffffffffffc4\n"
                 "   4:	927ef727 	and	x7, x25, #0xfffffffffffffffc\n"
                 "   8:	f94000f9 	ldr	x25, [x7]\n"
-                "   c:	f9002eb9 	str	x25, [x21, #88]\n"
-                "  10:	f1000718 	subs	x24, x24, #0x1\n"
-                "  14:	54ffff61 	b.ne	0x0"
+                "   c:	f1000718 	subs	x24, x24, #0x1\n"
+                "  10:	54ffff81 	b.ne	0x0"
             >>},
-            {5, 16#190, <<
+            {5, 16#1a4, <<
                 "   0:	f9403eab 	ldr	x11, [x21, #120]\n"
-                "   4:	370ffe59 	tbnz	w25, #1, 0xffffffffffffffcc\n"
+                "   4:	370ffe19 	tbnz	w25, #1, 0xffffffffffffffc4\n"
                 "   8:	927ef727 	and	x7, x25, #0xfffffffffffffffc\n"
                 "   c:	f94000f9 	ldr	x25, [x7]\n"
-                "  10:	f9002eb9 	str	x25, [x21, #88]\n"
-                "  14:	f1000718 	subs	x24, x24, #0x1\n"
-                "  18:	54ffff61 	b.ne	0x4"
+                "  10:	f1000718 	subs	x24, x24, #0x1\n"
+                "  14:	54ffff81 	b.ne	0x4"
             >>}
         ]
     ].
@@ -3026,20 +3043,17 @@ overwritten_register_dump_test() ->
     ?assertStream(
         aarch64,
         overwritten_register_aarch64(),
-        function_code(jit_aarch64, Body, AtomChunk, <<>>, {16#190, 16#1b4})
+        function_code(jit_aarch64, Body, AtomChunk, <<>>, {16#1a4, 16#1bc})
     ).
 
 overwritten_register_aarch64() ->
     <<
         "   0:	aa1903e7 	mov	x7, x25\n"
         "   4:	aa1a03f9 	mov	x25, x26\n"
-        "   8:	d503201f 	nop\n"
-        "   c:	aa0703fa 	mov	x26, x7\n"
-        "  10:	d503201f 	nop\n"
-        "  14:	f94006e7 	ldr	x7, [x23, #8]\n"
-        "  18:	a8811eda 	stp	x26, x7, [x22], #16\n"
-        "  1c:	d1003edb 	sub	x27, x22, #0xf\n"
-        "  20:	d503201f 	nop"
+        "   8:	aa0703fa 	mov	x26, x7\n"
+        "   c:	f94006e7 	ldr	x7, [x23, #8]\n"
+        "  10:	a8811eda 	stp	x26, x7, [x22], #16\n"
+        "  14:	d1003edb 	sub	x27, x22, #0xf"
     >>.
 
 %% Moves between x and y registers that follow each other are done by pairs of
@@ -3049,7 +3063,7 @@ stack_pairs_dump_test_() ->
     AtomChunk = <<-2:32/signed, 16#40, "test", 16#10, "f">>,
     [
         {Name, fun() ->
-            Code = function_code(jit_aarch64, Body, AtomChunk, <<>>, {16#174, 16#174 + Size}),
+            Code = function_code(jit_aarch64, Body, AtomChunk, <<>>, {16#18c, 16#18c + Size}),
             ?assertStream(aarch64, Dump, Code)
         end}
      || {Name, Body, Size, Dump} <- [
@@ -3057,34 +3071,34 @@ stack_pairs_dump_test_() ->
                 <<?OP_ALLOCATE, 16#30, 16#30, ?OP_MOVE, 16#03, 16#24, ?OP_MOVE, 16#13, 16#14,
                     ?OP_MOVE, 16#23, 16#04, ?OP_CALL, 0, 37, ?OP_MOVE, 16#04, 16#23, ?OP_MOVE,
                     16#14, 16#13, ?OP_MOVE, 16#24, 16#03, ?OP_CALL_LAST, 16#30, 37, 16#30>>,
-                16#38, stack_pairs_frame_aarch64()},
+                16#2c, stack_pairs_frame_aarch64()},
             {"slots that are initialized",
                 <<?OP_ALLOCATE, 16#40, 16#10, ?OP_MOVE, 16#03, 16#14, ?OP_INIT_YREGS, 16#17, 16#30,
                     16#34, 16#24, 16#04, ?OP_CALL, 0, 37, ?OP_MOVE, 16#14, 16#13, ?OP_MOVE, 16#34,
                     16#03, ?OP_CALL_LAST, 16#20, 37, 16#40>>,
-                16#3c, stack_pairs_nil_aarch64()},
+                16#34, stack_pairs_nil_aarch64()},
             {"labels between adjacent slots",
                 <<?OP_ALLOCATE, 16#20, 16#20, ?OP_MOVE, 16#03, 16#14, ?OP_LABEL, 16#40, ?OP_MOVE,
                     16#13, 16#04, ?OP_CALL, 0, 37, ?OP_MOVE, 16#14, 16#13, ?OP_LABEL, 16#50,
                     ?OP_MOVE, 16#04, 16#03, ?OP_CALL_LAST, 16#20, 37, 16#20>>,
-                16#38, stack_pairs_label_aarch64()},
+                16#30, stack_pairs_label_aarch64()},
             {"branches between adjacent slots",
                 <<?OP_ALLOCATE, 16#20, 16#20, ?OP_MOVE, 16#03, 16#04, ?OP_IS_LIST, 21, 16#03,
                     ?OP_MOVE, 16#13, 16#14, ?OP_CALL, 0, 37, ?OP_MOVE, 16#04, 16#13, ?OP_IS_LIST,
                     21, 16#13, ?OP_MOVE, 16#14, 16#03, ?OP_CALL_LAST, 16#20, 37, 16#20>>,
-                16#54, stack_pairs_branch_aarch64()},
+                16#4c, stack_pairs_branch_aarch64()},
             {"slots that are written several times",
                 <<?OP_ALLOCATE, 16#20, 16#20, ?OP_INIT_YREGS, 16#17, 16#20, 16#04, 16#14, ?OP_MOVE,
                     16#03, 16#14, ?OP_MOVE, 16#13, 16#14, ?OP_MOVE, 16#13, 16#04, ?OP_CALL, 0, 37,
                     ?OP_MOVE, 16#04, 16#03, ?OP_MOVE, 16#14, 16#03, ?OP_CALL_LAST, 16#10, 37,
                     16#20>>,
-                16#34, stack_pairs_twice_aarch64()},
+                16#30, stack_pairs_twice_aarch64()},
             {"slots that are too far for a pair",
                 <<?OP_ALLOCATE_HEAP, 8, 65, 16#20, 16#30, ?OP_MOVE, 16#03, 12, 64, ?OP_MOVE, 16#13,
                     12, 63, ?OP_MOVE, 16#23, 12, 62, ?OP_CALL, 0, 37, ?OP_MOVE, 12, 62, 16#03,
                     ?OP_MOVE, 12, 63, 16#23, ?OP_MOVE, 12, 64, 16#13, ?OP_CALL_LAST, 16#30, 37, 8,
                     65>>,
-                16#40, stack_pairs_far_aarch64()}
+                16#34, stack_pairs_far_aarch64()}
         ]
     ].
 
@@ -3092,117 +3106,104 @@ stack_pairs_frame_aarch64() ->
     <<
         "   0:	d10082f7 	sub	x23, x23, #0x20\n"
         "   4:	eb1602ff 	cmp	x23, x22\n"
-        "   8:	54000703 	b.cc	0xe8\n"
+        "   8:	54000723 	b.cc	0xec\n"
         "   c:	a9017af9 	stp	x25, x30, [x23, #16]\n"
         "  10:	a9006afb 	stp	x27, x26, [x23]\n"
         "  14:	f1000718 	subs	x24, x24, #0x1\n"
-        "  18:	54000880 	b.eq	0x128\n"
+        "  18:	540008e0 	b.eq	0x134\n"
         "  1c:	97fffff9 	bl	0x0\n"
         "  20:	a9417af9 	ldp	x25, x30, [x23, #16]\n"
-        "  24:	f9002eb9 	str	x25, [x21, #88]\n"
-        "  28:	a9406afb 	ldp	x27, x26, [x23]\n"
-        "  2c:	f90036bb 	str	x27, [x21, #104]\n"
-        "  30:	f90032ba 	str	x26, [x21, #96]\n"
-        "  34:	910082f7 	add	x23, x23, #0x20"
+        "  24:	a9406afb 	ldp	x27, x26, [x23]\n"
+        "  28:	910082f7 	add	x23, x23, #0x20"
     >>.
 
 stack_pairs_nil_aarch64() ->
     <<
         "   0:	d100a2f7 	sub	x23, x23, #0x28\n"
         "   4:	eb1602ff 	cmp	x23, x22\n"
-        "   8:	54000723 	b.cc	0xec\n"
+        "   8:	54000743 	b.cc	0xf0\n"
         "   c:	d2800767 	mov	x7, #0x3b\n"
         "  10:	a901fae7 	stp	x7, x30, [x23, #24]\n"
         "  14:	a9009ef9 	stp	x25, x7, [x23, #8]\n"
         "  18:	f90002e7 	str	x7, [x23]\n"
         "  1c:	f1000718 	subs	x24, x24, #0x1\n"
-        "  20:	54000860 	b.eq	0x12c\n"
+        "  20:	54000880 	b.eq	0x130\n"
         "  24:	97fffff7 	bl	0x0\n"
         "  28:	a941faf9 	ldp	x25, x30, [x23, #24]\n"
-        "  2c:	f9002eb9 	str	x25, [x21, #88]\n"
-        "  30:	f94006fa 	ldr	x26, [x23, #8]\n"
-        "  34:	f90032ba 	str	x26, [x21, #96]\n"
-        "  38:	9100a2f7 	add	x23, x23, #0x28"
+        "  2c:	f94006fa 	ldr	x26, [x23, #8]\n"
+        "  30:	9100a2f7 	add	x23, x23, #0x28"
     >>.
 
 stack_pairs_label_aarch64() ->
     <<
         "   0:	d10062f7 	sub	x23, x23, #0x18\n"
         "   4:	eb1602ff 	cmp	x23, x22\n"
-        "   8:	54000703 	b.cc	0xe8\n"
+        "   8:	54000723 	b.cc	0xec\n"
         "   c:	a900faf9 	stp	x25, x30, [x23, #8]\n"
         "  10:	f90002fa 	str	x26, [x23]\n"
         "  14:	f1000718 	subs	x24, x24, #0x1\n"
-        "  18:	54000880 	b.eq	0x128\n"
+        "  18:	540008a0 	b.eq	0x12c\n"
         "  1c:	97fffff9 	bl	0x0\n"
         "  20:	f94006fa 	ldr	x26, [x23, #8]\n"
-        "  24:	f90032ba 	str	x26, [x21, #96]\n"
-        "  28:	f94002f9 	ldr	x25, [x23]\n"
-        "  2c:	f9002eb9 	str	x25, [x21, #88]\n"
-        "  30:	f9400afe 	ldr	x30, [x23, #16]\n"
-        "  34:	910062f7 	add	x23, x23, #0x18"
+        "  24:	f94002f9 	ldr	x25, [x23]\n"
+        "  28:	f9400afe 	ldr	x30, [x23, #16]\n"
+        "  2c:	910062f7 	add	x23, x23, #0x18"
     >>.
 
 stack_pairs_branch_aarch64() ->
     <<
         "   0:	d10062f7 	sub	x23, x23, #0x18\n"
         "   4:	eb1602ff 	cmp	x23, x22\n"
-        "   8:	54000803 	b.cc	0x108\n"
+        "   8:	54000823 	b.cc	0x10c\n"
         "   c:	f9000afe 	str	x30, [x23, #16]\n"
         "  10:	f90002f9 	str	x25, [x23]\n"
         "  14:	f100ef3f 	cmp	x25, #0x3b\n"
         "  18:	54000060 	b.eq	0x24\n"
         "  1c:	36080059 	tbz	w25, #1, 0x24\n"
-        "  20:	17ffffeb 	b	0xffffffffffffffcc\n"
+        "  20:	17ffffe9 	b	0xffffffffffffffc4\n"
         "  24:	f90006fa 	str	x26, [x23, #8]\n"
         "  28:	f1000718 	subs	x24, x24, #0x1\n"
-        "  2c:	540008e0 	b.eq	0x148\n"
+        "  2c:	54000900 	b.eq	0x14c\n"
         "  30:	97fffff4 	bl	0x0\n"
         "  34:	f94002fa 	ldr	x26, [x23]\n"
-        "  38:	f90032ba 	str	x26, [x21, #96]\n"
-        "  3c:	f100ef5f 	cmp	x26, #0x3b\n"
-        "  40:	54000060 	b.eq	0x4c\n"
-        "  44:	3608005a 	tbz	w26, #1, 0x4c\n"
-        "  48:	17ffffe1 	b	0xffffffffffffffcc\n"
-        "  4c:	a940faf9 	ldp	x25, x30, [x23, #8]\n"
-        "  50:	f9002eb9 	str	x25, [x21, #88]"
+        "  38:	f100ef5f 	cmp	x26, #0x3b\n"
+        "  3c:	54000060 	b.eq	0x48\n"
+        "  40:	3608005a 	tbz	w26, #1, 0x48\n"
+        "  44:	17ffffe0 	b	0xffffffffffffffc4\n"
+        "  48:	a940faf9 	ldp	x25, x30, [x23, #8]"
     >>.
 
 stack_pairs_twice_aarch64() ->
     <<
         "   0:	d10062f7 	sub	x23, x23, #0x18\n"
         "   4:	eb1602ff 	cmp	x23, x22\n"
-        "   8:	54000703 	b.cc	0xe8\n"
+        "   8:	54000743 	b.cc	0xf0\n"
         "   c:	d2800767 	mov	x7, #0x3b\n"
         "  10:	a900fae7 	stp	x7, x30, [x23, #8]\n"
         "  14:	f90002e7 	str	x7, [x23]\n"
         "  18:	f90006f9 	str	x25, [x23, #8]\n"
         "  1c:	a9006afa 	stp	x26, x26, [x23]\n"
         "  20:	f1000718 	subs	x24, x24, #0x1\n"
-        "  24:	54000820 	b.eq	0x128\n"
+        "  24:	54000860 	b.eq	0x130\n"
         "  28:	97fffff6 	bl	0x0\n"
-        "  2c:	a940faf9 	ldp	x25, x30, [x23, #8]\n"
-        "  30:	f9002eb9 	str	x25, [x21, #88]"
+        "  2c:	a940faf9 	ldp	x25, x30, [x23, #8]"
     >>.
 
 stack_pairs_far_aarch64() ->
     <<
         "   0:	cb1602e7 	sub	x7, x23, x22\n"
         "   4:	f10880ff 	cmp	x7, #0x220\n"
-        "   8:	5400076b 	b.lt	0xf4\n"
+        "   8:	5400078b 	b.lt	0xf8\n"
         "   c:	d10842f7 	sub	x23, x23, #0x210\n"
         "  10:	f90106fe 	str	x30, [x23, #520]\n"
         "  14:	a91fe6fa 	stp	x26, x25, [x23, #504]\n"
         "  18:	f900fafb 	str	x27, [x23, #496]\n"
         "  1c:	f1000718 	subs	x24, x24, #0x1\n"
-        "  20:	54000880 	b.eq	0x130\n"
+        "  20:	540008e0 	b.eq	0x13c\n"
         "  24:	97fffff7 	bl	0x0\n"
         "  28:	f94106fe 	ldr	x30, [x23, #520]\n"
         "  2c:	a95feafb 	ldp	x27, x26, [x23, #504]\n"
-        "  30:	f90036bb 	str	x27, [x21, #104]\n"
-        "  34:	f90032ba 	str	x26, [x21, #96]\n"
-        "  38:	f940faf9 	ldr	x25, [x23, #496]\n"
-        "  3c:	f9002eb9 	str	x25, [x21, #88]"
+        "  30:	f940faf9 	ldr	x25, [x23, #496]"
     >>.
 
 %% A frame is pushed before there is known to be room for it, for each size that is
@@ -3218,7 +3219,7 @@ allocate_pushes_first_test_() ->
                 Body =
                     <<?OP_ALLOCATE, Need/binary, 0, ?OP_CALL, 0, 37, ?OP_DEALLOCATE, Need/binary,
                         19>>,
-                <<InfoSize:32, _:InfoSize/binary, _:16#174/binary, Code/binary>> = function_stream(
+                <<InfoSize:32, _:InfoSize/binary, _:16#18c/binary, Code/binary>> = function_stream(
                     jit_aarch64, Body, AtomChunk, <<>>
                 ),
                 Size = (StackNeed + 1) * 8,
@@ -3249,8 +3250,8 @@ update_record_dump_test_() ->
             ?assertStream(Arch, Dump, function_code(Backend, Body, AtomChunk, <<>>, Range))
         end}
      || {Backend, Arch, Hint, Atom, Range, Dump} <- [
-            {jit_aarch64, aarch64, reuse, 1, {16#174, 16#1b0}, update_record_reuse_aarch64()},
-            {jit_aarch64, aarch64, copy, 2, {16#174, 16#194}, update_record_copy_aarch64()},
+            {jit_aarch64, aarch64, reuse, 1, {16#18c, 16#1c0}, update_record_reuse_aarch64()},
+            {jit_aarch64, aarch64, copy, 2, {16#18c, 16#1a8}, update_record_copy_aarch64()},
             {jit_arm32, arm32, reuse, 1, {16#38, 16#94}, update_record_reuse_arm32()},
             {jit_arm32, arm32, copy, 2, {16#38, 16#74}, update_record_copy_arm32()},
             {jit_x86_64, x86_64, reuse, 1, {16#69, 16#bd}, update_record_reuse_x86_64()},
@@ -3263,18 +3264,16 @@ update_record_reuse_aarch64() ->
         "   0:	927ef727 	and	x7, x25, #0xfffffffffffffffc\n"
         "   4:	f94008e8 	ldr	x8, [x7, #16]\n"
         "   8:	eb1b011f 	cmp	x8, x27\n"
-        "   c:	540000a1 	b.ne	0x20\n"
+        "   c:	54000081 	b.ne	0x1c\n"
         "  10:	b27f00e7 	orr	x7, x7, #0x2\n"
         "  14:	aa0703fa 	mov	x26, x7\n"
-        "  18:	f90032a7 	str	x7, [x21, #96]\n"
-        "  1c:	14000008 	b	0x3c\n"
-        "  20:	d2801808 	mov	x8, #0xc0\n"
-        "  24:	f94004e9 	ldr	x9, [x7, #8]\n"
-        "  28:	a88226c8 	stp	x8, x9, [x22], #32\n"
-        "  2c:	f9400ce8 	ldr	x8, [x7, #24]\n"
-        "  30:	a93f22db 	stp	x27, x8, [x22, #-16]\n"
-        "  34:	d1007ada 	sub	x26, x22, #0x1e\n"
-        "  38:	f90032ba 	str	x26, [x21, #96]"
+        "  18:	14000007 	b	0x34\n"
+        "  1c:	d2801808 	mov	x8, #0xc0\n"
+        "  20:	f94004e9 	ldr	x9, [x7, #8]\n"
+        "  24:	a88226c8 	stp	x8, x9, [x22], #32\n"
+        "  28:	f9400ce8 	ldr	x8, [x7, #24]\n"
+        "  2c:	a93f22db 	stp	x27, x8, [x22, #-16]\n"
+        "  30:	d1007ada 	sub	x26, x22, #0x1e"
     >>.
 
 update_record_copy_aarch64() ->
@@ -3285,8 +3284,7 @@ update_record_copy_aarch64() ->
         "   c:	a88226c8 	stp	x8, x9, [x22], #32\n"
         "  10:	f9400ce8 	ldr	x8, [x7, #24]\n"
         "  14:	a93f22db 	stp	x27, x8, [x22, #-16]\n"
-        "  18:	d1007ada 	sub	x26, x22, #0x1e\n"
-        "  1c:	d503201f 	nop"
+        "  18:	d1007ada 	sub	x26, x22, #0x1e"
     >>.
 
 update_record_reuse_arm32() ->
@@ -3394,7 +3392,7 @@ exact_compare_atom_dump_test_() ->
             )
         end}
      || {Backend, Arch, Range, Dump} <- [
-            {jit_aarch64, aarch64, {16#174, 16#198}, exact_compare_atom_aarch64()},
+            {jit_aarch64, aarch64, {16#18c, 16#1b0}, exact_compare_atom_aarch64()},
             {jit_arm32, arm32, {16#38, 16#60}, exact_compare_atom_arm32()},
             {jit_x86_64, x86_64, {16#69, 16#9d}, exact_compare_atom_x86_64()}
         ]
@@ -3402,13 +3400,13 @@ exact_compare_atom_dump_test_() ->
 
 exact_compare_atom_aarch64() ->
     <<
-        "   0:	18f9ef07 	ldr	w7, 0xffffffffffff3de0\n"
+        "   0:	18f9ee47 	ldr	w7, 0xffffffffffff3dc8\n"
         "   4:	eb07033f 	cmp	x25, x7\n"
-        "   8:	54fffe21 	b.ne	0xffffffffffffffcc\n"
-        "   c:	18f9eea7 	ldr	w7, 0xffffffffffff3de0\n"
+        "   8:	54fffde1 	b.ne	0xffffffffffffffc4\n"
+        "   c:	18f9ede7 	ldr	w7, 0xffffffffffff3dc8\n"
         "  10:	eb07035f 	cmp	x26, x7\n"
-        "  14:	54fffdc0 	b.eq	0xffffffffffffffcc\n"
-        "  18:	b7fffa7e 	tbnz	x30, #63, 0xffffffffffffff64\n"
+        "  14:	54fffd80 	b.eq	0xffffffffffffffc4\n"
+        "  18:	b7fff9fe 	tbnz	x30, #63, 0xffffffffffffff54\n"
         "  1c:	d65f03c0 	ret\n"
         "  20:	f9402a87 	ldr	x7, [x20, #80]"
     >>.
@@ -3462,7 +3460,7 @@ tuple_header_dump_test_() ->
             )
         end}
      || {Backend, Arch, Range, Dump} <- [
-            {jit_aarch64, aarch64, {16#174, 16#1b4}, tuple_header_aarch64()},
+            {jit_aarch64, aarch64, {16#18c, 16#1cc}, tuple_header_aarch64()},
             {jit_arm32, arm32, {16#38, 16#80}, tuple_header_arm32()},
             {jit_x86_64, x86_64, {16#69, 16#d1}, tuple_header_x86_64()}
         ]
@@ -3470,21 +3468,21 @@ tuple_header_dump_test_() ->
 
 tuple_header_aarch64() ->
     <<
-        "   0:	3707fe79 	tbnz	w25, #0, 0xffffffffffffffcc\n"
+        "   0:	3707fe39 	tbnz	w25, #0, 0xffffffffffffffc4\n"
         "   4:	f85fe327 	ldur	x7, [x25, #-2]\n"
         "   8:	f10300ff 	cmp	x7, #0xc0\n"
-        "   c:	54fffe01 	b.ne	0xffffffffffffffcc\n"
+        "   c:	54fffdc1 	b.ne	0xffffffffffffffc4\n"
         "  10:	f8406327 	ldur	x7, [x25, #6]\n"
-        "  14:	18f9ee68 	ldr	w8, 0xffffffffffff3de0\n"
+        "  14:	18f9eda8 	ldr	w8, 0xffffffffffff3dc8\n"
         "  18:	eb0800ff 	cmp	x7, x8\n"
-        "  1c:	54fffd81 	b.ne	0xffffffffffffffcc\n"
+        "  1c:	54fffd41 	b.ne	0xffffffffffffffc4\n"
         "  20:	f85fe347 	ldur	x7, [x26, #-2]\n"
         "  24:	f10200ff 	cmp	x7, #0x80\n"
-        "  28:	54fffd20 	b.eq	0xffffffffffffffcc\n"
+        "  28:	54fffce0 	b.eq	0xffffffffffffffc4\n"
         "  2c:	f10300ff 	cmp	x7, #0xc0\n"
-        "  30:	54fffce0 	b.eq	0xffffffffffffffcc\n"
-        "  34:	17ffffe6 	b	0xffffffffffffffcc\n"
-        "  38:	b7fff97e 	tbnz	x30, #63, 0xffffffffffffff64\n"
+        "  30:	54fffca0 	b.eq	0xffffffffffffffc4\n"
+        "  34:	17ffffe4 	b	0xffffffffffffffc4\n"
+        "  38:	b7fff8fe 	tbnz	x30, #63, 0xffffffffffffff54\n"
         "  3c:	d65f03c0 	ret"
     >>.
 
@@ -3556,7 +3554,7 @@ integer_and_literal_dump_test_() ->
             )
         end}
      || {Backend, Arch, Range, Dump} <- [
-            {jit_aarch64, aarch64, {16#174, 16#1cc}, integer_and_literal_aarch64()},
+            {jit_aarch64, aarch64, {16#18c, 16#1e4}, integer_and_literal_aarch64()},
             {jit_arm32, arm32, {16#38, 16#98}, integer_and_literal_arm32()},
             {jit_x86_64, x86_64, {16#69, 16#df}, integer_and_literal_x86_64()}
         ]
@@ -3571,10 +3569,10 @@ integer_and_literal_aarch64() ->
         "  10:	f94000e7 	ldr	x7, [x7]\n"
         "  14:	924014e7 	and	x7, x7, #0x3f\n"
         "  18:	f10020ff 	cmp	x7, #0x8\n"
-        "  1c:	54fffd81 	b.ne	0xffffffffffffffcc\n"
+        "  1c:	54fffd41 	b.ne	0xffffffffffffffc4\n"
         "  20:	14000003 	b	0x2c\n"
         "  24:	f100ff3f 	cmp	x25, #0x3f\n"
-        "  28:	54fffd2b 	b.lt	0xffffffffffffffcc\n"
+        "  28:	54fffceb 	b.lt	0xffffffffffffffc4\n"
         "  2c:	92400f47 	and	x7, x26, #0xf\n"
         "  30:	f1003cff 	cmp	x7, #0xf\n"
         "  34:	540000e0 	b.eq	0x50\n"
@@ -3582,10 +3580,10 @@ integer_and_literal_aarch64() ->
         "  3c:	f94000e7 	ldr	x7, [x7]\n"
         "  40:	924014e7 	and	x7, x7, #0x3f\n"
         "  44:	f10020ff 	cmp	x7, #0x8\n"
-        "  48:	54fffc20 	b.eq	0xffffffffffffffcc\n"
+        "  48:	54fffbe0 	b.eq	0xffffffffffffffc4\n"
         "  4c:	14000003 	b	0x58\n"
         "  50:	f100ff5f 	cmp	x26, #0x3f\n"
-        "  54:	54fffbcc 	b.gt	0xffffffffffffffcc"
+        "  54:	54fffb8c 	b.gt	0xffffffffffffffc4"
     >>.
 
 integer_and_literal_arm32() ->
@@ -3660,7 +3658,7 @@ operands_in_registers_dump_test_() ->
             ?assertStream(Arch, Dump, function_code(Backend, Body, ?ATOMS_FUNCTION, <<>>, Range))
         end}
      || {Backend, Arch, Range, Dump} <- [
-            {jit_aarch64, aarch64, {16#174, 16#188}, operands_in_registers_aarch64()}
+            {jit_aarch64, aarch64, {16#18c, 16#1a0}, operands_in_registers_aarch64()}
         ]
     ].
 
@@ -3685,25 +3683,23 @@ results_in_registers_dump_test_() ->
             ?assertStream(Arch, Dump, function_code(Backend, Body, ?ATOMS_FUNCTION, <<>>, Range))
         end}
      || {Backend, Arch, Range, Dump} <- [
-            {jit_aarch64, aarch64, {16#174, 16#1a8}, results_in_registers_aarch64()}
+            {jit_aarch64, aarch64, {16#18c, 16#1b8}, results_in_registers_aarch64()}
         ]
     ].
 
 results_in_registers_aarch64() ->
     <<
-        "   0:	3707fe79 	tbnz	w25, #0, 0xffffffffffffffcc\n"
+        "   0:	3707fe39 	tbnz	w25, #0, 0xffffffffffffffc4\n"
         "   4:	f85fe327 	ldur	x7, [x25, #-2]\n"
         "   8:	924014f0 	and	x16, x7, #0x3f\n"
         "   c:	f100b21f 	cmp	x16, #0x2c\n"
-        "  10:	54fffde1 	b.ne	0xffffffffffffffcc\n"
+        "  10:	54fffda1 	b.ne	0xffffffffffffffc4\n"
         "  14:	a88166da 	stp	x26, x25, [x22], #16\n"
         "  18:	d1003edb 	sub	x27, x22, #0xf\n"
-        "  1c:	d503201f 	nop\n"
-        "  20:	d2801007 	mov	x7, #0x80\n"
-        "  24:	a881e6c7 	stp	x7, x25, [x22], #24\n"
-        "  28:	f81f82db 	stur	x27, [x22, #-8]\n"
-        "  2c:	d1005ada 	sub	x26, x22, #0x16\n"
-        "  30:	d503201f 	nop"
+        "  1c:	d2801007 	mov	x7, #0x80\n"
+        "  20:	a881e6c7 	stp	x7, x25, [x22], #24\n"
+        "  24:	f81f82db 	stur	x27, [x22, #-8]\n"
+        "  28:	d1005ada 	sub	x26, x22, #0x16"
     >>.
 
 %% On aarch64, the first store of a term advances the heap pointer (x22), and the last

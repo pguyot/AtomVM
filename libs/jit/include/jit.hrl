@@ -44,5 +44,12 @@
 %% sentinel-continuation contract (entry travels via jit_state->continuation,
 %% result 1 = branch to it). Intrinsic to backends that emit it (x86_64).
 -define(JIT_VARIANT_DIRECT_CALL, 16).
+%% The first x registers are in CPU registers while native code runs, and ctx->x has
+%% old values for them. Intrinsic to backends that do it (aarch64).
+-define(JIT_VARIANT_X_REGS_IN_CPU, 32).
+%% Debugging aid for the previous one (AVM_JIT_POISON_X_REGS, precompiled with target
+%% aarch64+poison): these old values are replaced with a term that cannot be used,
+%% and native code checks what primitives write to.
+-define(JIT_VARIANT_POISON_X_REGS, 64).
 
 -define(MAX_REG, 16).

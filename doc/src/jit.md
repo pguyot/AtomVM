@@ -103,6 +103,8 @@ The x register values are displayed as raw tagged terms. For small integers, the
 
 When the JIT compiler has cached an x register in a native CPU register, the debugger reads it directly from the CPU register instead of memory, this is tracked automatically through DWARF location lists.
 
+On aarch64, `x[0]` to `x[3]` are only in CPU registers while native code runs, and memory has old values for them. Use `x[0]` or the name of a variable in a frame of native code, not `ctx->x[0]`.
+
 #### Named variable inspection
 
 When an Erlang module is compiled with the `beam_debug_info` option (OTP 28+), the compiler emits `debug_line` opcodes that carry variable-to-register mappings. The JIT DWARF backend uses these to generate named variable entries, so the debugger can display Erlang variable names instead of raw register indices.

@@ -121,9 +121,15 @@ typedef struct Module Module;
 // ImportSlot
 #define JIT_NIF_STUBS 1
 #define JIT_NIF_CALL_STUB_OFFSET 0
-#define JIT_NIF_TAIL_CALL_STUB_OFFSET 84
-#define JIT_IMPORT_CALL_STUB_OFFSET 204
-#define JIT_IMPORT_TAIL_CALL_STUB_OFFSET 208
+#ifndef AVM_JIT_POISON_X_REGS
+#define JIT_NIF_TAIL_CALL_STUB_OFFSET 88
+#define JIT_IMPORT_CALL_STUB_OFFSET 212
+#define JIT_IMPORT_TAIL_CALL_STUB_OFFSET 216
+#else
+#define JIT_NIF_TAIL_CALL_STUB_OFFSET 120
+#define JIT_IMPORT_CALL_STUB_OFFSET 276
+#define JIT_IMPORT_TAIL_CALL_STUB_OFFSET 280
+#endif
 // Generated code can use the return addresses of its call instructions as
 // continuation pointers. See CP_ENCODED in module.h.
 #define JIT_NATIVE_CP 1
@@ -598,6 +604,26 @@ enum TrapAndLoadResult
 // Intrinsic to backends whose jumptable entries are not 4-aligned (x86_64);
 // code and runtime must agree, so it is its own variant bit.
 #define JIT_VARIANT_DIRECT_CALL 16
+// The first x registers are in CPU registers while native code runs: see the comment
+// of x in struct Context. Intrinsic to backends that do it (aarch64); code that does
+// not load them would read what they do not have, and the other way round.
+#define JIT_VARIANT_X_REGS_IN_CPU 32
+// Debugging aid for the previous one, see AVM_JIT_POISON_X_REGS in CMakeLists.txt.
+#define JIT_VARIANT_POISON_X_REGS 64
+
+// The variant of the native code that this VM runs, whether it was precompiled or not
+#if JIT_ARCH_TARGET == JIT_ARCH_AARCH64
+#ifdef AVM_JIT_POISON_X_REGS
+#define JIT_VARIANT_X_REGS (JIT_VARIANT_X_REGS_IN_CPU | JIT_VARIANT_POISON_X_REGS)
+#else
+#define JIT_VARIANT_X_REGS JIT_VARIANT_X_REGS_IN_CPU
+#endif
+#else
+#ifdef AVM_JIT_POISON_X_REGS
+#error "AVM_JIT_POISON_X_REGS is for aarch64"
+#endif
+#define JIT_VARIANT_X_REGS 0
+#endif
 
 #ifdef JIT_JUMPTABLE_IS_DATA
 /**

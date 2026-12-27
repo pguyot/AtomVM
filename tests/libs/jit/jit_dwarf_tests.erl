@@ -273,6 +273,70 @@ dwarf_x_reg_offset_test() ->
         Expected
     ).
 
+% The x registers that are in CPU registers and not in memory while native code runs
+% are always there for a debugger, as is a variable that is one of them. The others
+% are in a CPU register only where the code says so.
+x_reg_locations_test() ->
+    State0 = jit_dwarf:new(jit_aarch64, test_module, jit_stream_binary, 1024),
+    State1 = jit_dwarf:function(State0, test_func, 5),
+    State2 = jit_dwarf:variables(State1, [
+        {<<"InX3">>, {x, 3}}, {<<"InX4">>, {x, 4}}
+    ]),
+    % x4 is in r7 for the first opcode only
+    State3 = jit_dwarf:append(jit_dwarf:opcode(State2, ?OP_MOVE, [{4, 7}]), <<0:64>>),
+    State4 = jit_dwarf:append(jit_dwarf:opcode(State3, ?OP_MOVE, []), <<0:64>>),
+    State5 = jit_dwarf:opcode(State4, ?OP_RETURN, []),
+    NativeCode = jit_dwarf:stream(State5),
+    % An opcode has at least 4 bytes
+    CodeEnd = byte_size(NativeCode) + 4,
+    Reg = fun(N) -> <<(16#50 + N)>> end,
+    % DW_OP_breg21, that has ctx, and the offset of x4 in it as a SLEB128
+    X4 = <<(16#70 + 21), 16#F8, 0>>,
+    case jit_dwarf:elf(State5, NativeCode) of
+        false ->
+            ok;
+        {ok, _TextSectionOffset, ELF} ->
+            Lists = location_lists(find_section_64(<<".debug_loc">>, ELF)),
+            ?assertEqual(
+                [[{0, CodeEnd, Reg(N)}] || N <- [25, 26, 27, 28]],
+                lists:sublist(Lists, 4)
+            ),
+            [{0, 8, X4First} | _] = lists:nth(5, Lists),
+            ?assertEqual(Reg(7), X4First),
+            [InX3, InX4] = lists:nthtail(length(Lists) - 2, Lists),
+            ?assertEqual([{0, CodeEnd, Reg(28)}], InX3),
+            ?assertEqual([{0, CodeEnd, X4}], InX4)
+    end.
+
+find_section_64(Name, ELF) ->
+    <<_:40/binary, SHOff:64/little, _:12/binary, SHNum:16/little, SHStrNdx:16/little, _/binary>> =
+        ELF,
+    Section = fun(Index) ->
+        Skip = SHOff + Index * 64,
+        <<_:Skip/binary, NameOffset:32/little, _:20/binary, Offset:64/little, Size:64/little,
+            _/binary>> = ELF,
+        {NameOffset, binary:part(ELF, Offset, Size)}
+    end,
+    {_, Names} = Section(SHStrNdx),
+    [Content] = [
+        Content
+     || {NameOffset, Content} <- [Section(I) || I <- lists:seq(1, SHNum - 1)],
+        extract_string_at_offset(Names, NameOffset) =:= Name
+    ],
+    Content.
+
+location_lists(<<>>) ->
+    [];
+location_lists(DebugLoc) ->
+    {List, Rest} = location_list(DebugLoc),
+    [List | location_lists(Rest)].
+
+location_list(<<0:64, 0:64, Rest/binary>>) ->
+    {[], Rest};
+location_list(<<Start:64/little, End:64/little, Size:16/little, Expr:Size/binary, Rest/binary>>) ->
+    {List, Tail} = location_list(Rest),
+    {[{Start, End, Expr} | List], Tail}.
+
 % Helper function to find .text section in ELF
 find_text_section(_Headers, _StringTable, 0, _Index) ->
     not_found;

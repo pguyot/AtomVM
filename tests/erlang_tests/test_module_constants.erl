@@ -35,6 +35,7 @@ start() ->
     ok = test_reload(Binary),
     ok = test_other_counts(Binary),
     ok = test_other_versions(Binary),
+    ok = test_other_variants(Binary),
     0.
 
 %% Native code calls a function of another module by itself after the first time.
@@ -130,6 +131,29 @@ test_other_versions(Binary) ->
              || {Copy, OtherVersion} <- [
                     {module_constants_h, Version - 1},
                     {module_constants_i, Version + 1}
+                ]
+            ],
+            ok
+    end.
+
+%% Native code that expects something else of the virtual machine is not used. Here,
+%% the bits are ?JIT_VARIANT_X_REGS_IN_CPU, that aarch64 has and that the others do
+%% not have, and ?JIT_VARIANT_POISON_X_REGS.
+test_other_variants(Binary) ->
+    case native_code_header(Binary) of
+        none ->
+            ok;
+        <<Labels:32, Version:16, 1:16, Arch:16, Variant:16, OtherInfo/binary>> ->
+            [
+                ok = test_other_header(
+                    Binary,
+                    <<Labels:32, Version:16, 1:16, Arch:16, (Variant bxor Bit):16,
+                        OtherInfo/binary>>,
+                    Copy
+                )
+             || {Copy, Bit} <- [
+                    {module_constants_j, 32},
+                    {module_constants_k, 64}
                 ]
             ],
             ok

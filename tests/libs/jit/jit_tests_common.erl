@@ -21,6 +21,7 @@
 -module(jit_tests_common).
 
 -export([
+    variant/1,
     asm/3,
     assert_stream/3,
     assert_stream/5,
@@ -896,7 +897,7 @@ compile_chunk(
     ?assertEqual(Code, jit_stream_inplace_mock:to_binary(Stream)),
     <<16:32, 0:32, _OpcodeMax:32, LabelsCount:32, _FunctionsCount:32, _Opcodes/binary>> = CodeChunk,
     Header = jit:beam_chunk_header(
-        LabelsCount, backend_to_arch(Backend), ?JIT_VARIANT_PIC, ?CONSTANTS_COUNTS
+        LabelsCount, backend_to_arch(Backend), variant(Backend), ?CONSTANTS_COUNTS
     ),
     <<Header/binary, Code/binary>>.
 
@@ -913,7 +914,7 @@ compile_chunk(
     RecordResolver
 ) ->
     State0 = Backend:set_constants_counts(
-        Backend:new(?JIT_VARIANT_PIC, StreamModule, StreamModule:new(0)), ?CONSTANTS_COUNTS
+        Backend:new(variant(Backend), StreamModule, StreamModule:new(0)), ?CONSTANTS_COUNTS
     ),
     {_LabelsCount, State1} = jit:compile(
         CodeChunk,
@@ -978,3 +979,10 @@ labels_table(Stream, Count) ->
 
 tables_size(LabelsCount) ->
     2 + LabelsCount * 6 + 2.
+
+%% @doc The variant of the code that a backend generates for tests
+-spec variant(module()) -> non_neg_integer().
+variant(jit_aarch64) ->
+    ?JIT_VARIANT_PIC bor ?JIT_VARIANT_X_REGS_IN_CPU;
+variant(_Backend) ->
+    ?JIT_VARIANT_PIC.

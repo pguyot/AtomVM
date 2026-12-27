@@ -21,7 +21,7 @@
 cmake_minimum_required (VERSION 3.13)
 project (tests)
 
-add_executable(test-erlang test.c)
+add_executable(test-erlang test.c test_nifs.c)
 add_executable(test-bitstring test-bitstring.c)
 add_executable(test-enif test-enif.c)
 add_executable(test-heap test-heap.c)

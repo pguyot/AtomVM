@@ -58,7 +58,8 @@ start() ->
 %%   "armv6m" -> {"armv6m", ?JIT_VARIANT_PIC}
 %%   "armv6m+float32" -> {"armv6m", ?JIT_VARIANT_PIC + ?JIT_VARIANT_FLOAT32}
 %%   "armv6m+thumb2" -> {"armv6m", ?JIT_VARIANT_PIC + ?JIT_VARIANT_THUMB2}
-%%   "x86_64" -> {"x86_64", ?JIT_VARIANT_PIC}
+%%   "x86_64" -> {"x86_64", ?JIT_VARIANT_PIC + ?JIT_VARIANT_DIRECT_CALL}
+%%   "aarch64" -> {"aarch64", ?JIT_VARIANT_PIC + ?JIT_VARIANT_X_REGS_IN_CPU}
 parse_target(Target) ->
     case string:split(Target, "+", all) of
         [BaseTarget] ->
@@ -70,6 +71,7 @@ parse_target(Target) ->
                         "float32" -> Acc + ?JIT_VARIANT_FLOAT32;
                         "thumb2" -> Acc + ?JIT_VARIANT_THUMB2;
                         "reloc" -> Acc + ?JIT_VARIANT_RELOC;
+                        "poison" when BaseTarget =:= "aarch64" -> Acc + ?JIT_VARIANT_POISON_X_REGS;
                         _ -> error({unsupported_variant, Variant})
                     end
                 end,
@@ -83,7 +85,10 @@ parse_target(Target) ->
 %% x86_64 emits the sentinel-continuation direct dispatch at call_ext/call_fun
 %% sites (a different PRIM_CALL_EXT_DIRECT result contract), so its code is
 %% marked incompatible with runtimes that predate it — and vice versa.
+%% aarch64 has the first x registers in CPU registers, that the runtime has to load
+%% when it enters native code, and stores them only for what reads them.
 base_variant("x86_64") -> ?JIT_VARIANT_DIRECT_CALL;
+base_variant("aarch64") -> ?JIT_VARIANT_X_REGS_IN_CPU;
 base_variant(_) -> 0.
 
 -spec compile(string(), file:filename(), boolean(), file:filename()) -> ok.
