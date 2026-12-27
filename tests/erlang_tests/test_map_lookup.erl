@@ -26,7 +26,11 @@
 
 % Around the sizes where the search is different, and where maps are backed by a
 % trie when they grow
--define(SIZES, [0, 1, 2, 3, 4, 5, 8, 9, 16, 17, 31, 32, 33, 47, 48, 49, 64, 65, 127, 128, 129]).
+-define(SIZES, [0, 1, 2, 3, 5, 9, 31, 32, 33, 47, 48, 49]).
+
+% From a list, maps are flat up to 128 associations. Only for some types of keys, as
+% checking all the associations each time takes long.
+-define(LARGE_SIZES, [127, 128, 129]).
 
 start() ->
     ok = test_equality_is_exact(),
@@ -123,9 +127,9 @@ test_pids_and_ports() ->
         end,
         [
             {Size, Before}
-         || Size <- [10, 32, 33, 48, 49, 64, 65, 128, 129],
+         || Size <- [10, 32, 33, 48, 49],
             Before <- [0, (Size - 10) div 2, Size - 10]
-        ]
+        ] ++ [{128, 59}, {129, 59}]
     ),
     ok.
 
@@ -151,7 +155,10 @@ test_any_keys() ->
             foldl(
                 fun(Size, Seed) -> test_size(Size, Types, Terms, Seed) end,
                 Seed0,
-                ?SIZES
+                case length(Types) of
+                    1 -> ?SIZES ++ ?LARGE_SIZES;
+                    _ -> ?SIZES
+                end
             )
         end,
         20261226,
@@ -175,7 +182,7 @@ test_size(Size, Types, Terms, Seed0) ->
     ok = check_map(put_all(Entries, #{}), Entries),
     Map = maps:from_list(Entries),
     ok = check_map(Map, Entries),
-    test_operations(6, Map, Entries, Types, Terms, Seed1).
+    test_operations(2, Map, Entries, Types, Terms, Seed1).
 
 test_operations(0, _Map, _Entries, _Types, _Terms, Seed) ->
     Seed;

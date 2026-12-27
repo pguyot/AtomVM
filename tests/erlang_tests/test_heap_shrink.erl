@@ -35,11 +35,18 @@ start() ->
     0.
 
 test_strategy(Strategy) ->
+    Depth = depth(Strategy),
     ok = test_stack(Strategy, 500),
-    ok = test_stack(Strategy, 5000),
+    ok = test_stack(Strategy, Depth),
     ok = test_stack_and_heap(Strategy, 500),
-    ok = test_stack_and_heap(Strategy, 5000),
+    ok = test_stack_and_heap(Strategy, Depth),
     ok = test_fragments(Strategy).
+
+%% With fibonacci, heaps of more than 10000 words are shrunk in another case too: the
+%% deepest stack takes more. The other strategies have no such size, and the time that the
+%% stack takes to grow is quadratic with them.
+depth(fibonacci) -> 5000;
+depth(_) -> 1500.
 
 %% The stack grows without the process allocating anything on its heap, and the
 %% room it takes is only free once the functions have returned.
@@ -79,7 +86,7 @@ test_fragments(Pid, List, N) ->
 %% would otherwise be shrunk again for a smaller tuple.
 test_shrunk_once() ->
     Size = heap_size_after(minimum, fun() ->
-        _ = sum(5000),
+        _ = sum(1500),
         tuple_size(tuple20(id(1)))
     end),
     check(Size > 600 andalso Size < 1000, {test_shrunk_once, Size}).

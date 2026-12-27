@@ -23,8 +23,9 @@
 
 -export([start/0, id/1]).
 
-% Flat maps, around the size where the search is different, and a trie
--define(SIZES, [1, 8, 32, 33, 150]).
+% Flat maps, with the search of small ones and the one of maps of more than 32
+% associations, and a trie: maps that grow above 48 associations are backed by one
+-define(SIZES, [1, 8, 33, 49]).
 
 start() ->
     ok = foreach(fun check_same/1, same()),

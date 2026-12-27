@@ -32,13 +32,14 @@
 
 -export([start/0, use/1, tail_ext/3, apply_loop/4]).
 
-%% 19 * 1024 + 984: loops with a call for each integer end shortly before they run
+%% 5 * 1024 + 984: loops with a call for each integer end shortly before they run
 %% out of reductions again, with the fragments of nearly 1024 integers.
--define(INTEGERS, 20440).
+-define(INTEGERS, 6104).
 
 %% The stack of some loops grows with the number of integers, and is copied by
-%% every collection.
--define(STACK_INTEGERS, 10000).
+%% every collection: the time they take is quadratic. The process runs out of
+%% reductions at least once.
+-define(STACK_INTEGERS, 1300).
 
 %% Limits of the size of the heap, in words, for loops where fragments are merged.
 %%
@@ -59,15 +60,18 @@
 %% one above 3 * 5000 at most, i.e. 17731. A quarter of the young generation is to be
 %% free: it has the first number above 5000 * 4 / 3 at most, i.e. 6772.
 %%
-%% When fragments are not merged, there are 50000 words of integers at the end on
-%% 64-bit platforms and 70000 on 32-bit ones. When merging them does not shrink the
-%% heap, there is an old generation of 10958 words before the last collection, that
-%% counts them as used: with fibonacci, the size is 28690.
+%% When fragments are not merged, there are 15260 words of integers at the end on
+%% 64-bit platforms and 21364 on 32-bit ones. This is above the limit with fibonacci
+%% too: more than 17731 * 3 / 4 = 13298 words need a size of 28690.
+%%
+%% When merging them does not shrink the heap, there is an old generation of 10958 words
+%% before the last collection, that counts them as used: with fibonacci, the size is
+%% 28690.
 -define(MAX_HEAP_SIZE, 10000).
 -define(MAX_FIBONACCI_HEAP_SIZE, (17731 + 6772)).
 
-%% Live words of processes that must not run out of memory in such a loop when their
-%% max_heap_size is 40000 words.
+%% Live words of processes that must not run out of memory in such a loop when they
+%% have a max_heap_size.
 %%
 %% A collection is refused if the size it asks for is larger. It counts the live words
 %% and all the fragments, as if they were to survive. Fragments are merged before they
@@ -76,16 +80,21 @@
 %% 2 * 1024 * 3.5 = 7168 words on 32-bit platforms, where integers of 63 and 64 bits have
 %% 3 and 4 words, and 5120 words on 64-bit ones.
 %%
-%% With bounded_free, it asks for 64 more words: there can be 40000 - 7168 - 64 = 32768
+%% With bounded_free, it asks for 64 more words: there can be 16000 - 7168 - 64 = 8768
 %% live words. With minimum, it asks for 16 more words.
 %%
-%% With fibonacci, the largest size below 40000 is 28690, and a quarter of it is to be
+%% There must be more live words than fragments: fragments are merged anyway when they
+%% have more words than the rest of the heap. There are not many more, as they are copied
+%% every few integers with minimum.
+%%
+%% With fibonacci and 40000 words, the largest size is 28690, and a quarter of it is to be
 %% free, i.e. 21517 words can be used: there can be 21517 - 7168 - 16 = 14333 live words.
 %% This strategy cannot get nearer to the maximum.
 %%
 %% The stack and the other terms of the process have less than 300 words.
--define(MAX_HEAP_SIZE_OPT, 40000).
--define(LIVE_SIZE, 32400).
+-define(MAX_HEAP_SIZE_OPT, 16000).
+-define(LIVE_SIZE, 8400).
+-define(FIBONACCI_MAX_HEAP_SIZE_OPT, 40000).
 -define(FIBONACCI_LIVE_SIZE, 14000).
 
 start() ->
@@ -95,9 +104,7 @@ start() ->
         fun(Opts) ->
             ok = test_strategy(Opts, Bin),
             ok = test_stack(Opts, StackBin),
-            ok = test_max_heap_size(
-                Opts, <<Bin/binary, Bin/binary, Bin/binary, Bin/binary, Bin/binary>>
-            )
+            ok = test_max_heap_size(Opts, Bin)
         end,
         strategies()
     ),
@@ -167,9 +174,10 @@ test_stack(Opts, Bin) ->
     ok = test_result(fun(T) -> {body(Bin, T), N, T} end, Opts),
     ok.
 
-%% There are more than 100000 integers, none is kept.
+%% None of the integers is kept. All of them do not fit: there is room for 16000 - 8400
+%% = 7600 words besides the live ones, and with fibonacci for 21517 - 14000 = 7517.
 test_max_heap_size(Opts, Bin) ->
-    N = ?INTEGERS * 5,
+    N = ?INTEGERS,
     LiveSize = live_size(Opts),
     ok = test_result(
         fun(T) ->
@@ -185,8 +193,12 @@ live_size([{atomvm_heap_growth, fibonacci}]) -> ?FIBONACCI_LIVE_SIZE;
 live_size(_) -> ?LIVE_SIZE.
 
 %% BEAM sizes the heap differently, and counts both heaps during a collection.
-max_heap_size_opt([]) -> [];
-max_heap_size_opt(_) -> [{max_heap_size, ?MAX_HEAP_SIZE_OPT}].
+max_heap_size_opt([]) ->
+    [];
+max_heap_size_opt([{atomvm_heap_growth, fibonacci}]) ->
+    [{max_heap_size, ?FIBONACCI_MAX_HEAP_SIZE_OPT}];
+max_heap_size_opt(_) ->
+    [{max_heap_size, ?MAX_HEAP_SIZE_OPT}].
 
 test_loop(Fun, Opts) ->
     case run(Fun, Opts) of

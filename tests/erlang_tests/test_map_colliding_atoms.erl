@@ -33,25 +33,21 @@ start() ->
     Atoms = [list_to_atom(L) || L <- sequences(5, [""])],
     32 = length(Atoms),
     Tuples = [{A, 1} || A <- Atoms],
-    ProcessOptions =
+    Minimum =
         case erlang:system_info(machine) of
-            "ATOM" -> [[], [{atomvm_heap_growth, minimum}], [{fullsweep_after, 0}]];
-            "BEAM" -> [[], [{fullsweep_after, 0}]]
+            "ATOM" -> [{atomvm_heap_growth, minimum}];
+            "BEAM" -> []
         end,
     foreach(
-        fun(Options) ->
-            foreach(
-                fun(Keys) ->
-                    {Pid, Ref} = spawn_opt(?MODULE, run, [Keys], [monitor | Options]),
-                    receive
-                        {'DOWN', Ref, process, Pid, Reason} -> normal = Reason
-                    end
-                end,
-                [Pair, Atoms, Tuples]
-            )
+        fun({Keys, Options}) ->
+            {Pid, Ref} = spawn_opt(?MODULE, run, [Keys], [monitor | Options]),
+            receive
+                {'DOWN', Ref, process, Pid, Reason} -> normal = Reason
+            end
         end,
-        ProcessOptions
+        [{Pair, []}, {Atoms, Minimum}, {Tuples, [{fullsweep_after, 0}]}]
     ),
+    ok = test_several_at_once(),
     0.
 
 id(X) -> X.
@@ -62,18 +58,22 @@ sequences(N, Acc) ->
     sequences(N - 1, ["axjgjz" ++ L || L <- Acc] ++ ["ziieqj" ++ L || L <- Acc]).
 
 run(Keys) ->
+    Length = length(Keys),
     foreach(
         fun(N) ->
             ok = test_build(Keys, N),
             ok = test_update(Keys, N),
             ok = test_not_equal(Keys, N)
         end,
-        % Around the sizes above which a map is backed by a trie
-        [0, 20, 47, 48, 60, 127, 128, 200]
+        % With the keys, a map that grows is backed by a trie from 49 associations,
+        % and one that is made from a list from 129.
+        [0, 49 - Length, 129 - Length]
     ),
-    ok = test_remove(Keys, 60),
-    ok = test_remove(lists:reverse(Keys), 120),
-    ok = test_several_at_once(),
+    % The time is quadratic: 8 of the keys are enough to remove the first ones and
+    % the last ones of those that have the same hash.
+    Some = first(8, Keys),
+    ok = test_remove(Some, 49),
+    ok = test_remove(lists:reverse(Some), 49),
     ok = test_ets(Keys),
     ok = test_persistent_term(Keys).
 
@@ -195,7 +195,8 @@ test_several_at_once() ->
             ok = check_equal(Updated, add_several(Map, b)),
             ok = get_several(Updated, b)
         end,
-        [0, 40, 41, 48, 49, 60, 120, 121, 128, 200]
+        % 40 + 8 associations is the largest flat map
+        [0, 40, 41, 49]
     ).
 
 several() ->
@@ -353,6 +354,11 @@ remove_all([], Map) ->
     Map;
 remove_all([Key | Tail], Map) ->
     remove_all(Tail, maps:remove(Key, Map)).
+
+first(N, [H | T]) when N > 0 ->
+    [H | first(N - 1, T)];
+first(_N, _) ->
+    [].
 
 split([], A, B) ->
     {A, B};

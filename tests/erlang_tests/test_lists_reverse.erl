@@ -77,7 +77,12 @@ test_lists_reverse_2() ->
 
 % Lists longer than the free space on the heap, so the reversal needs a
 % collection, including improper ones whose tail is only reached then. The
-% minimum heap growth strategy leaves no free space to start with.
+% minimum heap growth strategy leaves no free space to start with, but there is
+% some once seq/3 has returned, where its stack was: seq_down/2 uses it.
+%
+% The time that seq/3 takes is quadratic, as each collection copies its stack.
+-define(LONG, 2000).
+
 test_lists_reverse_long() ->
     ok = reverse_long(),
     Opts =
@@ -93,12 +98,13 @@ test_lists_reverse_long() ->
     ok.
 
 reverse_long() ->
-    Long = seq(1, 50000),
-    Reversed = seq_down(50000, 1),
+    Long = seq(1, ?LONG),
+    Reversed = seq_down(?LONG, 1),
     Reversed = lists:reverse(Long),
-    [50000 | _] = lists:reverse(Long, [tail]),
-    [tail] = drop(50000, lists:reverse(Long, [tail])),
-    ImproperLong = seq(1, 50000, improper),
+    [?LONG | _] = lists:reverse(Long, [tail]),
+    [tail] = drop(?LONG, lists:reverse(Long, [tail])),
+    ImproperLong = seq(1, ?LONG, improper),
+    Reversed = seq_down(?LONG, 1),
     ok =
         try
             lists:reverse(ImproperLong),

@@ -296,7 +296,9 @@ test_gc() ->
             foreach(
                 fun({N, Type}) ->
                     foreach(
-                        fun(Garbage) ->
+                        fun(I) ->
+                            % The heap is full at another point each time
+                            Garbage = I * 5,
                             {Pid, Ref} = spawn_opt(
                                 ?MODULE, gc_walk, [N, Type, Garbage], [monitor | ProcessOptions]
                             ),
@@ -304,10 +306,11 @@ test_gc() ->
                                 {'DOWN', Ref, process, Pid, Reason} -> normal = Reason
                             end
                         end,
-                        seq(0, 40)
+                        seq(0, 8)
                     )
                 end,
-                [{5, any}, {100, any}, {400, any}, {100, ordered}, {400, ordered}]
+                % Flat maps, and one that is backed by a trie
+                [{5, any}, {100, any}, {150, any}, {5, ordered}, {150, ordered}]
             )
         end,
         Options

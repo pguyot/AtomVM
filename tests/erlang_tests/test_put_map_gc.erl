@@ -33,8 +33,6 @@
 
 -export([start/0]).
 
--define(ITERATIONS, 60).
-
 %% With and without a generational collection
 start() ->
     ok = run_with([{fullsweep_after, 65535}]),
@@ -58,13 +56,18 @@ run() ->
             ok = run_exact(Size),
             ok = run_missing(Size)
         end,
-        [1, 7, 48, 100, 200]
+        [1, 7, 48, 100, 150]
     ).
+
+%% Small maps are updated with every amount of garbage. Updates of larger ones collect
+%% more often, and take more time.
+iterations(Size) when Size < 48 -> 46;
+iterations(_Size) -> 12.
 
 run_assoc(Size) ->
     each(
         fun(Shape) ->
-            ok = loop(?ITERATIONS, Shape, new_or_present, Size)
+            ok = loop(iterations(Size), Shape, new_or_present, Size)
         end,
         [
             fun assoc_x/4,
@@ -91,7 +94,7 @@ run_assoc(Size) ->
 run_exact(Size) ->
     each(
         fun(Shape) ->
-            ok = loop(?ITERATIONS, Shape, present, Size)
+            ok = loop(iterations(Size), Shape, present, Size)
         end,
         [
             fun exact_x/4,
@@ -145,7 +148,7 @@ put_other(Key, Value, Src) ->
 %% An exact update of a missing key is an error in a body, and fails the guard
 %% in a guard, with everything live still there after the collection.
 run_missing(Size) ->
-    loop_missing(?ITERATIONS, Size).
+    loop_missing(iterations(Size), Size).
 
 loop_missing(0, _Size) ->
     ok;
