@@ -479,16 +479,240 @@ jump_to_label_cond_testb_test() ->
 jump_to_label_cond_andb_cmpb_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, Reg} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
-    State2 = ?BACKEND:jump_to_label_cond(State1, {{free, Reg}, '&', 16#3, '!=', 16#2}, 42),
+    State2 = ?BACKEND:jump_to_label_cond(
+        State1, {{free, Reg}, '&', ?TERM_BOXED_TAG_MASK, '!=', ?TERM_BOXED_MAP}, 42
+    ),
     ?BACKEND:assert_all_native_free(State2),
     Stream = ?BACKEND:stream(State2),
     Dump = <<
         "   0:	49 8b 46 58          	mov    0x58(%r14),%rax\n"
-        "   4:	24 03                	and    $0x3,%al\n"
-        "   6:	80 f8 02             	cmp    $0x2,%al\n"
+        "   4:	24 3f                	and    $0x3f,%al\n"
+        "   6:	80 f8 2c             	cmp    $0x2c,%al\n"
         "   9:	0f 85 fc ff ff ff    	jne    0xb"
     >>,
     ?assertStream(x86_64, Dump, Stream).
+
+%% One bit of the primary tag tells a list, or a boxed term, from any other term. The
+%% register is not changed: it is still known to be x0.
+jump_to_label_cond_pointer_tag_test_() ->
+    [
+        ?_test(begin
+            State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+            {State1, rax} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
+            State2 = ?BACKEND:jump_to_label_cond(
+                State1, {Operand, '&', ?TERM_PRIMARY_MASK, '!=', Tag}, 42
+            ),
+            {State3, rax} = ?BACKEND:move_to_native_register(State2, {x_reg, 0}),
+            State4 = ?BACKEND:if_block(
+                State3, {Operand, '&', ?TERM_PRIMARY_MASK, '!=', Tag}, fun(BSt0) ->
+                    ?BACKEND:add(BSt0, r11, 2)
+                end
+            ),
+            {State5, rax} = ?BACKEND:move_to_native_register(State4, {x_reg, 0}),
+            ?assertStream(x86_64, Dump, ?BACKEND:stream(State5))
+        end)
+     || Operand <- [rax, {free, rax}],
+        {Tag, Dump} <- [
+            {?TERM_PRIMARY_BOXED, <<
+                "   0:	49 8b 46 58          	mov    0x58(%r14),%rax\n"
+                "   4:	a8 01                	test   $0x1,%al\n"
+                "   6:	0f 85 fc ff ff ff    	jne    0x8\n"
+                "   c:	a8 01                	test   $0x1,%al\n"
+                "   e:	0f 84 04 00 00 00    	je     0x18\n"
+                "  14:	49 83 c3 02          	add    $0x2,%r11"
+            >>},
+            {?TERM_PRIMARY_LIST, <<
+                "   0:	49 8b 46 58          	mov    0x58(%r14),%rax\n"
+                "   4:	a8 02                	test   $0x2,%al\n"
+                "   6:	0f 85 fc ff ff ff    	jne    0x8\n"
+                "   c:	a8 02                	test   $0x2,%al\n"
+                "   e:	0f 84 04 00 00 00    	je     0x18\n"
+                "  14:	49 83 c3 02          	add    $0x2,%r11"
+            >>}
+        ]
+    ].
+
+%% A VM register that no native register is known to have is tested in memory: this
+%% takes no register.
+condition_in_memory_test_() ->
+    [
+        ?_test(begin
+            State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+            ?assert(?BACKEND:can_test_in_memory(Value)),
+            State1 = lists:foldl(
+                fun(Cond, AccSt) -> ?BACKEND:jump_to_label_cond(AccSt, Cond, 42) end,
+                State0,
+                [
+                    {Value, '&', ?TERM_PRIMARY_MASK, '!=', ?TERM_PRIMARY_LIST},
+                    {Value, '!=', ?TERM_NIL},
+                    {Value, '==', 16#FFFF}
+                ]
+            ),
+            State2 = ?BACKEND:if_block(
+                State1,
+                {'and', [
+                    {Value, '!=', ?TERM_NIL},
+                    {Value, '&', ?TERM_PRIMARY_MASK, '!=', ?TERM_PRIMARY_LIST}
+                ]},
+                fun(BSt0) -> ?BACKEND:add(BSt0, r11, 2) end
+            ),
+            ?BACKEND:assert_all_native_free(State2),
+            ?assertStream(x86_64, Dump, ?BACKEND:stream(State2))
+        end)
+     || {Value, Dump} <- [
+            {{x_reg, 0}, <<
+                "   0:	41 f6 46 58 02       	testb  $0x2,0x58(%r14)\n"
+                "   5:	0f 85 fc ff ff ff    	jne    0x7\n"
+                "   b:	49 83 7e 58 3b       	cmpq   $0x3b,0x58(%r14)\n"
+                "  10:	0f 85 fc ff ff ff    	jne    0x12\n"
+                "  16:	49 81 7e 58 ff ff 00 00	cmpq   $0xffff,0x58(%r14)\n"
+                "  1e:	0f 84 fc ff ff ff    	je     0x20\n"
+                "  24:	49 83 7e 58 3b       	cmpq   $0x3b,0x58(%r14)\n"
+                "  29:	74 0f                	je     0x3a\n"
+                "  2b:	41 f6 46 58 02       	testb  $0x2,0x58(%r14)\n"
+                "  30:	0f 84 04 00 00 00    	je     0x3a\n"
+                "  36:	49 83 c3 02          	add    $0x2,%r11"
+            >>},
+            {{x_reg, 15}, <<
+                "   0:	41 f6 86 d0 00 00 00 02	testb  $0x2,0xd0(%r14)\n"
+                "   8:	0f 85 fc ff ff ff    	jne    0xa\n"
+                "   e:	49 83 be d0 00 00 00 3b	cmpq   $0x3b,0xd0(%r14)\n"
+                "  16:	0f 85 fc ff ff ff    	jne    0x18\n"
+                "  1c:	49 81 be d0 00 00 00 ff ff 00 00	cmpq   $0xffff,0xd0(%r14)\n"
+                "  27:	0f 84 fc ff ff ff    	je     0x29\n"
+                "  2d:	49 83 be d0 00 00 00 3b	cmpq   $0x3b,0xd0(%r14)\n"
+                "  35:	74 12                	je     0x49\n"
+                "  37:	41 f6 86 d0 00 00 00 02	testb  $0x2,0xd0(%r14)\n"
+                "  3f:	0f 84 04 00 00 00    	je     0x49\n"
+                "  45:	49 83 c3 02          	add    $0x2,%r11"
+            >>},
+            {{y_reg, 0}, <<
+                "   0:	41 f6 07 02          	testb  $0x2,(%r15)\n"
+                "   4:	0f 85 fc ff ff ff    	jne    0x6\n"
+                "   a:	49 83 3f 3b          	cmpq   $0x3b,(%r15)\n"
+                "   e:	0f 85 fc ff ff ff    	jne    0x10\n"
+                "  14:	49 81 3f ff ff 00 00 	cmpq   $0xffff,(%r15)\n"
+                "  1b:	0f 84 fc ff ff ff    	je     0x1d\n"
+                "  21:	49 83 3f 3b          	cmpq   $0x3b,(%r15)\n"
+                "  25:	74 0e                	je     0x35\n"
+                "  27:	41 f6 07 02          	testb  $0x2,(%r15)\n"
+                "  2b:	0f 84 04 00 00 00    	je     0x35\n"
+                "  31:	49 83 c3 02          	add    $0x2,%r11"
+            >>},
+            {{y_reg, 16}, <<
+                "   0:	41 f6 87 80 00 00 00 02	testb  $0x2,0x80(%r15)\n"
+                "   8:	0f 85 fc ff ff ff    	jne    0xa\n"
+                "   e:	49 83 bf 80 00 00 00 3b	cmpq   $0x3b,0x80(%r15)\n"
+                "  16:	0f 85 fc ff ff ff    	jne    0x18\n"
+                "  1c:	49 81 bf 80 00 00 00 ff ff 00 00	cmpq   $0xffff,0x80(%r15)\n"
+                "  27:	0f 84 fc ff ff ff    	je     0x29\n"
+                "  2d:	49 83 bf 80 00 00 00 3b	cmpq   $0x3b,0x80(%r15)\n"
+                "  35:	74 12                	je     0x49\n"
+                "  37:	41 f6 87 80 00 00 00 02	testb  $0x2,0x80(%r15)\n"
+                "  3f:	0f 84 04 00 00 00    	je     0x49\n"
+                "  45:	49 83 c3 02          	add    $0x2,%r11"
+            >>}
+        ]
+    ].
+
+%% Registers from x16 on are not at a known place, and the others are.
+can_test_in_memory_test() ->
+    ?assertNot(?BACKEND:can_test_in_memory({ptr, rax})),
+    ?assertNot(?BACKEND:can_test_in_memory(rax)),
+    ?assertNot(?BACKEND:can_test_in_memory(?TERM_NIL)).
+
+%% A native register that is known to have the value is tested instead, and still has
+%% it after that. It can be available: a constant that has to be in a register goes to
+%% another one.
+condition_in_known_register_test_() ->
+    [
+        ?_test(begin
+            State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+            {State1, rax} = ?BACKEND:move_to_native_register(State0, Value),
+            State2 = ?BACKEND:free_native_registers(State1, [rax]),
+            State3 = lists:foldl(
+                fun(Cond, AccSt) -> ?BACKEND:jump_to_label_cond(AccSt, Cond, 42) end,
+                State2,
+                [
+                    {Value, '&', ?TERM_PRIMARY_MASK, '!=', ?TERM_PRIMARY_LIST},
+                    {Value, '!=', ?TERM_NIL},
+                    {Value, '==', 16#123456789F}
+                ]
+            ),
+            ?BACKEND:assert_all_native_free(State3),
+            {State4, rax} = ?BACKEND:move_to_native_register(State3, Value),
+            ?assertStream(
+                x86_64, <<Load/binary, "\n", Dump/binary>>, ?BACKEND:stream(State4)
+            )
+        end)
+     || Dump <- [
+            <<
+                "   4:	a8 02                	test   $0x2,%al\n"
+                "   6:	0f 85 fc ff ff ff    	jne    0x8\n"
+                "   c:	48 83 f8 3b          	cmp    $0x3b,%rax\n"
+                "  10:	0f 85 fc ff ff ff    	jne    0x12\n"
+                "  16:	49 bb 9f 78 56 34 12 00 00 00	movabs $0x123456789f,%r11\n"
+                "  20:	4c 39 d8             	cmp    %r11,%rax\n"
+                "  23:	0f 84 fc ff ff ff    	je     0x25"
+            >>
+        ],
+        {Value, Load} <- [
+            {{x_reg, 0}, <<"   0:	49 8b 46 58          	mov    0x58(%r14),%rax">>},
+            {{y_reg, 1}, <<"   0:	49 8b 47 08          	mov    0x8(%r15),%rax">>}
+        ]
+    ].
+
+%% The same constant, compared with a place in memory
+condition_in_memory_large_constant_test() ->
+    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State1 = ?BACKEND:jump_to_label_cond(State0, {{x_reg, 0}, '!=', 16#123456789F}, 42),
+    State2 = ?BACKEND:if_block(State1, {{y_reg, 0}, '==', 16#123456789F}, fun(BSt0) ->
+        ?BACKEND:add(BSt0, r11, 2)
+    end),
+    ?BACKEND:assert_all_native_free(State2),
+    Dump = <<
+        "   0:	48 b8 9f 78 56 34 12 00 00 00	movabs $0x123456789f,%rax\n"
+        "   a:	49 3b 46 58          	cmp    0x58(%r14),%rax\n"
+        "   e:	0f 85 fc ff ff ff    	jne    0x10\n"
+        "  14:	48 b8 9f 78 56 34 12 00 00 00	movabs $0x123456789f,%rax\n"
+        "  1e:	49 3b 07             	cmp    (%r15),%rax\n"
+        "  21:	75 04                	jne    0x27\n"
+        "  23:	49 83 c3 02          	add    $0x2,%r11"
+    >>,
+    ?assertStream(x86_64, Dump, ?BACKEND:stream(State2)).
+
+%% The write of a register that is tested in memory is not removed when the register is
+%% written again.
+condition_in_memory_keeps_store_test_() ->
+    [
+        {Name,
+            ?_test(begin
+                State0 = ?BACKEND:new(
+                    ?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)
+                ),
+                State1 = ?BACKEND:set_live_masks(State0, {#{42 => 0}, #{}}),
+                State2 = ?BACKEND:move_to_vm_register(State1, 16#1F, {x_reg, 1}),
+                State3 = Test(State2),
+                State4 = ?BACKEND:move_to_vm_register(State3, 16#2F, {x_reg, 1}),
+                <<Store:8/binary, _/binary>> = ?BACKEND:stream(State4),
+                ?assertEqual(Kept, Store =:= jit_x86_64_asm:movq(16#1F, {16#60, r14}))
+            end)}
+     || {Name, Kept, Test} <- [
+            {"tested", true, fun(St) ->
+                ?BACKEND:jump_to_label_cond(St, {{x_reg, 1}, '!=', ?TERM_NIL}, 42)
+            end},
+            {"tag tested", true, fun(St) ->
+                ?BACKEND:if_block(
+                    St,
+                    {{x_reg, 1}, '&', ?TERM_PRIMARY_MASK, '!=', ?TERM_PRIMARY_LIST},
+                    fun(BSt) -> BSt end
+                )
+            end},
+            {"other register tested", false, fun(St) ->
+                ?BACKEND:jump_to_label_cond(St, {{x_reg, 2}, '!=', ?TERM_NIL}, 42)
+            end}
+        ]
+    ].
 
 jump_to_label_cond_backward_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
@@ -1245,11 +1469,10 @@ if_block_test_() ->
                     Dump = <<
                         "   0:	49 8b 46 58          	mov    0x58(%r14),%rax\n"
                         "   4:	4d 8b 5e 60          	mov    0x60(%r14),%r11\n"
-                        "   8:	49 89 c2             	mov    %rax,%r10\n"
-                        "   b:	41 80 e2 0f          	and    $0xf,%r10b\n"
-                        "   f:	41 80 fa 0f          	cmp    $0xf,%r10b\n"
-                        "  13:	0f 84 04 00 00 00    	je     0x1d\n"
-                        "  19:	49 83 c3 02          	add    $0x2,%r11"
+                        "   8:	4c 8d 50 f1          	lea    -0xf(%rax),%r10\n"
+                        "   c:	41 f6 c2 0f          	test   $0xf,%r10b\n"
+                        "  10:	0f 84 04 00 00 00    	je     0x1a\n"
+                        "  16:	49 83 c3 02          	add    $0x2,%r11"
                     >>,
                     ?assertStream(x86_64, Dump, Stream),
                     ?assertEqual([RegB, RegA], ?BACKEND:used_regs(State1))
@@ -1686,23 +1909,20 @@ is_integer_test() ->
     Stream = ?BACKEND:stream(State6),
     Dump = <<
         "   0:	e9 ff ff ff ff       	jmp    0x4\n"
-        "   5:	e9 42 01 00 00       	jmp    0x14c\n"
+        "   5:	e9 36 01 00 00       	jmp    0x140\n"
         "   a:	49 8b 46 58          	mov    0x58(%r14),%rax\n"
-        "   e:	49 89 c3             	mov    %rax,%r11\n"
-        "  11:	41 80 e3 0f          	and    $0xf,%r11b\n"
-        "  15:	41 80 fb 0f          	cmp    $0xf,%r11b\n"
-        "  19:	0f 84 2d 00 00 00    	je     0x4c\n"
-        "  1f:	49 89 c3             	mov    %rax,%r11\n"
-        "  22:	41 80 e3 03          	and    $0x3,%r11b\n"
-        "  26:	41 80 fb 02          	cmp    $0x2,%r11b\n"
-        "  2a:	0f 84 05 00 00 00    	je     0x35\n"
-        "  30:	e9 17 01 00 00       	jmp    0x14c\n"
-        "  35:	48 83 e0 fc          	and    $0xfffffffffffffffc,%rax\n"
-        "  39:	48 8b 00             	mov    (%rax),%rax\n"
-        "  3c:	24 3b                	and    $0x3b,%al\n"
-        "  3e:	80 f8 08             	cmp    $0x8,%al\n"
-        "  41:	0f 84 05 00 00 00    	je     0x4c\n"
-        "  47:	e9 00 01 00 00       	jmp    0x14c"
+        "   e:	4c 8d 58 f1          	lea    -0xf(%rax),%r11\n"
+        "  12:	41 f6 c3 0f          	test   $0xf,%r11b\n"
+        "  16:	0f 84 24 00 00 00    	je     0x40\n"
+        "  1c:	a8 01                	test   $0x1,%al\n"
+        "  1e:	0f 84 05 00 00 00    	je     0x29\n"
+        "  24:	e9 17 01 00 00       	jmp    0x140\n"
+        "  29:	48 83 e0 fc          	and    $0xfffffffffffffffc,%rax\n"
+        "  2d:	48 8b 00             	mov    (%rax),%rax\n"
+        "  30:	24 3b                	and    $0x3b,%al\n"
+        "  32:	80 f8 08             	cmp    $0x8,%al\n"
+        "  35:	0f 84 05 00 00 00    	je     0x40\n"
+        "  3b:	e9 00 01 00 00       	jmp    0x140"
     >>,
     ?assertStream(x86_64, Dump, Stream).
 
@@ -1743,27 +1963,24 @@ is_number_test() ->
     Stream = ?BACKEND:stream(State6),
     Dump = <<
         "   0:	e9 ff ff ff ff       	jmp    0x4\n"
-        "   5:	e9 53 01 00 00       	jmp    0x15d\n"
+        "   5:	e9 47 01 00 00       	jmp    0x151\n"
         "   a:	49 8b 46 58          	mov    0x58(%r14),%rax\n"
-        "   e:	49 89 c3             	mov    %rax,%r11\n"
-        "  11:	41 80 e3 0f          	and    $0xf,%r11b\n"
-        "  15:	41 80 fb 0f          	cmp    $0xf,%r11b\n"
-        "  19:	0f 84 3e 00 00 00    	je     0x5d\n"
-        "  1f:	49 89 c3             	mov    %rax,%r11\n"
-        "  22:	41 80 e3 03          	and    $0x3,%r11b\n"
-        "  26:	41 80 fb 02          	cmp    $0x2,%r11b\n"
-        "  2a:	0f 84 05 00 00 00    	je     0x35\n"
-        "  30:	e9 28 01 00 00       	jmp    0x15d\n"
-        "  35:	48 83 e0 fc          	and    $0xfffffffffffffffc,%rax\n"
-        "  39:	48 8b 00             	mov    (%rax),%rax\n"
-        "  3c:	49 89 c3             	mov    %rax,%r11\n"
-        "  3f:	41 80 e3 3b          	and    $0x3b,%r11b\n"
-        "  43:	41 80 fb 08          	cmp    $0x8,%r11b\n"
-        "  47:	0f 84 10 00 00 00    	je     0x5d\n"
-        "  4d:	24 3f                	and    $0x3f,%al\n"
-        "  4f:	80 f8 18             	cmp    $0x18,%al\n"
-        "  52:	0f 84 05 00 00 00    	je     0x5d\n"
-        "  58:	e9 00 01 00 00       	jmp    0x15d"
+        "   e:	4c 8d 58 f1          	lea    -0xf(%rax),%r11\n"
+        "  12:	41 f6 c3 0f          	test   $0xf,%r11b\n"
+        "  16:	0f 84 35 00 00 00    	je     0x51\n"
+        "  1c:	a8 01                	test   $0x1,%al\n"
+        "  1e:	0f 84 05 00 00 00    	je     0x29\n"
+        "  24:	e9 28 01 00 00       	jmp    0x151\n"
+        "  29:	48 83 e0 fc          	and    $0xfffffffffffffffc,%rax\n"
+        "  2d:	48 8b 00             	mov    (%rax),%rax\n"
+        "  30:	49 89 c3             	mov    %rax,%r11\n"
+        "  33:	41 80 e3 3b          	and    $0x3b,%r11b\n"
+        "  37:	41 80 fb 08          	cmp    $0x8,%r11b\n"
+        "  3b:	0f 84 10 00 00 00    	je     0x51\n"
+        "  41:	24 3f                	and    $0x3f,%al\n"
+        "  43:	80 f8 18             	cmp    $0x18,%al\n"
+        "  46:	0f 84 05 00 00 00    	je     0x51\n"
+        "  4c:	e9 00 01 00 00       	jmp    0x151"
     >>,
     ?assertStream(x86_64, Dump, Stream).
 
@@ -2028,35 +2245,33 @@ call_fun_test() ->
         "  1e:	ff 63 10             	jmp    *0x10(%rbx)\n"
         "  21:	49 8b 46 58          	mov    0x58(%r14),%rax\n"
         "  25:	49 89 c3             	mov    %rax,%r11\n"
-        "  28:	4d 89 da             	mov    %r11,%r10\n"
-        "  2b:	41 80 e2 03          	and    $0x3,%r10b\n"
-        "  2f:	41 80 fa 02          	cmp    $0x2,%r10b\n"
-        "  33:	0f 84 1d 00 00 00    	je     0x56\n"
-        "  39:	48 8d 3d f9 ff ff ff 	lea    -0x7(%rip),%rdi        # 0x39\n"
-        "  40:	be 8b 01 00 00       	mov    $0x18b,%esi\n"
-        "  45:	4c 89 da             	mov    %r11,%rdx\n"
-        "  48:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-        "  4c:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-        "  50:	ff a3 98 00 00 00    	jmp    *0x98(%rbx)\n"
-        "  56:	49 83 e3 fc          	and    $0xfffffffffffffffc,%r11\n"
-        "  5a:	4d 8b 1b             	mov    (%r11),%r11\n"
-        "  5d:	4d 89 da             	mov    %r11,%r10\n"
-        "  60:	41 80 e2 3f          	and    $0x3f,%r10b\n"
-        "  64:	41 80 fa 14          	cmp    $0x14,%r10b\n"
-        "  68:	0f 84 1d 00 00 00    	je     0x8b\n"
-        "  6e:	48 8d 3d f9 ff ff ff 	lea    -0x7(%rip),%rdi        # 0x6e\n"
-        "  75:	be 8b 01 00 00       	mov    $0x18b,%esi\n"
-        "  7a:	4c 89 da             	mov    %r11,%rdx\n"
-        "  7d:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-        "  81:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-        "  85:	ff a3 98 00 00 00    	jmp    *0x98(%rbx)\n"
-        "  8b:	4c 8d 1d 1a 00 00 00 	lea    0x1a(%rip),%r11        # 0xac\n"
-        "  92:	4d 89 9e e0 00 00 00 	mov    %r11,0xe0(%r14)\n"
-        "  99:	48 89 c7             	mov    %rax,%rdi\n"
-        "  9c:	31 f6                	xor    %esi,%esi\n"
-        "  9e:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-        "  a2:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-        "  a6:	ff a3 00 01 00 00    	jmp    *0x100(%rbx)"
+        "  28:	41 f6 c3 01          	test   $0x1,%r11b\n"
+        "  2c:	0f 84 1d 00 00 00    	je     0x4f\n"
+        "  32:	48 8d 3d f9 ff ff ff 	lea    -0x7(%rip),%rdi\n"
+        "  39:	be 8b 01 00 00       	mov    $0x18b,%esi\n"
+        "  3e:	4c 89 da             	mov    %r11,%rdx\n"
+        "  41:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+        "  45:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+        "  49:	ff a3 98 00 00 00    	jmp    *0x98(%rbx)\n"
+        "  4f:	49 83 e3 fc          	and    $0xfffffffffffffffc,%r11\n"
+        "  53:	4d 8b 1b             	mov    (%r11),%r11\n"
+        "  56:	4d 8d 53 ec          	lea    -0x14(%r11),%r10\n"
+        "  5a:	41 f6 c2 3f          	test   $0x3f,%r10b\n"
+        "  5e:	0f 84 1d 00 00 00    	je     0x81\n"
+        "  64:	48 8d 3d f9 ff ff ff 	lea    -0x7(%rip),%rdi\n"
+        "  6b:	be 8b 01 00 00       	mov    $0x18b,%esi\n"
+        "  70:	4c 89 da             	mov    %r11,%rdx\n"
+        "  73:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+        "  77:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+        "  7b:	ff a3 98 00 00 00    	jmp    *0x98(%rbx)\n"
+        "  81:	4c 8d 1d 1c 00 00 00 	lea    0x1c(%rip),%r11\n"
+        "  88:	4d 89 9e e0 00 00 00 	mov    %r11,0xe0(%r14)\n"
+        "  8f:	48 89 c7             	mov    %rax,%rdi\n"
+        "  92:	31 f6                	xor    %esi,%esi\n"
+        "  94:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+        "  98:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+        "  9c:	ff a3 00 01 00 00    	jmp    *0x100(%rbx)\n"
+        "  a2:	66 90                	xchg   %ax,%ax"
     >>,
     ?assertStream(x86_64, Dump, Stream).
 
@@ -3102,31 +3317,30 @@ put_map_one_test_() ->
                 "  25:	4d 8b 66 18          	mov    0x18(%r14),%r12\n"
                 "  29:	4d 8b 7e 50          	mov    0x50(%r14),%r15\n"
                 "  2d:	48 85 c0             	test   %rax,%rax\n"
-                "  30:	75 05                	jne    0x37\n"
-                "  32:	e9 33 00 00 00       	jmp    0x6a\n"
-                "  37:	49 89 07             	mov    %rax,(%r15)\n"
-                "  3a:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-                "  3e:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-                "  42:	ff 63 50             	jmp    *0x50(%rbx)\n"
-                "  45:	50                   	push   %rax\n"
-                "  46:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-                "  4a:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-                "  4e:	48 8b 83 18 03 00 00 	mov    0x318(%rbx),%rax\n"
-                "  55:	ff d0                	call   *%rax\n"
-                "  57:	41 5b                	pop    %r11\n"
-                "  59:	a8 01                	test   $0x1,%al\n"
-                "  5b:	74 0c                	je     0x69\n"
-                "  5d:	4d 8b 66 18          	mov    0x18(%r14),%r12\n"
-                "  61:	4d 8b 7e 50          	mov    0x50(%r14),%r15\n"
-                "  65:	41 ff 65 08          	jmp    *0x8(%r13)\n"
-                "  69:	c3                   	ret\n"
-                "  6a:	b8 4d 01 00 00       	mov    $0x14d,%eax\n"
-                "  6f:	4c 8d 1d 6a fe ff ff 	lea    -0x196(%rip),%r11        # 0xfffffffffffffee0\n"
-                "  76:	4c 01 d8             	add    %r11,%rax\n"
-                "  79:	48 89 c7             	mov    %rax,%rdi\n"
-                "  7c:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-                "  80:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-                "  84:	ff 63 30             	jmp    *0x30(%rbx)"
+                "  30:	0f 84 33 00 00 00    	je     0x69\n"
+                "  36:	49 89 07             	mov    %rax,(%r15)\n"
+                "  39:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                "  3d:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                "  41:	ff 63 50             	jmp    *0x50(%rbx)\n"
+                "  44:	50                   	push   %rax\n"
+                "  45:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                "  49:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                "  4d:	48 8b 83 18 03 00 00 	mov    0x318(%rbx),%rax\n"
+                "  54:	ff d0                	call   *%rax\n"
+                "  56:	41 5b                	pop    %r11\n"
+                "  58:	a8 01                	test   $0x1,%al\n"
+                "  5a:	74 0c                	je     0x68\n"
+                "  5c:	4d 8b 66 18          	mov    0x18(%r14),%r12\n"
+                "  60:	4d 8b 7e 50          	mov    0x50(%r14),%r15\n"
+                "  64:	41 ff 65 08          	jmp    *0x8(%r13)\n"
+                "  68:	c3                   	ret\n"
+                "  69:	b8 4d 01 00 00       	mov    $0x14d,%eax\n"
+                "  6e:	4c 8d 1d 6b fe ff ff 	lea    -0x195(%rip),%r11\n"
+                "  75:	4c 01 d8             	add    %r11,%rax\n"
+                "  78:	48 89 c7             	mov    %rax,%rdi\n"
+                "  7b:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                "  7f:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                "  83:	ff 63 30             	jmp    *0x30(%rbx)"
             >>,
             ?assertStream(x86_64, Dump, Stream)
         end},
@@ -3146,38 +3360,37 @@ put_map_one_test_() ->
                 "  25:	4d 8b 66 18          	mov    0x18(%r14),%r12\n"
                 "  29:	4d 8b 7e 50          	mov    0x50(%r14),%r15\n"
                 "  2d:	a8 01                	test   $0x1,%al\n"
-                "  2f:	0f 84 1d 00 00 00    	je     0x52\n"
+                "  2f:	0f 84 1c 00 00 00    	je     0x51\n"
                 "  35:	48 83 f8 03          	cmp    $0x3,%rax\n"
-                "  39:	75 05                	jne    0x40\n"
-                "  3b:	e9 45 00 00 00       	jmp    0x85\n"
-                "  40:	48 8d 3d f9 ff ff ff 	lea    -0x7(%rip),%rdi        # 0x40\n"
-                "  47:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-                "  4b:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-                "  4f:	ff 63 30             	jmp    *0x30(%rbx)\n"
-                "  52:	49 89 07             	mov    %rax,(%r15)\n"
-                "  55:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-                "  59:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-                "  5d:	ff 63 50             	jmp    *0x50(%rbx)\n"
-                "  60:	50                   	push   %rax\n"
-                "  61:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-                "  65:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-                "  69:	48 8b 83 18 03 00 00 	mov    0x318(%rbx),%rax\n"
-                "  70:	ff d0                	call   *%rax\n"
-                "  72:	41 5b                	pop    %r11\n"
-                "  74:	a8 01                	test   $0x1,%al\n"
-                "  76:	74 0c                	je     0x84\n"
-                "  78:	4d 8b 66 18          	mov    0x18(%r14),%r12\n"
-                "  7c:	4d 8b 7e 50          	mov    0x50(%r14),%r15\n"
-                "  80:	41 ff 65 08          	jmp    *0x8(%r13)\n"
-                "  84:	c3                   	ret\n"
-                "  85:	b8 55 01 00 00       	mov    $0x155,%eax\n"
-                "  8a:	4c 8d 1d 4f fe ff ff 	lea    -0x1b1(%rip),%r11        # 0xfffffffffffffee0\n"
-                "  91:	4c 01 d8             	add    %r11,%rax\n"
-                "  94:	48 89 c7             	mov    %rax,%rdi\n"
-                "  97:	be 0b 01 00 00       	mov    $0x10b,%esi\n"
-                "  9c:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-                "  a0:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-                "  a4:	ff 23                	jmp    *(%rbx)"
+                "  39:	0f 84 45 00 00 00    	je     0x84\n"
+                "  3f:	48 8d 3d f9 ff ff ff 	lea    -0x7(%rip),%rdi\n"
+                "  46:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                "  4a:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                "  4e:	ff 63 30             	jmp    *0x30(%rbx)\n"
+                "  51:	49 89 07             	mov    %rax,(%r15)\n"
+                "  54:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                "  58:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                "  5c:	ff 63 50             	jmp    *0x50(%rbx)\n"
+                "  5f:	50                   	push   %rax\n"
+                "  60:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                "  64:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                "  68:	48 8b 83 18 03 00 00 	mov    0x318(%rbx),%rax\n"
+                "  6f:	ff d0                	call   *%rax\n"
+                "  71:	41 5b                	pop    %r11\n"
+                "  73:	a8 01                	test   $0x1,%al\n"
+                "  75:	74 0c                	je     0x83\n"
+                "  77:	4d 8b 66 18          	mov    0x18(%r14),%r12\n"
+                "  7b:	4d 8b 7e 50          	mov    0x50(%r14),%r15\n"
+                "  7f:	41 ff 65 08          	jmp    *0x8(%r13)\n"
+                "  83:	c3                   	ret\n"
+                "  84:	b8 55 01 00 00       	mov    $0x155,%eax\n"
+                "  89:	4c 8d 1d 50 fe ff ff 	lea    -0x1b0(%rip),%r11\n"
+                "  90:	4c 01 d8             	add    %r11,%rax\n"
+                "  93:	48 89 c7             	mov    %rax,%rdi\n"
+                "  96:	be 0b 01 00 00       	mov    $0x10b,%esi\n"
+                "  9b:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                "  9f:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                "  a3:	ff 23                	jmp    *(%rbx)"
             >>,
             ?assertStream(x86_64, Dump, Stream)
         end},
@@ -3199,30 +3412,29 @@ put_map_one_test_() ->
                 "  25:	4d 8b 66 18          	mov    0x18(%r14),%r12\n"
                 "  29:	4d 8b 7e 50          	mov    0x50(%r14),%r15\n"
                 "  2d:	a8 01                	test   $0x1,%al\n"
-                "  2f:	0f 84 1a 00 00 00    	je     0x4f\n"
+                "  2f:	0f 84 18 00 00 00    	je     0x4d\n"
                 "  35:	48 83 f8 03          	cmp    $0x3,%rax\n"
-                "  39:	75 02                	jne    0x3d\n"
-                "  3b:	eb c3                	jmp    0x0\n"
-                "  3d:	48 8d 3d f9 ff ff ff 	lea    -0x7(%rip),%rdi        # 0x3d\n"
-                "  44:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-                "  48:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-                "  4c:	ff 63 30             	jmp    *0x30(%rbx)\n"
-                "  4f:	49 89 07             	mov    %rax,(%r15)\n"
-                "  52:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-                "  56:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-                "  5a:	ff 63 50             	jmp    *0x50(%rbx)\n"
-                "  5d:	50                   	push   %rax\n"
-                "  5e:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-                "  62:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-                "  66:	48 8b 83 18 03 00 00 	mov    0x318(%rbx),%rax\n"
-                "  6d:	ff d0                	call   *%rax\n"
-                "  6f:	41 5b                	pop    %r11\n"
-                "  71:	a8 01                	test   $0x1,%al\n"
-                "  73:	74 0c                	je     0x81\n"
-                "  75:	4d 8b 66 18          	mov    0x18(%r14),%r12\n"
-                "  79:	4d 8b 7e 50          	mov    0x50(%r14),%r15\n"
-                "  7d:	41 ff 65 08          	jmp    *0x8(%r13)\n"
-                "  81:	c3                   	ret"
+                "  39:	74 c5                	je     0x0\n"
+                "  3b:	48 8d 3d f9 ff ff ff 	lea    -0x7(%rip),%rdi\n"
+                "  42:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                "  46:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                "  4a:	ff 63 30             	jmp    *0x30(%rbx)\n"
+                "  4d:	49 89 07             	mov    %rax,(%r15)\n"
+                "  50:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                "  54:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                "  58:	ff 63 50             	jmp    *0x50(%rbx)\n"
+                "  5b:	50                   	push   %rax\n"
+                "  5c:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                "  60:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                "  64:	48 8b 83 18 03 00 00 	mov    0x318(%rbx),%rax\n"
+                "  6b:	ff d0                	call   *%rax\n"
+                "  6d:	41 5b                	pop    %r11\n"
+                "  6f:	a8 01                	test   $0x1,%al\n"
+                "  71:	74 0c                	je     0x7f\n"
+                "  73:	4d 8b 66 18          	mov    0x18(%r14),%r12\n"
+                "  77:	4d 8b 7e 50          	mov    0x50(%r14),%r15\n"
+                "  7b:	41 ff 65 08          	jmp    *0x8(%r13)\n"
+                "  7f:	c3                   	ret"
             >>,
             ?assertStream(x86_64, Dump, Stream)
         end}
@@ -3295,13 +3507,13 @@ load_literal_test_() ->
             Dump = <<
                 "   0:	48 8b 05 39 43 ff ff 	mov    -0xbcc7(%rip),%rax        # 0xffffffffffff4340\n"
                 "   7:	48 85 c0             	test   %rax,%rax\n"
-                "   a:	0f 84 bd 00 00 00    	je     0xcd\n"
+                "   a:	0f 84 bc 00 00 00    	je     0xcc\n"
                 "  10:	4c 8b 1d 31 43 ff ff 	mov    -0xbccf(%rip),%r11        # 0xffffffffffff4348\n"
                 "  17:	4d 85 db             	test   %r11,%r11\n"
-                "  1a:	0f 84 f6 00 00 00    	je     0x116\n"
+                "  1a:	0f 84 f5 00 00 00    	je     0x115\n"
                 "  20:	4c 8b 15 29 43 ff ff 	mov    -0xbcd7(%rip),%r10        # 0xffffffffffff4350\n"
                 "  27:	4d 85 d2             	test   %r10,%r10\n"
-                "  2a:	0f 84 30 01 00 00    	je     0x160\n"
+                "  2a:	0f 84 2f 01 00 00    	je     0x15f\n"
                 "  30:	50                   	push   %rax\n"
                 "  31:	48 89 c7             	mov    %rax,%rdi\n"
                 "  34:	4c 89 de             	mov    %r11,%rsi\n"
@@ -3315,117 +3527,116 @@ load_literal_test_() ->
                 "  4f:	4d 8b 66 18          	mov    0x18(%r14),%r12\n"
                 "  53:	4d 8b 7e 50          	mov    0x50(%r14),%r15\n"
                 "  57:	48 85 c0             	test   %rax,%rax\n"
-                "  5a:	75 05                	jne    0x61\n"
-                "  5c:	e9 0f 01 00 00       	jmp    0x170\n"
-                "  61:	49 89 07             	mov    %rax,(%r15)\n"
-                "  64:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-                "  68:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-                "  6c:	ff 63 50             	jmp    *0x50(%rbx)\n"
-                "  6f:	50                   	push   %rax\n"
-                "  70:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-                "  74:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-                "  78:	48 8b 83 18 03 00 00 	mov    0x318(%rbx),%rax\n"
-                "  7f:	ff d0                	call   *%rax\n"
-                "  81:	41 5b                	pop    %r11\n"
-                "  83:	a8 01                	test   $0x1,%al\n"
-                "  85:	74 0c                	je     0x93\n"
-                "  87:	4d 8b 66 18          	mov    0x18(%r14),%r12\n"
-                "  8b:	4d 8b 7e 50          	mov    0x50(%r14),%r15\n"
-                "  8f:	41 ff 65 08          	jmp    *0x8(%r13)\n"
-                "  93:	c3                   	ret\n"
-                "  94:	41 53                	push   %r11\n"
-                "  96:	51                   	push   %rcx\n"
-                "  97:	41 50                	push   %r8\n"
-                "  99:	41 51                	push   %r9\n"
-                "  9b:	41 52                	push   %r10\n"
-                "  9d:	52                   	push   %rdx\n"
-                "  9e:	56                   	push   %rsi\n"
-                "  9f:	57                   	push   %rdi\n"
-                "  a0:	48 8b 3d 11 fe ff ff 	mov    -0x1ef(%rip),%rdi        # 0xfffffffffffffeb8\n"
-                "  a7:	48 89 c6             	mov    %rax,%rsi\n"
-                "  aa:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-                "  ae:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-                "  b2:	48 8b 43 70          	mov    0x70(%rbx),%rax\n"
-                "  b6:	ff d0                	call   *%rax\n"
-                "  b8:	5f                   	pop    %rdi\n"
-                "  b9:	5e                   	pop    %rsi\n"
-                "  ba:	5a                   	pop    %rdx\n"
-                "  bb:	41 5a                	pop    %r10\n"
-                "  bd:	41 59                	pop    %r9\n"
-                "  bf:	41 58                	pop    %r8\n"
-                "  c1:	59                   	pop    %rcx\n"
-                "  c2:	4d 8b 66 18          	mov    0x18(%r14),%r12\n"
-                "  c6:	4d 8b 7e 50          	mov    0x50(%r14),%r15\n"
-                "  ca:	41 5b                	pop    %r11\n"
-                "  cc:	c3                   	ret\n"
-                "  cd:	b8 01 00 00 00       	mov    $0x1,%eax\n"
-                "  d2:	e8 bd ff ff ff       	call   0x94\n"
-                "  d7:	e9 34 ff ff ff       	jmp    0x10\n"
-                "  dc:	41 52                	push   %r10\n"
-                "  de:	51                   	push   %rcx\n"
-                "  df:	41 50                	push   %r8\n"
-                "  e1:	41 51                	push   %r9\n"
-                "  e3:	50                   	push   %rax\n"
-                "  e4:	52                   	push   %rdx\n"
-                "  e5:	56                   	push   %rsi\n"
-                "  e6:	57                   	push   %rdi\n"
-                "  e7:	48 8b 3d ca fd ff ff 	mov    -0x236(%rip),%rdi        # 0xfffffffffffffeb8\n"
-                "  ee:	4c 89 de             	mov    %r11,%rsi\n"
-                "  f1:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-                "  f5:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-                "  f9:	48 8b 43 70          	mov    0x70(%rbx),%rax\n"
-                "  fd:	ff d0                	call   *%rax\n"
-                "  ff:	49 89 c3             	mov    %rax,%r11\n"
-                " 102:	5f                   	pop    %rdi\n"
-                " 103:	5e                   	pop    %rsi\n"
-                " 104:	5a                   	pop    %rdx\n"
-                " 105:	58                   	pop    %rax\n"
-                " 106:	41 59                	pop    %r9\n"
-                " 108:	41 58                	pop    %r8\n"
-                " 10a:	59                   	pop    %rcx\n"
-                " 10b:	4d 8b 66 18          	mov    0x18(%r14),%r12\n"
-                " 10f:	4d 8b 7e 50          	mov    0x50(%r14),%r15\n"
-                " 113:	41 5a                	pop    %r10\n"
-                " 115:	c3                   	ret\n"
-                " 116:	41 bb 02 00 00 00    	mov    $0x2,%r11d\n"
-                " 11c:	e8 bb ff ff ff       	call   0xdc\n"
-                " 121:	e9 fa fe ff ff       	jmp    0x20\n"
-                " 126:	41 53                	push   %r11\n"
-                " 128:	51                   	push   %rcx\n"
-                " 129:	41 50                	push   %r8\n"
-                " 12b:	41 51                	push   %r9\n"
-                " 12d:	50                   	push   %rax\n"
-                " 12e:	52                   	push   %rdx\n"
-                " 12f:	56                   	push   %rsi\n"
-                " 130:	57                   	push   %rdi\n"
-                " 131:	48 8b 3d 80 fd ff ff 	mov    -0x280(%rip),%rdi        # 0xfffffffffffffeb8\n"
-                " 138:	4c 89 d6             	mov    %r10,%rsi\n"
-                " 13b:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-                " 13f:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-                " 143:	48 8b 43 70          	mov    0x70(%rbx),%rax\n"
-                " 147:	ff d0                	call   *%rax\n"
-                " 149:	49 89 c2             	mov    %rax,%r10\n"
-                " 14c:	5f                   	pop    %rdi\n"
-                " 14d:	5e                   	pop    %rsi\n"
-                " 14e:	5a                   	pop    %rdx\n"
-                " 14f:	58                   	pop    %rax\n"
-                " 150:	41 59                	pop    %r9\n"
-                " 152:	41 58                	pop    %r8\n"
-                " 154:	59                   	pop    %rcx\n"
-                " 155:	4d 8b 66 18          	mov    0x18(%r14),%r12\n"
-                " 159:	4d 8b 7e 50          	mov    0x50(%r14),%r15\n"
-                " 15d:	41 5b                	pop    %r11\n"
-                " 15f:	c3                   	ret\n"
-                " 160:	41 ba 03 00 00 00    	mov    $0x3,%r10d\n"
-                " 166:	e8 bb ff ff ff       	call   0x126\n"
-                " 16b:	e9 c0 fe ff ff       	jmp    0x30\n"
-                " 170:	b8 77 01 00 00       	mov    $0x177,%eax\n"
-                " 175:	4c 8d 1d 64 fd ff ff 	lea    -0x29c(%rip),%r11        # 0xfffffffffffffee0\n"
-                " 17c:	4c 01 d8             	add    %r11,%rax\n"
-                " 17f:	48 89 c7             	mov    %rax,%rdi\n"
-                " 182:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
-                " 186:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
-                " 18a:	ff 63 30             	jmp    *0x30(%rbx)"
+                "  5a:	0f 84 0f 01 00 00    	je     0x16f\n"
+                "  60:	49 89 07             	mov    %rax,(%r15)\n"
+                "  63:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                "  67:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                "  6b:	ff 63 50             	jmp    *0x50(%rbx)\n"
+                "  6e:	50                   	push   %rax\n"
+                "  6f:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                "  73:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                "  77:	48 8b 83 18 03 00 00 	mov    0x318(%rbx),%rax\n"
+                "  7e:	ff d0                	call   *%rax\n"
+                "  80:	41 5b                	pop    %r11\n"
+                "  82:	a8 01                	test   $0x1,%al\n"
+                "  84:	74 0c                	je     0x92\n"
+                "  86:	4d 8b 66 18          	mov    0x18(%r14),%r12\n"
+                "  8a:	4d 8b 7e 50          	mov    0x50(%r14),%r15\n"
+                "  8e:	41 ff 65 08          	jmp    *0x8(%r13)\n"
+                "  92:	c3                   	ret\n"
+                "  93:	41 53                	push   %r11\n"
+                "  95:	51                   	push   %rcx\n"
+                "  96:	41 50                	push   %r8\n"
+                "  98:	41 51                	push   %r9\n"
+                "  9a:	41 52                	push   %r10\n"
+                "  9c:	52                   	push   %rdx\n"
+                "  9d:	56                   	push   %rsi\n"
+                "  9e:	57                   	push   %rdi\n"
+                "  9f:	48 8b 3d 12 fe ff ff 	mov    -0x1ee(%rip),%rdi\n"
+                "  a6:	48 89 c6             	mov    %rax,%rsi\n"
+                "  a9:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                "  ad:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                "  b1:	48 8b 43 70          	mov    0x70(%rbx),%rax\n"
+                "  b5:	ff d0                	call   *%rax\n"
+                "  b7:	5f                   	pop    %rdi\n"
+                "  b8:	5e                   	pop    %rsi\n"
+                "  b9:	5a                   	pop    %rdx\n"
+                "  ba:	41 5a                	pop    %r10\n"
+                "  bc:	41 59                	pop    %r9\n"
+                "  be:	41 58                	pop    %r8\n"
+                "  c0:	59                   	pop    %rcx\n"
+                "  c1:	4d 8b 66 18          	mov    0x18(%r14),%r12\n"
+                "  c5:	4d 8b 7e 50          	mov    0x50(%r14),%r15\n"
+                "  c9:	41 5b                	pop    %r11\n"
+                "  cb:	c3                   	ret\n"
+                "  cc:	b8 01 00 00 00       	mov    $0x1,%eax\n"
+                "  d1:	e8 bd ff ff ff       	call   0x93\n"
+                "  d6:	e9 35 ff ff ff       	jmp    0x10\n"
+                "  db:	41 52                	push   %r10\n"
+                "  dd:	51                   	push   %rcx\n"
+                "  de:	41 50                	push   %r8\n"
+                "  e0:	41 51                	push   %r9\n"
+                "  e2:	50                   	push   %rax\n"
+                "  e3:	52                   	push   %rdx\n"
+                "  e4:	56                   	push   %rsi\n"
+                "  e5:	57                   	push   %rdi\n"
+                "  e6:	48 8b 3d cb fd ff ff 	mov    -0x235(%rip),%rdi\n"
+                "  ed:	4c 89 de             	mov    %r11,%rsi\n"
+                "  f0:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                "  f4:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                "  f8:	48 8b 43 70          	mov    0x70(%rbx),%rax\n"
+                "  fc:	ff d0                	call   *%rax\n"
+                "  fe:	49 89 c3             	mov    %rax,%r11\n"
+                " 101:	5f                   	pop    %rdi\n"
+                " 102:	5e                   	pop    %rsi\n"
+                " 103:	5a                   	pop    %rdx\n"
+                " 104:	58                   	pop    %rax\n"
+                " 105:	41 59                	pop    %r9\n"
+                " 107:	41 58                	pop    %r8\n"
+                " 109:	59                   	pop    %rcx\n"
+                " 10a:	4d 8b 66 18          	mov    0x18(%r14),%r12\n"
+                " 10e:	4d 8b 7e 50          	mov    0x50(%r14),%r15\n"
+                " 112:	41 5a                	pop    %r10\n"
+                " 114:	c3                   	ret\n"
+                " 115:	41 bb 02 00 00 00    	mov    $0x2,%r11d\n"
+                " 11b:	e8 bb ff ff ff       	call   0xdb\n"
+                " 120:	e9 fb fe ff ff       	jmp    0x20\n"
+                " 125:	41 53                	push   %r11\n"
+                " 127:	51                   	push   %rcx\n"
+                " 128:	41 50                	push   %r8\n"
+                " 12a:	41 51                	push   %r9\n"
+                " 12c:	50                   	push   %rax\n"
+                " 12d:	52                   	push   %rdx\n"
+                " 12e:	56                   	push   %rsi\n"
+                " 12f:	57                   	push   %rdi\n"
+                " 130:	48 8b 3d 81 fd ff ff 	mov    -0x27f(%rip),%rdi\n"
+                " 137:	4c 89 d6             	mov    %r10,%rsi\n"
+                " 13a:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                " 13e:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                " 142:	48 8b 43 70          	mov    0x70(%rbx),%rax\n"
+                " 146:	ff d0                	call   *%rax\n"
+                " 148:	49 89 c2             	mov    %rax,%r10\n"
+                " 14b:	5f                   	pop    %rdi\n"
+                " 14c:	5e                   	pop    %rsi\n"
+                " 14d:	5a                   	pop    %rdx\n"
+                " 14e:	58                   	pop    %rax\n"
+                " 14f:	41 59                	pop    %r9\n"
+                " 151:	41 58                	pop    %r8\n"
+                " 153:	59                   	pop    %rcx\n"
+                " 154:	4d 8b 66 18          	mov    0x18(%r14),%r12\n"
+                " 158:	4d 8b 7e 50          	mov    0x50(%r14),%r15\n"
+                " 15c:	41 5b                	pop    %r11\n"
+                " 15e:	c3                   	ret\n"
+                " 15f:	41 ba 03 00 00 00    	mov    $0x3,%r10d\n"
+                " 165:	e8 bb ff ff ff       	call   0x125\n"
+                " 16a:	e9 c1 fe ff ff       	jmp    0x30\n"
+                " 16f:	b8 77 01 00 00       	mov    $0x177,%eax\n"
+                " 174:	4c 8d 1d 65 fd ff ff 	lea    -0x29b(%rip),%r11\n"
+                " 17b:	4c 01 d8             	add    %r11,%rax\n"
+                " 17e:	48 89 c7             	mov    %rax,%rdi\n"
+                " 181:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+                " 185:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+                " 189:	ff 63 30             	jmp    *0x30(%rbx)"
             >>,
             ?assertStream(x86_64, Dump, Stream)
         end},
