@@ -3615,12 +3615,18 @@ struct ContextAccumulator
 {
     Context *ctx;
     term result;
+    size_t count;
+    size_t max_count;
 };
 
 static void *nif_cons_context(Context *ctx, void *p)
 {
     struct ContextAccumulator *accum = (struct ContextAccumulator *) p;
-    accum->result = term_list_prepend(term_from_local_process_id(ctx->process_id), accum->result, &accum->ctx->heap);
+    // The processes that do not fit are counted too
+    if (accum->count < accum->max_count) {
+        accum->result = term_list_prepend(term_from_local_process_id(ctx->process_id), accum->result, &accum->ctx->heap);
+    }
+    accum->count++;
     return (void *) accum;
 }
 
@@ -3646,25 +3652,28 @@ static size_t nif_num_ports(GlobalContext *glb)
     return (size_t) nif_iterate_processes(glb, nif_increment_port_count, NULL);
 }
 
-static term nif_list_processes(Context *ctx)
-{
-    struct ContextAccumulator accum;
-    accum.ctx = ctx;
-    accum.result = term_nil();
-    nif_iterate_processes(ctx->global, nif_cons_context, (void *) &accum);
-    return accum.result;
-}
-
 static term nif_erlang_processes(Context *ctx, int argc, term argv[])
 {
     UNUSED(argv);
     UNUSED(argc);
 
-    size_t num_processes = nif_num_processes(ctx->global);
-    if (memory_ensure_free_opt(ctx, 2 * num_processes, MEMORY_CAN_SHRINK) != MEMORY_GC_OK) {
-        RAISE_ERROR(OUT_OF_MEMORY_ATOM);
-    }
-    return nif_list_processes(ctx);
+    // The table of processes is not locked while memory is allocated, so other
+    // schedulers can add processes to it before it is read. The list is right
+    // only if all of them had room.
+    struct ContextAccumulator accum;
+    accum.ctx = ctx;
+    accum.count = nif_num_processes(ctx->global);
+    do {
+        accum.max_count = accum.count;
+        if (UNLIKELY(memory_ensure_free_opt(ctx, LIST_SIZE(accum.max_count, 0), MEMORY_CAN_SHRINK) != MEMORY_GC_OK)) {
+            RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+        }
+        accum.result = term_nil();
+        accum.count = 0;
+        nif_iterate_processes(ctx->global, nif_cons_context, (void *) &accum);
+    } while (UNLIKELY(accum.count > accum.max_count));
+
+    return accum.result;
 }
 
 static term nif_erlang_process_info(Context *ctx, int argc, term argv[])
