@@ -74,10 +74,16 @@ handle_cast(_Message, State) ->
 
 %% @hidden
 handle_info({load, Module, TrappedPid}, State) ->
+    % Always resume the process: nothing else will, and the requests of others
+    % would be lost if the server crashed
     LoadResult =
-        case code_server:is_loaded(Module) of
-            true -> ok;
-            false -> load(Module)
+        try
+            case code_server:is_loaded(Module) of
+                true -> ok;
+                false -> load(Module)
+            end
+        catch
+            _:_ -> undef
         end,
     code_server:resume(TrappedPid, LoadResult),
     {noreply, State}.
@@ -98,7 +104,7 @@ is_loaded(_Module) ->
     erlang:nif_error(undefined).
 
 %% @doc Resume a process that was trapped waiting for module to be loaded
-%% @return ok
+%% @return `true', even if the process has exited since
 %% @param Pid process id to resume
 %% @param LoadResult result of the load operation
 -spec resume(Pid :: pid(), LoadResult :: ok | undef) -> true.
@@ -210,7 +216,8 @@ load(Module) ->
             ),
             receive
                 {'DOWN', Ref, process, Pid, normal} -> ok;
-                {'DOWN', Ref, process, Pid, undef} -> undef
+                % undef, or the process was killed or lacked memory to report the error
+                {'DOWN', Ref, process, Pid, _Reason} -> undef
             end;
         emu ->
             ok
