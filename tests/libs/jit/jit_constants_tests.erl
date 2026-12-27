@@ -50,8 +50,8 @@ offsets_test_() ->
         {"a constant that the module does not have", fun() ->
             ?assertError(function_clause, jit_constants:import_offset({3, 2, 1}, 4, 2)),
             ?assertError(function_clause, jit_constants:literal_offset({3, 2, 1}, 4, 1)),
-            ?assertError(function_clause, jit_constants:code_import_offset({3, 2, 1}, 2, call)),
-            ?assertError(function_clause, jit_constants:code_literal_offset({3, 2, 1}, 1))
+            ?assertError(function_clause, jit_constants:code_import_offset({3, 2, 1}, 8, 2)),
+            ?assertError(function_clause, jit_constants:code_literal_offset({3, 2, 1}, 8, 1))
         end}
     ].
 
@@ -62,27 +62,46 @@ size_test_() ->
         ?_assertEqual(48, jit_constants:size({4, 2, 1}, 8)),
         ?_assertEqual(8, jit_constants:size({1, 0, 0}, 8)),
         % 4 atoms, 2 slots of 5 words, a literal, and 3 words for the module
-        ?_assertEqual(16 + 80 + 8 + 24, jit_constants:size_before_code({3, 2, 1})),
-        ?_assertEqual(24 + 80 + 8 + 24, jit_constants:size_before_code({4, 2, 1}))
+        ?_assertEqual(16 + 80 + 8 + 24, jit_constants:size_before_code({3, 2, 1}, 8)),
+        ?_assertEqual(24 + 80 + 8 + 24, jit_constants:size_before_code({4, 2, 1}, 8)),
+        % Pointers instead of slots
+        ?_assertEqual(16 + 8 + 4 + 12, jit_constants:size_before_code({3, 2, 1}, 4))
     ].
 
 %% Offsets from the start of the code, that a header of two words is just before
 code_offsets_test_() ->
     [
-        ?_assertEqual(-140, jit_constants:code_atom_offset({3, 2, 1}, 1)),
-        ?_assertEqual(-128, jit_constants:code_import_offset({3, 2, 1}, 0, call)),
-        ?_assertEqual(-120, jit_constants:code_import_offset({3, 2, 1}, 0, tail_call)),
-        ?_assertEqual(-112, jit_constants:code_import_offset({3, 2, 1}, 0, module)),
-        ?_assertEqual(-104, jit_constants:code_import_offset({3, 2, 1}, 0, function)),
-        ?_assertEqual(-88, jit_constants:code_import_offset({3, 2, 1}, 1, call)),
-        ?_assertEqual(-48, jit_constants:code_literal_offset({3, 2, 1}, 0)),
+        ?_assertEqual(-140, jit_constants:code_atom_offset({3, 2, 1}, 8, 1)),
+        ?_assertEqual(-128, jit_constants:code_import_offset({3, 2, 1}, 8, 0)),
+        ?_assertEqual(-88, jit_constants:code_import_offset({3, 2, 1}, 8, 1)),
+        ?_assertEqual(-48, jit_constants:code_literal_offset({3, 2, 1}, 8, 0)),
         % What is after the atoms does not move, whatever their number is
-        ?_assertEqual(-148, jit_constants:code_atom_offset({4, 2, 1}, 1)),
-        ?_assertEqual(-128, jit_constants:code_import_offset({4, 2, 1}, 0, call)),
-        ?_assertEqual(-48, jit_constants:code_literal_offset({4, 2, 1}, 0)),
-        ?_assertEqual(-40, jit_constants:code_module_offset(module)),
-        ?_assertEqual(-32, jit_constants:code_module_offset(catch_labels_base)),
-        ?_assertEqual(-24, jit_constants:code_module_offset(cp_base))
+        ?_assertEqual(-148, jit_constants:code_atom_offset({4, 2, 1}, 8, 1)),
+        ?_assertEqual(-128, jit_constants:code_import_offset({4, 2, 1}, 8, 0)),
+        ?_assertEqual(-48, jit_constants:code_literal_offset({4, 2, 1}, 8, 0)),
+        ?_assertEqual(-40, jit_constants:code_module_offset(module, 8)),
+        ?_assertEqual(-32, jit_constants:code_module_offset(catch_labels_base, 8)),
+        ?_assertEqual(-24, jit_constants:code_module_offset(cp_base, 8))
+    ].
+
+import_field_offset_test_() ->
+    [
+        ?_assertEqual(Offset, jit_constants:import_field_offset(Field))
+     || {Field, Offset} <- [{call, 0}, {tail_call, 8}, {module, 16}, {function, 24}]
+    ].
+
+%% Same on 32-bit targets, where the constants have no slots
+code_offsets_32_bits_test_() ->
+    [
+        ?_assertEqual(-44, jit_constants:code_atom_offset({3, 2, 1}, 4, 1)),
+        ?_assertEqual(-32, jit_constants:code_import_offset({3, 2, 1}, 4, 0)),
+        ?_assertEqual(-28, jit_constants:code_import_offset({3, 2, 1}, 4, 1)),
+        ?_assertEqual(-24, jit_constants:code_literal_offset({3, 2, 1}, 4, 0)),
+        ?_assertEqual(-48, jit_constants:code_atom_offset({4, 2, 1}, 4, 1)),
+        ?_assertEqual(-32, jit_constants:code_import_offset({4, 2, 1}, 4, 0)),
+        ?_assertEqual(-20, jit_constants:code_module_offset(module, 4)),
+        ?_assertEqual(-16, jit_constants:code_module_offset(catch_labels_base, 4)),
+        ?_assertEqual(-12, jit_constants:code_module_offset(cp_base, 4))
     ].
 
 %% The loader reads the numbers at the end of the header, whatever is before
@@ -128,7 +147,9 @@ compiled_without_room_test() ->
             ok
     end.
 
-compiled_without_room(Backend) when Backend =:= jit_aarch64; Backend =:= jit_x86_64 ->
+compiled_without_room(Backend) when
+    Backend =:= jit_aarch64; Backend =:= jit_x86_64; Backend =:= jit_arm32
+->
     Name = jit_constants_third,
     ok = load_copy_without_native_code(Name),
     Counts = code_server:constants_counts(Name),

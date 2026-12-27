@@ -292,14 +292,9 @@
 -define(REDUCTIONS_REG, r11).
 -define(PRIMITIVE(N), {?NATIVE_INTERFACE_REG, N * 4}).
 -define(MODULE_INDEX(ModuleReg), {ModuleReg, 0}).
--define(MODULE_CATCH_LABELS_BASE(ModuleReg), {ModuleReg, 4}).
 %% NULL for a module pinned to emulated execution: its cp low word is a
 %% bytecode offset << 2 and the return must go through the C fallback.
 -define(MODULE_NATIVE_CODE(ModuleReg), {ModuleReg, 16#40}).
-%% jit_state->constants and module->constants (see _Static_assert in jit.c, and
-%% jit_constants.erl).
--define(JITSTATE_CONSTANTS(Reg), {Reg, 16#18}).
--define(MODULE_CONSTANTS(ModuleReg), {ModuleReg, 16#44}).
 %% struct ModuleFunction: base.type, then the resolved target and its native
 %% entry point. ModuleNativeFunction is enum FunctionType's value 7.
 -define(MODULE_FUNCTION_TYPE(FuncReg), {FuncReg, 0}).
@@ -3505,9 +3500,9 @@ get_module_catch_labels_base(
     Avail = jit_regs:available_regs(Regs0),
     Reg = first_avail(Avail),
     RegBit = reg_bit(Reg),
-    I1b = jit_arm32_asm:ldr(al, Reg, ?JITSTATE_MODULE(?JITSTATE_REG)),
-    I2 = jit_arm32_asm:ldr(al, Reg, ?MODULE_CATCH_LABELS_BASE(Reg)),
-    Code = <<I1b/binary, I2/binary>>,
+    Code = load_constant_code(
+        State, Reg, jit_constants:code_module_offset(catch_labels_base, word_size())
+    ),
     Stream1 = StreamModule:append(Stream0, Code),
     Regs1 = Regs0,
     Regs2 = jit_regs:set_contents(Regs1, Reg, catch_labels_base),
@@ -3559,32 +3554,45 @@ get_cp_offset(
     Regs2 = jit_regs:alloc_reg(Regs1, RegBit),
     {State#state{stream = Stream1, regs = Regs2}, Reg}.
 
-%% @private Code that loads a constant of the module, at Offset, to Reg.
-load_constant_code(Reg, Offset) ->
+%% @private Code that loads a constant of the module to Reg. This code must be
+%% appended to the stream as it is in State. Target is relative to the start of the
+%% code, that the constants are before (see jit_constants).
+load_constant_code(
+    #state{stream_module = StreamModule, stream = Stream, offset = CodeOffset}, Reg, Target
+) ->
+    %% pc is the address of the instruction that reads it, plus 8
+    Distance = StreamModule:offset(Stream) - CodeOffset + 8 - Target,
     %% The ldr immediate reaches an offset of 4095. What is above goes in rotated
     %% immediates, 8 bits each.
-    AddHigh = <<
-        <<(jit_arm32_asm:add(al, Reg, Reg, High))/binary>>
-     || High <- [Offset band 16#FF000, Offset band 16#FF00000], High =/= 0
-    >>,
-    <<
-        (jit_arm32_asm:ldr(al, Reg, ?JITSTATE_CONSTANTS(?JITSTATE_REG)))/binary,
-        AddHigh/binary,
-        (jit_arm32_asm:ldr(al, Reg, {Reg, Offset band 16#FFF}))/binary
-    >>.
+    Highs = [High || High <- [Distance band 16#FF000, Distance band 16#FF00000], High =/= 0],
+    {Base, SubHigh} = lists:foldl(
+        fun(High, {From, Acc}) ->
+            {Reg, <<Acc/binary, (jit_arm32_asm:sub(al, Reg, From, High))/binary>>}
+        end,
+        {pc, <<>>},
+        Highs
+    ),
+    <<SubHigh/binary, (jit_arm32_asm:ldr(al, Reg, {Base, -(Distance band 16#FFF)}))/binary>>.
 
 %% @private Code that loads the pointer to an imported function
-load_imported_function_code(#state{constants_counts = Counts}, Reg, Index) ->
-    load_constant_code(Reg, jit_constants:import_offset(Counts, word_size(), Index)).
+load_imported_function_code(#state{constants_counts = Counts} = State, Reg, Index) ->
+    load_constant_code(State, Reg, jit_constants:code_import_offset(Counts, word_size(), Index)).
 
 %% @doc Load the term of an atom of the module into a fresh register. This is hot
 %% (every use of an atom that is not a default one).
 -spec get_module_atom_term(state(), non_neg_integer()) -> {state(), arm32_register()}.
 get_module_atom_term(
-    #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State, AtomIndex
+    #state{
+        stream_module = StreamModule,
+        stream = Stream0,
+        regs = Regs0,
+        constants_counts = Counts
+    } = State,
+    AtomIndex
 ) ->
     Reg = first_avail(jit_regs:available_regs(Regs0)),
-    Code = load_constant_code(Reg, jit_constants:atom_offset(AtomIndex)),
+    Offset = jit_constants:code_atom_offset(Counts, word_size(), AtomIndex),
+    Code = load_constant_code(State, Reg, Offset),
     Regs1 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs0, Reg), reg_bit(Reg)),
     {State#state{stream = StreamModule:append(Stream0, Code), regs = Regs1}, Reg}.
 
@@ -3625,7 +3633,8 @@ get_module_literal(
     Index
 ) ->
     Reg = first_avail(jit_regs:available_regs(Regs0)),
-    Code = load_constant_code(Reg, jit_constants:literal_offset(Counts, word_size(), Index)),
+    Offset = jit_constants:code_literal_offset(Counts, word_size(), Index),
+    Code = load_constant_code(State0, Reg, Offset),
     Regs1 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs0, Reg), reg_bit(Reg)),
     {State1, StubRef} = stub_ref(
         State0#state{stream = StreamModule:append(Stream0, Code), regs = Regs1},
@@ -4682,7 +4691,8 @@ emit_call_ext_fast_path(StateP, Index, NWords) ->
         false ->
             State0;
         true ->
-            [T0, T1, T2 | _] = Avail,
+            %% Removing the frame needs two registers besides T1
+            [_, T1, T2 | _] = Avail,
             %% ctx->cp = load_cp(ctx->e + NWords); ctx->e += NWords + CP_SIZE_IN_TERMS.
             FramePop =
                 case is_integer(NWords) andalso NWords >= 0 of
@@ -4716,9 +4726,7 @@ emit_call_ext_fast_path(StateP, Index, NWords) ->
                 FramePop/binary,
                 (jit_arm32_asm:ldr(al, T2, ?MODULE_FUNCTION_TARGET(T1)))/binary,
                 (jit_arm32_asm:ldr(al, T1, ?MODULE_FUNCTION_ENTRY_POINT(T1)))/binary,
-                (jit_arm32_asm:ldr(al, T0, ?MODULE_CONSTANTS(T2)))/binary,
                 (jit_arm32_asm:str(al, T2, ?JITSTATE_MODULE(?JITSTATE_REG)))/binary,
-                (jit_arm32_asm:str(al, T0, ?JITSTATE_CONSTANTS(?JITSTATE_REG)))/binary,
                 (jit_arm32_asm:bx(al, T1))/binary
             >>,
             %% Not ModuleNativeFunction: skip the whole tail and take the
@@ -4808,8 +4816,7 @@ rewrite_cp_offset(
 
 %%-----------------------------------------------------------------------------
 %% @doc Emit OP_RETURN: branch to the native address held in the cp's low word,
-%% having restored jit_state->module, and jit_state->constants that goes with it,
-%% from its high word.
+%% having restored jit_state->module from its high word.
 %%
 %% There is no module comparison, no offset scaling and no reconstruction of the
 %% module's code base, so an intra-module return and a cross-module one cost the
@@ -4866,9 +4873,7 @@ return_to_cp_address(StateP) ->
     I2 = jit_arm32_asm:ldr(al, NativeReg, ?MODULE_NATIVE_CODE(ModReg)),
     I3 = jit_arm32_asm:cmp(al, NativeReg, 0),
     Return = <<
-        (jit_arm32_asm:ldr(al, NativeReg, ?MODULE_CONSTANTS(ModReg)))/binary,
         (jit_arm32_asm:str(al, ModReg, ?JITSTATE_MODULE(?JITSTATE_REG)))/binary,
-        (jit_arm32_asm:str(al, NativeReg, ?JITSTATE_CONSTANTS(?JITSTATE_REG)))/binary,
         %% No frame: the pinned registers stay live across this native jump and
         %% lr still holds the C dispatcher return address.
         (jit_arm32_asm:bx(al, AddrReg))/binary

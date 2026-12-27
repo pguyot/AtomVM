@@ -1798,7 +1798,7 @@ aarch64_primitive_gets_module(Primitive) ->
     State0 = jit_aarch64:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = jit_aarch64:call_primitive_last(State0, Primitive, [ctx, jit_state]),
     LoadModule = jit_aarch64_asm:ldr_literal(
-        r0, jit_constants:code_module_offset(module) - 4
+        r0, jit_constants:code_module_offset(module, 8) - 4
     ),
     <<_LoadPrimitive:4/binary, First:4/binary, _/binary>> = jit_aarch64:stream(State1),
     First =:= LoadModule.
@@ -1808,7 +1808,7 @@ x86_64_primitive_gets_module(Primitive) ->
     State0 = jit_x86_64:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
     State1 = jit_x86_64:call_primitive_last(State0, Primitive, [ctx, jit_state]),
     LoadModule = jit_x86_64_asm:movq(
-        {rip, jit_constants:code_module_offset(module) - 7}, rdi
+        {rip, jit_constants:code_module_offset(module, 8) - 7}, rdi
     ),
     binary:longest_common_prefix([LoadModule, jit_x86_64:stream(State1)]) =:=
         byte_size(LoadModule).
@@ -2921,7 +2921,7 @@ stack_frame_hot_path_arm32() ->
         "   0:	e597600c 	ldr	r6, [r7, #12]\n"
         "   4:	e0486006 	sub	r6, r8, r6\n"
         "   8:	e356000c 	cmp	r6, #12\n"
-        "   c:	ba00001f 	blt	0x90\n"
+        "   c:	ba00001d 	blt	0x88\n"
         "  10:	e1c707d0 	ldrd	r0, [r7, #112]	@ 0x70\n"
         "  14:	e9280003 	stmdb	r8!, {r0, r1}\n"
         "  18:	e2488004 	sub	r8, r8, #4\n"
@@ -3395,7 +3395,7 @@ exact_compare_atom_dump_test_() ->
         end}
      || {Backend, Arch, Range, Dump} <- [
             {jit_aarch64, aarch64, {16#174, 16#198}, exact_compare_atom_aarch64()},
-            {jit_arm32, arm32, {16#38, 16#60}, exact_compare_atom_arm32()},
+            {jit_arm32, arm32, {16#38, 16#58}, exact_compare_atom_arm32()},
             {jit_x86_64, x86_64, {16#69, 16#9d}, exact_compare_atom_x86_64()}
         ]
     ].
@@ -3415,16 +3415,14 @@ exact_compare_atom_aarch64() ->
 
 exact_compare_atom_arm32() ->
     <<
-        "   0:	e59a6018 	ldr	r6, [sl, #24]\n"
-        "   4:	e5966004 	ldr	r6, [r6, #4]\n"
+        "   0:	e24f6a05 	sub	r6, pc, #20480	@ 0x5000\n"
+        "   4:	e5166edc 	ldr	r6, [r6, #-3804]	@ 0xfffff124\n"
         "   8:	e597502c 	ldr	r5, [r7, #44]	@ 0x2c\n"
         "   c:	e1550006 	cmp	r5, r6\n"
         "  10:	1afffff0 	bne	0xffffffd8\n"
-        "  14:	e59a6018 	ldr	r6, [sl, #24]\n"
-        "  18:	e5966004 	ldr	r6, [r6, #4]\n"
-        "  1c:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
-        "  20:	e1550006 	cmp	r5, r6\n"
-        "  24:	0affffeb 	beq	0xffffffd8"
+        "  14:	e24f6a05 	sub	r6, pc, #20480	@ 0x5000\n"
+        "  18:	e5166ef0 	ldr	r6, [r6, #-3824]	@ 0xfffff110\n"
+        "  1c:	e5975030 	ldr	r5, [r7, #48]	@ 0x30"
     >>.
 
 exact_compare_atom_x86_64() ->
@@ -3463,7 +3461,7 @@ tuple_header_dump_test_() ->
         end}
      || {Backend, Arch, Range, Dump} <- [
             {jit_aarch64, aarch64, {16#174, 16#1b4}, tuple_header_aarch64()},
-            {jit_arm32, arm32, {16#38, 16#80}, tuple_header_arm32()},
+            {jit_arm32, arm32, {16#38, 16#7c}, tuple_header_arm32()},
             {jit_x86_64, x86_64, {16#69, 16#d1}, tuple_header_x86_64()}
         ]
     ].
@@ -3497,8 +3495,8 @@ tuple_header_arm32() ->
         "  10:	e35500c0 	cmp	r5, #192	@ 0xc0\n"
         "  14:	1affffef 	bne	0xffffffd8\n"
         "  18:	e5965002 	ldr	r5, [r6, #2]\n"
-        "  1c:	e59a6018 	ldr	r6, [sl, #24]\n"
-        "  20:	e5966004 	ldr	r6, [r6, #4]\n"
+        "  1c:	e24f6a05 	sub	r6, pc, #20480	@ 0x5000\n"
+        "  20:	e5166ef8 	ldr	r6, [r6, #-3832]	@ 0xfffff108\n"
         "  24:	e1550006 	cmp	r5, r6\n"
         "  28:	1affffea 	bne	0xffffffd8\n"
         "  2c:	e5976030 	ldr	r6, [r7, #48]	@ 0x30\n"
@@ -3506,8 +3504,7 @@ tuple_header_arm32() ->
         "  34:	e3550080 	cmp	r5, #128	@ 0x80\n"
         "  38:	0affffe6 	beq	0xffffffd8\n"
         "  3c:	e35500c0 	cmp	r5, #192	@ 0xc0\n"
-        "  40:	0affffe4 	beq	0xffffffd8\n"
-        "  44:	eaffffe3 	b	0xffffffd8"
+        "  40:	0affffe4 	beq	0xffffffd8"
     >>.
 
 tuple_header_x86_64() ->

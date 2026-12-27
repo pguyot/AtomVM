@@ -2514,7 +2514,11 @@ position_dependent_code(State, StreamOffset, [Code0 | T], Acc) ->
         case Code0 of
             {module, Reg} ->
                 load_constant_code(
-                    State, StreamOffset, movq, Reg, jit_constants:code_module_offset(module)
+                    State,
+                    StreamOffset,
+                    movq,
+                    Reg,
+                    jit_constants:code_module_offset(module, word_size())
                 );
             {site, SiteOffset, Reg} ->
                 rip_relative_code(leaq, Reg, SiteOffset - StreamOffset);
@@ -3821,10 +3825,10 @@ get_module_catch_labels_base(
     }.
 
 %% @private Code that loads what the loader knows of the module (see
-%% jit_constants:code_module_offset/1) to Reg, to be appended to the stream as it is in
+%% jit_constants:code_module_offset/2) to Reg, to be appended to the stream as it is in
 %% State
 load_module_constant_code(State, Load, Reg, Constant) ->
-    load_constant_code(State, Load, Reg, jit_constants:code_module_offset(Constant)).
+    load_constant_code(State, Load, Reg, jit_constants:code_module_offset(Constant, word_size())).
 
 %% @private Code that loads a constant of the module to Reg. This code must be
 %% appended to the stream as it is in State. Load is movq, movl for the 32 bits of
@@ -3849,7 +3853,13 @@ rip_relative_code(Load, Reg, Distance) ->
 %% @private Code that loads the C function of an imported BIF, to be appended to
 %% the stream as it is in State
 load_imported_bif_code(#state{constants_counts = Counts} = State, Reg, Index) ->
-    load_constant_code(State, movq, Reg, jit_constants:code_import_offset(Counts, Index, function)).
+    load_constant_code(State, movq, Reg, import_field_target(Counts, Index, function)).
+
+%% @private Offset from the start of the code of a field of the slot of an imported
+%% function
+import_field_target(Counts, Index, Field) ->
+    jit_constants:code_import_offset(Counts, word_size(), Index) +
+        jit_constants:import_field_offset(Field).
 
 %% @doc Load the term of an atom of the module into a fresh register. This is hot
 %% (every use of an atom that is not a default one).
@@ -3864,7 +3874,9 @@ get_module_atom_term(
     AtomIndex
 ) ->
     Reg = first_avail(jit_regs:available_regs(Regs0)),
-    Code = load_constant_code(State, movl, Reg, jit_constants:code_atom_offset(Counts, AtomIndex)),
+    Code = load_constant_code(
+        State, movl, Reg, jit_constants:code_atom_offset(Counts, word_size(), AtomIndex)
+    ),
     Regs1 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs0, Reg), reg_bit(Reg)),
     {State#state{stream = StreamModule:append(Stream0, Code), regs = Regs1}, Reg}.
 
@@ -3886,7 +3898,7 @@ get_module_literal(#state{} = StateP, Index) ->
         constants_counts = Counts
     } = State0 = pending_clear_all(StateP),
     Reg = first_avail(jit_regs:available_regs(Regs0)),
-    Offset = jit_constants:code_literal_offset(Counts, Index),
+    Offset = jit_constants:code_literal_offset(Counts, word_size(), Index),
     Code = <<
         (load_constant_code(State0, movq, Reg, Offset))/binary,
         (jit_x86_64_asm:testq(Reg, Reg))/binary
@@ -4946,7 +4958,7 @@ branch_to_import_code(
 ) ->
     End = StreamOffset - CodeOffset + ?BRANCH_TO_IMPORT_SIZE,
     Branch = jit_x86_64_asm:jmpq(
-        {rip, jit_constants:code_import_offset(Counts, Index, Field) - End}
+        {rip, import_field_target(Counts, Index, Field) - End}
     ),
     ?BRANCH_TO_IMPORT_SIZE = byte_size(Branch),
     Branch.

@@ -338,7 +338,8 @@ struct NativeCodeMapHeader
  * @brief Like sys_map_native_code, with room for the constants of the module
  * before the code (see struct NativeCodeMapHeader).
  *
- * @details The constants can be written at any time, and are initially 0.
+ * @details The constants can be written at any time, and are initially 0. With
+ * JIT_EXECUTABLE_AFTER_CONSTANTS, the code is not executable yet.
  * @param code pointer to the native code
  * @param code_size size of the native code
  * @param constants_size size of the constants
@@ -347,6 +348,22 @@ struct NativeCodeMapHeader
  */
 ModuleNativeEntryPoint sys_map_native_code_with_constants(const uint8_t *code, size_t code_size,
     size_t constants_size, NativeCodeRelocFn reloc_fn, void *arg);
+#endif
+
+#ifdef JIT_EXECUTABLE_AFTER_CONSTANTS
+/**
+ * @brief Make native code that was mapped with room for constants executable, and
+ * read-only.
+ *
+ * @details To be called when the constants that do not change are written, and
+ * before other threads can find the code. A thread that runs the code then sees
+ * these constants, however it got the address: it can only fetch an instruction
+ * after the change of the permission, which is after the constants, and it can only
+ * execute a load that it has fetched.
+ * @param entry_point the native code
+ * @return \c false if the permission could not be changed
+ */
+bool sys_make_native_code_executable(ModuleNativeEntryPoint entry_point);
 #endif
 
 /**

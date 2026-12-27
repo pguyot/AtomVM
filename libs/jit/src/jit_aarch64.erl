@@ -4241,10 +4241,10 @@ load_constant_code(
     load_before_code_code(State, StreamModule:offset(Stream), Load, Reg, Target).
 
 %% @private Code that loads what the loader knows of the module (see
-%% jit_constants:code_module_offset/1) to Reg. This code must be at StreamOffset.
+%% jit_constants:code_module_offset/2) to Reg. This code must be at StreamOffset.
 load_module_constant_code(State, StreamOffset, Load, Reg, Constant) ->
     load_before_code_code(
-        State, StreamOffset, Load, Reg, jit_constants:code_module_offset(Constant)
+        State, StreamOffset, Load, Reg, jit_constants:code_module_offset(Constant, word_size())
     ).
 
 %% @private Target is relative to the start of the code
@@ -4268,14 +4268,20 @@ load_before_code_code(#state{offset = CodeOffset}, StreamOffset, Load, Reg, Targ
 %% @private Code that loads the C function of an imported BIF, to be appended to
 %% the stream as it is in State
 load_imported_bif_code(#state{constants_counts = Counts} = State, Reg, Index) ->
-    load_constant_code(State, ldr, Reg, jit_constants:code_import_offset(Counts, Index, function)).
+    load_constant_code(State, ldr, Reg, import_field_target(Counts, Index, function)).
+
+%% @private Offset from the start of the code of a field of the slot of an imported
+%% function
+import_field_target(Counts, Index, Field) ->
+    jit_constants:code_import_offset(Counts, word_size(), Index) +
+        jit_constants:import_field_offset(Field).
 
 %% @private Code that computes the address of a field of the slot of an imported
 %% function. This code must be at StreamOffset.
 import_address_code(
     #state{offset = CodeOffset, constants_counts = Counts}, StreamOffset, Reg, Index, Field
 ) ->
-    Target = jit_constants:code_import_offset(Counts, Index, Field),
+    Target = import_field_target(Counts, Index, Field),
     address_code(StreamOffset - CodeOffset, Reg, Target).
 
 %% @private Code that computes the address of Target. It must be at PC: both are
@@ -4304,7 +4310,9 @@ get_module_atom_term(
     AtomIndex
 ) ->
     Reg = first_avail(jit_regs:available_regs(Regs0)),
-    Code = load_constant_code(State, ldr_w, Reg, jit_constants:code_atom_offset(Counts, AtomIndex)),
+    Code = load_constant_code(
+        State, ldr_w, Reg, jit_constants:code_atom_offset(Counts, word_size(), AtomIndex)
+    ),
     Regs1 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs0, Reg), reg_bit(Reg)),
     {State#state{stream = StreamModule:append(Stream0, Code), regs = Regs1}, Reg}.
 
@@ -4330,7 +4338,7 @@ get_module_literal(
     Index
 ) ->
     Reg = first_avail(jit_regs:available_regs(Regs0)),
-    Offset = jit_constants:code_literal_offset(Counts, Index),
+    Offset = jit_constants:code_literal_offset(Counts, word_size(), Index),
     Code = load_constant_code(State0, ldr, Reg, Offset),
     Regs1 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs0, Reg), reg_bit(Reg)),
     {State1, StubRef} = stub_ref(

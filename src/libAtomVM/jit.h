@@ -218,17 +218,31 @@ typedef struct Module Module;
 // Generated code of these backends gets the address of the constants of its
 // module (see struct Module) from jit_state->constants. On RISC-V it keeps it in
 // s5, that it loads again when a primitive returns an entry point.
-#if JIT_ARCH_TARGET == JIT_ARCH_ARM32 || JIT_ARCH_TARGET == JIT_ARCH_ARMV6M     \
-    || JIT_ARCH_TARGET == JIT_ARCH_WASM32 || JIT_ARCH_TARGET == JIT_ARCH_XTENSA \
-    || JIT_ARCH_TARGET == JIT_ARCH_RISCV32 || JIT_ARCH_TARGET == JIT_ARCH_RISCV64
+#if JIT_ARCH_TARGET == JIT_ARCH_ARMV6M || JIT_ARCH_TARGET == JIT_ARCH_WASM32     \
+    || JIT_ARCH_TARGET == JIT_ARCH_XTENSA || JIT_ARCH_TARGET == JIT_ARCH_RISCV32 \
+    || JIT_ARCH_TARGET == JIT_ARCH_RISCV64
 #define JIT_STATE_HAS_CONSTANTS 1
 #endif
 
 // Generated code of these backends reads the constants of its module relatively
 // to its own address: they are just before the code, see struct
 // NativeCodeMapHeader in sys.h
-#if JIT_ARCH_TARGET == JIT_ARCH_AARCH64 || JIT_ARCH_TARGET == JIT_ARCH_X86_64
+#if JIT_ARCH_TARGET == JIT_ARCH_AARCH64 || JIT_ARCH_TARGET == JIT_ARCH_X86_64 \
+    || JIT_ARCH_TARGET == JIT_ARCH_ARM32
 #define JIT_CONSTANTS_BEFORE_CODE 1
+#endif
+
+// These constants have a struct ImportSlot for each imported function, and not a
+// pointer to it
+#if JIT_ARCH_TARGET == JIT_ARCH_AARCH64 || JIT_ARCH_TARGET == JIT_ARCH_X86_64
+#define JIT_IMPORT_SLOTS 1
+#endif
+
+// Generated code of these backends branches to another module without a load that
+// is ordered before the loads of the constants of this module: the code becomes
+// executable once these are written, see sys_make_native_code_executable
+#if JIT_ARCH_TARGET == JIT_ARCH_ARM32
+#define JIT_EXECUTABLE_AFTER_CONSTANTS 1
 #endif
 
 /**
@@ -550,7 +564,7 @@ struct ModuleNativeInterface
 
     term (*put_map_assoc_one_gc)(CTXP_ JSP_ term src, term key, term value, uint32_t live);
     term (*put_map_exact_one_gc)(CTXP_ JSP_ term src, term key, term value, uint32_t live);
-    // Only called by code of the targets with JIT_CONSTANTS_BEFORE_CODE
+    // Only called by code of the targets with JIT_IMPORT_SLOTS
     uintptr_t (*call_import)(CTXP_ JSP_ MODP_ JIT_SLOT_FIELD_PARAM_ const uint8_t *tail_site JIT_NIF_RESULT_PARAM);
 };
 

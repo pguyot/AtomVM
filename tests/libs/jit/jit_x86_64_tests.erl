@@ -2433,7 +2433,9 @@ return_points_test() ->
                     Size = byte_size(Rest),
                     <<_:(Size - 6)/binary, 16#FF, 16#25, Slot:32/little-signed>> = Rest,
                     ?assertEqual(
-                        jit_constants:code_import_offset(?CONSTANTS_COUNTS, 3, call), End + Slot
+                        jit_constants:code_import_offset(?CONSTANTS_COUNTS, 8, 3) +
+                            jit_constants:import_field_offset(call),
+                        End + Slot
                     );
                 _ ->
                     ok

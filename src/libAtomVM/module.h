@@ -171,9 +171,9 @@ struct Module
     //   first loaded, see module_load_literal
     // imported_funcs and literals point to the last two parts.
     // With JIT_CONSTANTS_BEFORE_CODE, the constants of a module that has native
-    // code are in the memory of this code, see struct NativeCodeMapHeader. They
-    // have a struct ImportSlot for each imported function instead of a pointer,
-    // and imported_funcs is allocated on its own.
+    // code are in the memory of this code, see struct NativeCodeMapHeader. With
+    // JIT_IMPORT_SLOTS, they have a struct ImportSlot for each imported function
+    // instead of a pointer, and imported_funcs is allocated on its own.
     uint32_t *constants;
 
     unsigned int *line_refs_offsets;
@@ -233,6 +233,8 @@ struct Module
     // Constants to free with the module, NULL if they only are with its native
     // code
     uint32_t *allocated_constants;
+#endif
+#ifdef JIT_IMPORT_SLOTS
     // One for each imported function, part of the constants
     struct ImportSlot *import_slots;
 #endif
@@ -261,7 +263,7 @@ struct Module
 typedef struct Module Module;
 #endif
 
-#ifdef JIT_CONSTANTS_BEFORE_CODE
+#ifdef JIT_IMPORT_SLOTS
 /**
  * @brief What native code reads to call a function that its module imports
  *
@@ -288,7 +290,9 @@ struct ImportSlot
     const void *function;
     uint32_t arity;
 };
+#endif
 
+#ifdef JIT_CONSTANTS_BEFORE_CODE
 /**
  * @brief What native code reads of the module it belongs to
  *
@@ -1013,7 +1017,8 @@ bool module_move_constants_before_code(Module *mod, ModuleNativeEntryPoint entry
 
 /**
  * @brief Set the constants that depend on the index of a module, that native
- * code reads: see struct ModuleCodeConstants
+ * code reads: see struct ModuleCodeConstants. They are the last ones: with
+ * JIT_EXECUTABLE_AFTER_CONSTANTS, the code can only run after this call.
  *
  * @param mod the module, which has an index
  * @param entry_point its native code, that does not run yet

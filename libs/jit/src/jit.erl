@@ -11308,7 +11308,10 @@ stream(MaxSize, ConstantsCounts) ->
     case ?MODULE:stream_module() of
         jit_stream_mmap ->
             % Some architectures have the constants just before the code
-            ConstantsSize = jit_constants:size_before_code(ConstantsCounts),
+            BackendModule = ?MODULE:backend_module(),
+            ConstantsSize = jit_constants:size_before_code(
+                ConstantsCounts, BackendModule:word_size()
+            ),
             {jit_stream_mmap, jit_stream_mmap:new(MaxSize, ConstantsSize)};
         StreamModule ->
             {StreamModule, StreamModule:new(MaxSize)}

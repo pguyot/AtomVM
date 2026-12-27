@@ -34,11 +34,12 @@
 %% loaded.</li>
 %% </ul>
 %%
-%% On aarch64 and x86_64 the loader puts the block just before the code, and
+%% On aarch64, x86_64 and arm32 the loader puts the block just before the code, and
 %% generated code reads it relatively to its own address, at the offsets that the
-%% `code_*' functions give, which are from the start of the code. There, the block
-%% has a `struct ImportSlot' instead of a pointer for each imported function, and
-%% what the loader knows of the module itself is after the literals.
+%% `code_*' functions give, which are from the start of the code. There, what the
+%% loader knows of the module itself is after the literals and, on 64-bit targets,
+%% the block has a `struct ImportSlot' instead of a pointer for each imported
+%% function.
 %%
 %% The numbers are stored with the native code and the loader compares them with
 %% those of the module, so that code never runs with another layout than the one
@@ -52,25 +53,25 @@
     import_offset/3,
     literal_offset/3,
     size/2,
-    size_before_code/1,
-    code_atom_offset/2,
+    size_before_code/2,
+    code_atom_offset/3,
     code_import_offset/3,
-    code_literal_offset/2,
-    code_module_offset/1,
+    code_literal_offset/3,
+    code_module_offset/2,
     import_field_offset/1,
     encode_counts/1
 ]).
 
 -export_type([counts/0, import_field/0]).
 
-%% sizeof(struct NativeCodeMapHeader) in sys.h, on a 64-bit system
--define(NATIVE_CODE_MAP_HEADER_SIZE, 16).
+%% Words of struct NativeCodeMapHeader in sys.h
+-define(NATIVE_CODE_MAP_HEADER_WORDS, 2).
 
-%% sizeof(struct ModuleCodeConstants) in module.h
--define(MODULE_CODE_CONSTANTS_SIZE, 24).
+%% Words of struct ModuleCodeConstants in module.h
+-define(MODULE_CODE_CONSTANTS_WORDS, 3).
 
-%% sizeof(struct ImportSlot) in module.h
--define(IMPORT_SLOT_SIZE, 40).
+%% Words of struct ImportSlot in module.h, that 64-bit targets have
+-define(IMPORT_SLOT_WORDS, 5).
 
 %% Numbers of atoms, imported functions and literals
 -type counts() :: {non_neg_integer(), non_neg_integer(), non_neg_integer()}.
@@ -101,14 +102,18 @@ literal_offset({AtomsCount, ImportsCount, LiteralsCount}, WordSize, Index) when
 size({AtomsCount, ImportsCount, LiteralsCount}, WordSize) ->
     imports_offset(AtomsCount, WordSize) + (ImportsCount + LiteralsCount) * WordSize.
 
-%% @doc Size of all the constants that are before the code, for the 64-bit
-%% backends that have them there.
--spec size_before_code(counts()) -> pos_integer().
-size_before_code({AtomsCount, ImportsCount, LiteralsCount}) ->
-    imports_offset(AtomsCount, 8) + ImportsCount * ?IMPORT_SLOT_SIZE + LiteralsCount * 8 +
-        ?MODULE_CODE_CONSTANTS_SIZE.
+%% @doc Size of all the constants that are before the code, for the backends that
+%% have them there.
+-spec size_before_code(counts(), WordSize :: 4 | 8) -> pos_integer().
+size_before_code({AtomsCount, ImportsCount, LiteralsCount}, WordSize) ->
+    Words =
+        ImportsCount * code_import_words(WordSize) + LiteralsCount + ?MODULE_CODE_CONSTANTS_WORDS,
+    imports_offset(AtomsCount, WordSize) + Words * WordSize.
 
-%% @doc Offset of a field in the slot of an imported function.
+%% @doc Offset of a field in the slot of an imported function: the addresses to
+%% branch to for a call and for a tail call, the module they belong to (only the VM
+%% reads it), the C function of a BIF, or of a NIF (aarch64), and the arity, that has
+%% 32 bits.
 -spec import_field_offset(import_field()) -> non_neg_integer().
 import_field_offset(call) -> 0;
 import_field_offset(tail_call) -> 8;
@@ -118,36 +123,37 @@ import_field_offset(arity) -> 32.
 
 %% @doc Offset from the start of the code of the term of an atom, for the same
 %% backends. The start of the code is aligned to 4 KiB at least.
--spec code_atom_offset(counts(), Index :: non_neg_integer()) -> neg_integer().
-code_atom_offset(Counts, Index) ->
-    code_offset(Counts) + atom_offset(Index).
+-spec code_atom_offset(counts(), WordSize :: 4 | 8, Index :: non_neg_integer()) -> neg_integer().
+code_atom_offset(Counts, WordSize, Index) ->
+    code_offset(Counts, WordSize) + atom_offset(Index).
 
-%% @doc Offset from the start of the code of a field of the slot of an imported
-%% function, for the same backends: the addresses to branch to for a call and
-%% for a tail call, the module they belong to (only the VM reads it), the C function
-%% of a BIF, or of a NIF (aarch64), and the arity, that has 32 bits.
--spec code_import_offset(counts(), Index :: non_neg_integer(), import_field()) -> neg_integer().
-code_import_offset({AtomsCount, ImportsCount, _LiteralsCount} = Counts, Index, Field) when
+%% @doc Offset from the start of the code of the slot of an imported function (see
+%% `import_field_offset/1'), or of the pointer to it on 32-bit targets, for the same
+%% backends.
+-spec code_import_offset(counts(), WordSize :: 4 | 8, Index :: non_neg_integer()) ->
+    neg_integer().
+code_import_offset({AtomsCount, ImportsCount, _LiteralsCount} = Counts, WordSize, Index) when
     Index < ImportsCount
 ->
-    code_offset(Counts) + imports_offset(AtomsCount, 8) + Index * ?IMPORT_SLOT_SIZE +
-        import_field_offset(Field).
+    code_offset(Counts, WordSize) + imports_offset(AtomsCount, WordSize) +
+        Index * code_import_words(WordSize) * WordSize.
 
 %% @doc Offset from the start of the code of a literal, for the same backends.
--spec code_literal_offset(counts(), Index :: non_neg_integer()) -> neg_integer().
-code_literal_offset({AtomsCount, ImportsCount, LiteralsCount} = Counts, Index) when
+-spec code_literal_offset(counts(), WordSize :: 4 | 8, Index :: non_neg_integer()) ->
+    neg_integer().
+code_literal_offset({AtomsCount, ImportsCount, LiteralsCount} = Counts, WordSize, Index) when
     Index < LiteralsCount
 ->
-    code_offset(Counts) + imports_offset(AtomsCount, 8) + ImportsCount * ?IMPORT_SLOT_SIZE +
-        Index * 8.
+    code_offset(Counts, WordSize) + imports_offset(AtomsCount, WordSize) +
+        (ImportsCount * code_import_words(WordSize) + Index) * WordSize.
 
 %% @doc Offset from the start of the code of what the loader knows of the module,
 %% for the same backends: its address, what continuation pointers to it start
 %% from, and the catch id of its label 0, that has 32 bits.
--spec code_module_offset(module | cp_base | catch_labels_base) -> neg_integer().
-code_module_offset(cp_base) -> -(?NATIVE_CODE_MAP_HEADER_SIZE + 8);
-code_module_offset(catch_labels_base) -> -(?NATIVE_CODE_MAP_HEADER_SIZE + 16);
-code_module_offset(module) -> -(?NATIVE_CODE_MAP_HEADER_SIZE + 24).
+-spec code_module_offset(module | cp_base | catch_labels_base, WordSize :: 4 | 8) -> neg_integer().
+code_module_offset(cp_base, WordSize) -> -(?NATIVE_CODE_MAP_HEADER_WORDS + 1) * WordSize;
+code_module_offset(catch_labels_base, WordSize) -> -(?NATIVE_CODE_MAP_HEADER_WORDS + 2) * WordSize;
+code_module_offset(module, WordSize) -> -(?NATIVE_CODE_MAP_HEADER_WORDS + 3) * WordSize.
 
 %% @doc The numbers as they are stored with native code.
 -spec encode_counts(counts()) -> binary().
@@ -156,8 +162,12 @@ encode_counts({AtomsCount, ImportsCount, LiteralsCount}) ->
 
 %% @private
 %% The header of the memory the constants are mapped to is just before the code
-code_offset(Counts) ->
-    -(size_before_code(Counts) + ?NATIVE_CODE_MAP_HEADER_SIZE).
+code_offset(Counts, WordSize) ->
+    -(size_before_code(Counts, WordSize) + ?NATIVE_CODE_MAP_HEADER_WORDS * WordSize).
+
+%% @private
+code_import_words(8) -> ?IMPORT_SLOT_WORDS;
+code_import_words(4) -> 1.
 
 %% @private
 imports_offset(AtomsCount, WordSize) ->

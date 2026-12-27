@@ -891,7 +891,13 @@ static ModuleNativeEntryPoint map_native_code(const uint8_t *code, size_t code_s
     struct NativeCodeMapHeader *header = ((struct NativeCodeMapHeader *) mapped_code) - 1;
     uint8_t *first_page = constants_size > 0 ? mapped_code : (uint8_t *) header;
     size_t protected_size = (size_t) (mapped_code - first_page) + code_size;
-    if (mprotect(first_page, protected_size, PROT_READ | PROT_EXEC) != 0) {
+#ifdef JIT_EXECUTABLE_AFTER_CONSTANTS
+    // With constants, see sys_make_native_code_executable
+    bool make_executable = constants_size == 0;
+#else
+    bool make_executable = true;
+#endif
+    if (make_executable && mprotect(first_page, protected_size, PROT_READ | PROT_EXEC) != 0) {
         fprintf(stderr, "Could not make native code executable: size=%zu, errno=%d\n", protected_size, errno);
         native_code_unmap(mapped_code);
         return NULL;
@@ -928,6 +934,23 @@ ModuleNativeEntryPoint sys_map_native_code_with_constants(const uint8_t *code, s
     size_t constants_size, NativeCodeRelocFn reloc_fn, void *arg)
 {
     return map_native_code(code, code_size, constants_size, reloc_fn, arg);
+}
+#endif
+
+#ifdef JIT_EXECUTABLE_AFTER_CONSTANTS
+bool sys_make_native_code_executable(ModuleNativeEntryPoint entry_point)
+{
+    // The code starts on a page
+    uint8_t *code = (uint8_t *) (uintptr_t) entry_point;
+    const struct NativeCodeMapHeader *header = ((const struct NativeCodeMapHeader *) code) - 1;
+    size_t code_size = header->map_size - (size_t) (code - (uint8_t *) header->map);
+    // Order the constants before what the kernel writes to the page table
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (UNLIKELY(mprotect(code, code_size, PROT_READ | PROT_EXEC) != 0)) {
+        fprintf(stderr, "Could not make native code executable: size=%zu, errno=%d\n", code_size, errno);
+        return false;
+    }
+    return true;
 }
 #endif
 

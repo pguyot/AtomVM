@@ -473,14 +473,14 @@ _Static_assert(offsetof(JITState, constants) == 0x30, "jit_state->constants is 0
 #endif
 #ifdef JIT_CONSTANTS_BEFORE_CODE
 // Between the constants of a module and its code
-_Static_assert(sizeof(struct NativeCodeMapHeader) == 16, "NATIVE_CODE_MAP_HEADER_SIZE is 16 in jit/src/jit_constants.erl");
-_Static_assert(sizeof(struct ModuleCodeConstants) == 24, "MODULE_CODE_CONSTANTS_SIZE is 24 in jit/src/jit_constants.erl");
+_Static_assert(sizeof(struct NativeCodeMapHeader) == 16, "NATIVE_CODE_MAP_HEADER_WORDS is 2 in jit/src/jit_constants.erl");
+_Static_assert(sizeof(struct ModuleCodeConstants) == 24, "MODULE_CODE_CONSTANTS_WORDS is 3 in jit/src/jit_constants.erl");
 _Static_assert(offsetof(struct ModuleCodeConstants, module) == 0, "module is the first one in jit/src/jit_constants.erl");
 _Static_assert(offsetof(struct ModuleCodeConstants, catch_labels_base) == 8, "catch_labels_base is the second one in jit/src/jit_constants.erl");
 _Static_assert(offsetof(struct ModuleCodeConstants, cp_base) == 16, "cp_base is the last one in jit/src/jit_constants.erl");
 #endif
-#ifdef JIT_CONSTANTS_BEFORE_CODE
-_Static_assert(sizeof(struct ImportSlot) == 40, "IMPORT_SLOT_SIZE is 40 in jit/src/jit_constants.erl");
+#ifdef JIT_IMPORT_SLOTS
+_Static_assert(sizeof(struct ImportSlot) == 40, "IMPORT_SLOT_WORDS is 5 in jit/src/jit_constants.erl");
 _Static_assert(offsetof(struct ImportSlot, call) == 0, "import_field_offset/1 in jit/src/jit_constants.erl");
 _Static_assert(offsetof(struct ImportSlot, tail_call) == 8, "import_field_offset/1 in jit/src/jit_constants.erl");
 _Static_assert(offsetof(struct ImportSlot, module) == 16, "import_field_offset/1 in jit/src/jit_constants.erl");
@@ -539,7 +539,14 @@ _Static_assert(offsetof(Context, heap_slack_limit) == 0xDC,
 // xtensa's JITState carries an extra code_base pointer before cp_base, so it
 // is one word further along there (the 64-bit block excludes it for the same
 // reason).
-#if JIT_ARCH_TARGET == JIT_ARCH_XTENSA
+#if defined(JIT_CONSTANTS_BEFORE_CODE)
+// Between the constants of a module and its code
+_Static_assert(sizeof(struct NativeCodeMapHeader) == 8, "NATIVE_CODE_MAP_HEADER_WORDS is 2 in jit/src/jit_constants.erl");
+_Static_assert(sizeof(struct ModuleCodeConstants) == 12, "MODULE_CODE_CONSTANTS_WORDS is 3 in jit/src/jit_constants.erl");
+_Static_assert(offsetof(struct ModuleCodeConstants, module) == 0, "module is the first one in jit/src/jit_constants.erl");
+_Static_assert(offsetof(struct ModuleCodeConstants, catch_labels_base) == 4, "catch_labels_base is the second one in jit/src/jit_constants.erl");
+_Static_assert(offsetof(struct ModuleCodeConstants, cp_base) == 8, "cp_base is the last one in jit/src/jit_constants.erl");
+#elif JIT_ARCH_TARGET == JIT_ARCH_XTENSA
 _Static_assert(offsetof(JITState, cp_base) == 0x18,
     "cp_base is at jit_state+0x18 in the 32-bit xtensa backend");
 #else
@@ -547,12 +554,12 @@ _Static_assert(offsetof(JITState, cp_base) == 0x14,
     "cp_base is at jit_state+0x14 in 32-bit jit backends");
 #endif
 // Offset of the terms of the atoms, the imported functions and the literals
-_Static_assert(offsetof(Module, constants) == 0x44, "module->constants is 0x44 in jit/src/jit_{arm32,riscv32}.erl");
+_Static_assert(offsetof(Module, constants) == 0x44, "module->constants is 0x44 in jit/src/jit_riscv32.erl");
 #ifdef JIT_STATE_HAS_CONSTANTS
 #if JIT_ARCH_TARGET == JIT_ARCH_XTENSA
 _Static_assert(offsetof(JITState, constants) == 0x1C, "jit_state->constants is 0x1C in jit/src/jit_xtensa.erl");
 #else
-_Static_assert(offsetof(JITState, constants) == 0x18, "jit_state->constants is 0x18 in jit/src/jit_{arm32,armv6m,riscv32,wasm32}.erl");
+_Static_assert(offsetof(JITState, constants) == 0x18, "jit_state->constants is 0x18 in jit/src/jit_{armv6m,riscv32,wasm32}.erl");
 #endif
 #endif
 // Offsets for the inline resolved call_ext fast path.
@@ -2550,7 +2557,7 @@ static void jit_unused_primitive(void)
     AVM_ABORT();
 }
 
-#ifdef JIT_CONSTANTS_BEFORE_CODE
+#ifdef JIT_IMPORT_SLOTS
 #ifdef AVM_IMPORT_SLOT_UPDATE_DELAY
 // Debugging aid, see CMakeLists.txt. Number of calls that got the address of the
 // shared code while the slot had the module of the function already.

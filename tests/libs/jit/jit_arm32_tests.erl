@@ -617,11 +617,9 @@ return_to_cp_address_test() ->
             "   0:	e1c707d0 	ldrd	r0, [r7, #112]	@ 0x70\n"
             "   4:	e5916040 	ldr	r6, [r1, #64]	@ 0x40\n"
             "   8:	e3560000 	cmp	r6, #0\n"
-            "   c:	0a000003 	beq	0x20\n"
-            "  10:	e5916044 	ldr	r6, [r1, #68]	@ 0x44\n"
-            "  14:	e58a1000 	str	r1, [sl]\n"
-            "  18:	e58a6018 	str	r6, [sl, #24]\n"
-            "  1c:	e12fff10 	bx	r0"
+            "   c:	0a000001 	beq	0x18\n"
+            "  10:	e58a1000 	str	r1, [sl]\n"
+            "  14:	e12fff10 	bx	r0"
         >>,
     ?assertStream(arm32, Dump, Stream).
 
@@ -2594,13 +2592,13 @@ load_literal_test_() ->
         {"two literals", fun() ->
             Stream = jit_tests_common:compile_opcodes(?BACKEND, ?LOAD_LITERALS_OPCODES),
             Dump = <<
-                "   0:	e59a6018 	ldr	r6, [sl, #24]\n"
-                "   4:	e59660d0 	ldr	r6, [r6, #208]	@ 0xd0\n"
+                "   0:	e24f6a05 	sub	r6, pc, #20480	@ 0x5000\n"
+                "   4:	e5166de4 	ldr	r6, [r6, #-3556]	@ 0xfffff21c\n"
                 "   8:	e3560000 	cmp	r6, #0\n"
                 "   c:	0a000012 	beq	0x5c\n"
                 "  10:	e5886000 	str	r6, [r8]\n"
-                "  14:	e59a6018 	ldr	r6, [sl, #24]\n"
-                "  18:	e59660d4 	ldr	r6, [r6, #212]	@ 0xd4\n"
+                "  14:	e24f6a05 	sub	r6, pc, #20480	@ 0x5000\n"
+                "  18:	e5166df4 	ldr	r6, [r6, #-3572]	@ 0xfffff20c\n"
                 "  1c:	e3560000 	cmp	r6, #0\n"
                 "  20:	0a000012 	beq	0x70\n"
                 "  24:	e5886004 	str	r6, [r8, #4]\n"
@@ -2633,16 +2631,16 @@ load_literal_test_() ->
         {"literals in use", fun() ->
             Stream = jit_tests_common:compile_opcodes(?BACKEND, ?LOAD_LIVE_LITERALS_OPCODES),
             Dump = <<
-                "   0:	e59a6018 	ldr	r6, [sl, #24]\n"
-                "   4:	e59660d0 	ldr	r6, [r6, #208]	@ 0xd0\n"
+                "   0:	e24f6a05 	sub	r6, pc, #20480	@ 0x5000\n"
+                "   4:	e5166de4 	ldr	r6, [r6, #-3556]	@ 0xfffff21c\n"
                 "   8:	e3560000 	cmp	r6, #0\n"
                 "   c:	0a000029 	beq	0xb8\n"
-                "  10:	e59a5018 	ldr	r5, [sl, #24]\n"
-                "  14:	e59550d4 	ldr	r5, [r5, #212]	@ 0xd4\n"
+                "  10:	e24f5a05 	sub	r5, pc, #20480	@ 0x5000\n"
+                "  14:	e5155df0 	ldr	r5, [r5, #-3568]	@ 0xfffff210\n"
                 "  18:	e3550000 	cmp	r5, #0\n"
                 "  1c:	0a000033 	beq	0xf0\n"
-                "  20:	e59a4018 	ldr	r4, [sl, #24]\n"
-                "  24:	e59440d8 	ldr	r4, [r4, #216]	@ 0xd8\n"
+                "  20:	e24f4a05 	sub	r4, pc, #20480	@ 0x5000\n"
+                "  24:	e5144dfc 	ldr	r4, [r4, #-3580]	@ 0xfffff204\n"
                 "  28:	e3540000 	cmp	r4, #0\n"
                 "  2c:	0a00003d 	beq	0x128\n"
                 "  30:	e59931b8 	ldr	r3, [r9, #440]	@ 0x1b8\n"
@@ -2715,72 +2713,123 @@ load_literal_test_() ->
             >>,
             ?assertStream(arm32, Dump, Stream)
         end},
-        {"index above the reach of a load", fun() ->
+        {"index that is not an immediate", fun() ->
             Stream = jit_tests_common:compile_opcodes(?BACKEND, ?LOAD_FAR_LITERAL_OPCODES),
             Dump = <<
-                "   0:	e59a6018 	ldr	r6, [sl, #24]\n"
-                "   4:	e2866901 	add	r6, r6, #16384	@ 0x4000\n"
-                "   8:	e5966eec 	ldr	r6, [r6, #3820]	@ 0xeec\n"
-                "   c:	e3560000 	cmp	r6, #0\n"
-                "  10:	0a00000d 	beq	0x4c\n"
-                "  14:	e5886000 	str	r6, [r8]\n"
-                "  18:	e5996028 	ldr	r6, [r9, #40]	@ 0x28\n"
-                "  1c:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
-                "  20:	e58ab008 	str	fp, [sl, #8]\n"
-                "  24:	e12fff16 	bx	r6\n"
-                "  28:	e92d407f 	push	{r0, r1, r2, r3, r4, r5, r6, lr}\n"
-                "  2c:	e5995038 	ldr	r5, [r9, #56]	@ 0x38\n"
-                "  30:	e1a00006 	mov	r0, r6\n"
-                "  34:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
-                "  38:	e12fff35 	blx	r5\n"
-                "  3c:	e58d0018 	str	r0, [sp, #24]\n"
-                "  40:	e8bd407f 	pop	{r0, r1, r2, r3, r4, r5, r6, lr}\n"
-                "  44:	e5978028 	ldr	r8, [r7, #40]	@ 0x28\n"
-                "  48:	e12fff1e 	bx	lr\n"
-                "  4c:	e92d5000 	push	{ip, lr}\n"
-                "  50:	e59f6008 	ldr	r6, [pc, #8]	@ 0x60\n"
-                "  54:	ebfffff3 	bl	0x28\n"
-                "  58:	e8bd5000 	pop	{ip, lr}\n"
-                "  5c:	eaffffec 	b	0x14\n"
-                "  60:	00001388 	andeq	r1, r0, r8, lsl #7"
+                "   0:	e51f6fc8 	ldr	r6, [pc, #-4040]	@ 0xfffff040\n"
+                "   4:	e3560000 	cmp	r6, #0\n"
+                "   8:	0a00000d 	beq	0x44\n"
+                "   c:	e5886000 	str	r6, [r8]\n"
+                "  10:	e5996028 	ldr	r6, [r9, #40]	@ 0x28\n"
+                "  14:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  18:	e58ab008 	str	fp, [sl, #8]\n"
+                "  1c:	e12fff16 	bx	r6\n"
+                "  20:	e92d407f 	push	{r0, r1, r2, r3, r4, r5, r6, lr}\n"
+                "  24:	e5995038 	ldr	r5, [r9, #56]	@ 0x38\n"
+                "  28:	e1a00006 	mov	r0, r6\n"
+                "  2c:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  30:	e12fff35 	blx	r5\n"
+                "  34:	e58d0018 	str	r0, [sp, #24]\n"
+                "  38:	e8bd407f 	pop	{r0, r1, r2, r3, r4, r5, r6, lr}\n"
+                "  3c:	e5978028 	ldr	r8, [r7, #40]	@ 0x28\n"
+                "  40:	e12fff1e 	bx	lr\n"
+                "  44:	e92d5000 	push	{ip, lr}\n"
+                "  48:	e59f6008 	ldr	r6, [pc, #8]	@ 0x58\n"
+                "  4c:	ebfffff3 	bl	0x20\n"
+                "  50:	e8bd5000 	pop	{ip, lr}\n"
+                "  54:	eaffffec 	b	0xc\n"
+                "  58:	00001388 	andeq	r1, r0, r8, lsl #7"
             >>,
             ?assertStream(arm32, Dump, Stream)
         end}
     ].
 
-% Constants of the module, near and far from the start of the block that has them:
-% the term of an atom, a literal that may not be loaded, the function of a BIF.
+% Constants of the module, relatively to the instruction that loads them: what the
+% loader knows of the module, the term of an atom, a literal that may not be loaded,
+% the function of a BIF.
 module_constants_test_() ->
     [
-        {"atom", fun() ->
-            Dump = <<
-                "   0:	e59a6018 	ldr	r6, [sl, #24]\n"
-                "   4:	e596600c 	ldr	r6, [r6, #12]"
-            >>,
-            ?assertStream(arm32, Dump, constant_code(get_module_atom_term, 3))
+        {"the last constant", fun() ->
+            ?assertEqual(
+                [jit_arm32_asm:ldr(al, r6, {pc, -24})],
+                constant_code(get_module_catch_labels_base, [], {3, 2, 1}, 0)
+            )
         end},
-        {"far atom", fun() ->
-            Dump = <<
-                "   0:	e59a6018 	ldr	r6, [sl, #24]\n"
-                "   4:	e2866901 	add	r6, r6, #16384	@ 0x4000\n"
-                "   8:	e5966e20 	ldr	r6, [r6, #3616]	@ 0xe20"
-            >>,
-            ?assertStream(arm32, Dump, constant_code(get_module_atom_term, 5000))
+        {"atom", fun() ->
+            ?assertEqual(
+                [jit_arm32_asm:ldr(al, r6, {pc, -52})],
+                constant_code(get_module_atom_term, [1], {3, 2, 1}, 0)
+            )
         end},
         {"imported BIF", fun() ->
-            Dump = <<
-                "   0:	e59a6018 	ldr	r6, [sl, #24]\n"
-                "   4:	e5966060 	ldr	r6, [r6, #96]	@ 0x60\n"
-                "   8:	e5966004 	ldr	r6, [r6, #4]"
-            >>,
-            ?assertStream(arm32, Dump, constant_code(move_imported_bif_to_native_register, 3))
+            ?assertEqual(
+                [jit_arm32_asm:ldr(al, r6, {pc, -36}), jit_arm32_asm:ldr(al, r6, {r6, 4})],
+                constant_code(move_imported_bif_to_native_register, [1], {3, 2, 1}, 0)
+            )
+        end},
+        {"literal", fun() ->
+            [Load | _] = constant_code(get_module_literal, [0], {3, 2, 1}, 0),
+            ?assertEqual(jit_arm32_asm:ldr(al, r6, {pc, -32}), Load)
         end}
     ].
 
-constant_code(Function, Index) ->
+% The distance is the one of the constant, whatever it is
+module_constants_distance_test_() ->
+    [
+        {lists:flatten(io_lib:format("atom ~p, ~p bytes from the start", [Index, Start])), fun() ->
+            Counts = {200000, 30, 20},
+            Code = constant_code(get_module_atom_term, [Index], Counts, Start),
+            ?assertEqual(
+                {Index, jit_constants:code_atom_offset(Counts, 4, Index)},
+                {Index, loaded_address(Code, Start)}
+            ),
+            ?assertEqual({Index, Length}, {Index, length(Code)})
+        end}
+     || {Index, Start, Length} <- [
+            {200000, 0, 1},
+            {200000, 3800, 1},
+            {200000, 4096, 2},
+            {199000, 0, 2},
+            {198000, 40000, 2},
+            {1, 0, 2},
+            {1, 300000, 3}
+        ]
+    ].
+
+% Where instructions at Start, from the start of the code, load a word from
+loaded_address(Instructions, Start) ->
+    lists:foldl(
+        fun(<<Instruction:32/little>>, Base) ->
+            From =
+                case (Instruction bsr 16) band 15 of
+                    15 -> Start + 8;
+                    6 -> Base
+                end,
+            Imm = Instruction band 16#FFF,
+            case Instruction bsr 20 of
+                % sub
+                16#E24 ->
+                    Rotate = 2 * (Imm bsr 8),
+                    Imm8 = Imm band 255,
+                    From - ((Imm8 bsl (32 - Rotate)) band 16#FFFFFFFF);
+                % ldr with an offset that is subtracted
+                16#E51 ->
+                    From - Imm
+            end
+        end,
+        undefined,
+        Instructions
+    ).
+
+% The instructions of a load of a constant, Start bytes after the start of the code,
+% which is not the one of the stream
+constant_code(Function, Args, Counts, Start) ->
+    Header = <<0:(12 * 8)>>,
+    Stream = jit_stream_binary:append(jit_stream_binary:new(0), Header),
     State0 = ?BACKEND:set_constants_counts(
-        ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
-        ?CONSTANTS_COUNTS
+        ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, Stream), Counts
     ),
-    {State1, _Reg} = ?BACKEND:Function(State0, Index),
-    ?BACKEND:stream(?BACKEND:flush(State1)).
+    State1 = lists:foldl(fun(_, S) -> ?BACKEND:debugger(S) end, State0, lists:seq(1, Start div 4)),
+    {State2, r6} = apply(?BACKEND, Function, [State1 | Args]),
+    <<_:(12 + Start)/binary, Code/binary>> = ?BACKEND:stream(State2),
+    [I || <<I:4/binary>> <= Code].

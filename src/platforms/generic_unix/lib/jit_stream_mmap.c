@@ -77,7 +77,13 @@ static term nif_jit_stream_mmap_new(Context *ctx, int argc, term argv[])
         RAISE_ERROR(BADARG_ATOM);
     }
 
-    uint8_t *code = native_code_map(size, constants_size, PROT_READ | PROT_WRITE | PROT_EXEC, ATOMVM_MAP_JIT);
+#ifdef JIT_EXECUTABLE_AFTER_CONSTANTS
+    // See sys_make_native_code_executable
+    int prot = PROT_READ | PROT_WRITE;
+#else
+    int prot = PROT_READ | PROT_WRITE | PROT_EXEC;
+#endif
+    uint8_t *code = native_code_map(size, constants_size, prot, ATOMVM_MAP_JIT);
     if (IS_NULL_PTR(code)) {
         RAISE_ERROR(BADARG_ATOM);
     }

@@ -891,7 +891,7 @@ struct ModuleConstantsCounts module_get_constants_counts(const Module *mod)
     };
 }
 
-#ifdef JIT_CONSTANTS_BEFORE_CODE
+#ifdef JIT_IMPORT_SLOTS
 #define MODULE_CONSTANTS_IMPORT_SIZE sizeof(struct ImportSlot)
 #else
 #define MODULE_CONSTANTS_IMPORT_SIZE sizeof(const struct ExportedFunction *)
@@ -921,7 +921,7 @@ static void module_set_constants(Module *mod, void *constants)
     uint8_t *imports = (uint8_t *) constants + module_constants_imports_offset(&counts);
 
     mod->constants = constants;
-#ifdef JIT_CONSTANTS_BEFORE_CODE
+#ifdef JIT_IMPORT_SLOTS
     mod->import_slots = (struct ImportSlot *) imports;
 #else
     mod->imported_funcs = (const struct ExportedFunction **) imports;
@@ -942,6 +942,8 @@ static enum ModuleLoadResult module_alloc_constants(Module *mod)
     module_set_constants(mod, constants);
 #ifdef JIT_CONSTANTS_BEFORE_CODE
     mod->allocated_constants = constants;
+#endif
+#ifdef JIT_IMPORT_SLOTS
     mod->imported_funcs = calloc(counts.imports > 0 ? counts.imports : 1, sizeof(const struct ExportedFunction *));
     if (IS_NULL_PTR(mod->imported_funcs)) {
         fprintf(stderr, "Cannot allocate memory while loading module (line: %i).\n", __LINE__);
@@ -984,6 +986,7 @@ bool module_move_constants_before_code(Module *mod, ModuleNativeEntryPoint entry
     return true;
 }
 
+#ifdef JIT_IMPORT_SLOTS
 // The code, that has labels_count labels, does not run yet
 static void module_init_import_slots(Module *mod, uint32_t labels_count, ModuleNativeEntryPoint entry_point)
 {
@@ -1013,6 +1016,7 @@ static void module_init_import_slots(Module *mod, uint32_t labels_count, ModuleN
 #endif
     }
 }
+#endif
 
 void module_set_code_constants(Module *mod, ModuleNativeEntryPoint entry_point)
 {
@@ -1020,6 +1024,12 @@ void module_set_code_constants(Module *mod, ModuleNativeEntryPoint entry_point)
     constants->catch_labels_base = mod->catch_labels_base;
     constants->module = mod;
     constants->cp_base = module_cp_base(mod);
+#ifdef JIT_EXECUTABLE_AFTER_CONSTANTS
+    if (UNLIKELY(!sys_make_native_code_executable(entry_point))) {
+        fprintf(stderr, "Could not make native code executable: %s:%i.\n", __FILE__, __LINE__);
+        AVM_ABORT();
+    }
+#endif
 }
 #endif
 
@@ -2070,7 +2080,9 @@ COLD_FUNC void module_destroy(Module *module)
     free(module->literals_offsets);
 #ifdef JIT_CONSTANTS_BEFORE_CODE
     free(module->allocated_constants);
+#ifdef JIT_IMPORT_SLOTS
     free(module->imported_funcs);
+#endif
 #else
     free(module->constants);
 #endif
@@ -3151,7 +3163,7 @@ void module_set_native_code(Module *mod, uint32_t labels_count, ModuleNativeEntr
     // The tables of labels and lines are after the code
     mod->native_code_end = (uintptr_t) entry_point(NULL, NULL, NULL);
 #endif
-#ifdef JIT_CONSTANTS_BEFORE_CODE
+#ifdef JIT_IMPORT_SLOTS
     module_init_import_slots(mod, labels_count, entry_point);
 #endif
     // globalcontext_insert_module does it for a module being loaded, that has no

@@ -2069,7 +2069,8 @@ call_import_address_test_() ->
             % adr r2 is before the address of the field, and ldar r16, [r1] after
             {LdarOffset, 4} = binary:match(Code, jit_aarch64_asm:ldar(r16, r1)),
             ?assertEqual(
-                jit_constants:code_import_offset(Counts, Index, tail_call),
+                jit_constants:code_import_offset(Counts, 8, Index) +
+                    jit_constants:import_field_offset(tail_call),
                 decode_address(r1, binary:part(Code, 0, LdarOffset), Start)
             )
         end}
