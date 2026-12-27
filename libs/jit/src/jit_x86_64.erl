@@ -122,6 +122,7 @@
     allocate_frame_fast/2,
     term_from_float_inline/2,
     can_test_in_memory/1,
+    supports_boxed_base/1,
     decrement_reductions_and_maybe_schedule_next/2,
     call_or_schedule_next/3,
     call_only_or_schedule_next/3,
@@ -245,6 +246,10 @@
     | value()
     | {free, value()}
     | {avm_int64_t, integer()}.
+
+%% What a word is read from: the pointer to an array or to a boxed term without its tag
+%% or, for a boxed term, the term itself. See supports_boxed_base/1.
+-type element_base() :: x86_64_register() | {boxed, x86_64_register()}.
 
 -type maybe_free_x86_64_register() :: x86_64_register() | {free, x86_64_register()}.
 
@@ -3097,7 +3102,7 @@ get_list_head_tail(State0, {free, ListReg}, HeadDest, TailDest) ->
 
 -spec move_array_element(
     State :: state(),
-    Reg :: x86_64_register(),
+    Reg :: element_base(),
     Index :: non_neg_integer() | {free, x86_64_register()},
     Dest :: vm_register() | x86_64_register()
 ) -> state().
@@ -3112,7 +3117,7 @@ move_array_element(
     State = pending_elide_prev(State0, X),
     Avail = jit_regs:available_regs(Regs0),
     Temp = first_avail(Avail),
-    I1 = jit_x86_64_asm:movq({Index * 8, Reg}, Temp),
+    I1 = jit_x86_64_asm:movq(element_address(Reg, Index), Temp),
     I2 = jit_x86_64_asm:movq(Temp, ?X_REG(X)),
     Stream1 = StreamModule:append(State#state.stream, <<I1/binary, I2/binary>>),
     Regs1 = jit_regs:invalidate_vm_loc(Regs0, {x_reg, X}),
@@ -3129,7 +3134,7 @@ move_array_element(
 ) when is_integer(Index) ->
     Avail = jit_regs:available_regs(Regs0),
     Temp = first_avail(Avail),
-    I1 = jit_x86_64_asm:movq({Index * 8, Reg}, Temp),
+    I1 = jit_x86_64_asm:movq(element_address(Reg, Index), Temp),
     I2 = jit_x86_64_asm:movq(Temp, {0, Dest}),
     Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary>>),
     Regs1 = jit_regs:invalidate_reg(Regs0, Temp),
@@ -3143,7 +3148,7 @@ move_array_element(
 ) when is_integer(Index) ->
     Avail = jit_regs:available_regs(Regs0),
     Temp2 = first_avail(Avail),
-    I2 = jit_x86_64_asm:movq({Index * 8, Reg}, Temp2),
+    I2 = jit_x86_64_asm:movq(element_address(Reg, Index), Temp2),
     I3 = jit_x86_64_asm:movq(Temp2, {Y * 8, ?E_REG}),
     Code = <<I2/binary, I3/binary>>,
     Stream1 = StreamModule:append(Stream0, Code),
@@ -3153,7 +3158,7 @@ move_array_element(
 move_array_element(
     #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State, Reg, Index, Dest
 ) when is_atom(Dest) andalso is_integer(Index) ->
-    I1 = jit_x86_64_asm:movq({Index * 8, Reg}, Dest),
+    I1 = jit_x86_64_asm:movq(element_address(Reg, Index), Dest),
     Stream1 = StreamModule:append(Stream0, I1),
     Regs1 = jit_regs:invalidate_reg(Regs0, Dest),
     State#state{stream = Stream1, regs = Regs1};
@@ -3239,10 +3244,20 @@ move_array_element(
 %%-----------------------------------------------------------------------------
 -spec get_array_element(
     State :: state(),
-    Reg :: x86_64_register() | {free, x86_64_register()},
+    Reg :: element_base() | {free, element_base()},
     Index :: non_neg_integer()
 ) ->
     {state(), x86_64_register()}.
+get_array_element(#state{regs = Regs} = State0, {free, {boxed, Reg} = Base}, Index) ->
+    %% The next instructions often read the same term: keep it in its register if it is
+    %% known to be the value of a VM register
+    case jit_regs:get_contents(Regs, Reg) =/= unknown andalso jit_regs:available_regs(Regs) =/= 0 of
+        true ->
+            {State1, ElemReg} = get_array_element(State0, Base, Index),
+            {free_native_register(State1, Reg), ElemReg};
+        false ->
+            {move_array_element(State0, Base, Index, Reg), Reg}
+    end;
 get_array_element(
     #state{
         stream_module = StreamModule,
@@ -3268,7 +3283,7 @@ get_array_element(
     Avail = jit_regs:available_regs(Regs0),
     ElemReg = first_avail(Avail),
     Bit = reg_bit(ElemReg),
-    I1 = jit_x86_64_asm:movq({Index * 8, Reg}, ElemReg),
+    I1 = jit_x86_64_asm:movq(element_address(Reg, Index), ElemReg),
     Stream1 = StreamModule:append(Stream0, <<I1/binary>>),
     Regs1 = jit_regs:invalidate_reg(Regs0, ElemReg),
     {
@@ -3278,6 +3293,16 @@ get_array_element(
         },
         ElemReg
     }.
+
+%% Whether the words of a boxed term, up to MaxIndex, can be read through the term: its
+%% tag is subtracted from the offsets, that can be any.
+-spec supports_boxed_base(non_neg_integer()) -> boolean().
+supports_boxed_base(_MaxIndex) ->
+    true.
+
+%% The place in memory of a word of an array or of a boxed term
+element_address({boxed, Reg}, Index) -> {Index * ?WORD_SIZE - ?TERM_PRIMARY_BOXED, Reg};
+element_address(Reg, Index) -> {Index * ?WORD_SIZE, Reg}.
 
 %%-----------------------------------------------------------------------------
 %% @doc Emit a move of a value (integer, vm register or native register) to an
