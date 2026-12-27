@@ -1169,6 +1169,7 @@ static Context *jit_schedule_wait_cp(Context *ctx, JITState *jit_state)
     return scheduler_wait(ctx);
 }
 
+#ifdef AVM_NO_EMU
 enum TrapAndLoadResult jit_trap_and_load(Context *ctx, Module *mod, uint32_t label)
 {
     term code_server_pid = globalcontext_get_registered_process(ctx->global, CODE_SERVER_ATOM_INDEX);
@@ -1198,6 +1199,24 @@ enum TrapAndLoadResult jit_trap_and_load(Context *ctx, Module *mod, uint32_t lab
     END_WITH_STACK_HEAP(heap, ctx->global);
     return TRAP_AND_LOAD_OK;
 }
+#else
+// In a build with the emulator, a module that has no native code is emulated, and
+// stays so: only builds without it compile modules at run time. So a call to it
+// does not need the code server, but has to mark the module, as the emulator does
+// when it enters one.
+static Context *jit_enter_emulated_module(Context *ctx, JITState *jit_state, Module *module, uint32_t label)
+{
+    bool is_native = module_enter_emu(module);
+    jit_state_set_module(jit_state, module);
+    if (UNLIKELY(is_native)) {
+        jit_state->continuation = JIT_CONTINUATION_FOR_LABEL(module, label);
+    } else {
+        // The dispatcher goes on in the emulator, see jit_return
+        jit_state->continuation_pc = module->labels[label];
+    }
+    return ctx;
+}
+#endif
 
 // JIT_NATIVE_STAY: sentinel result for the *_direct call sites meaning "the
 // continuation is this call site's own fall-through (its cp target): just
@@ -1297,15 +1316,8 @@ static Context *jit_call_ext0(Context *ctx, JITState *jit_state JIT_MODULE_PARAM
                 SMP_MODULE_UNLOCK(JIT_CURRENT_MODULE);
                 jit_encode_cp(ctx);
 #ifndef AVM_NO_EMU
-                if (module_is_pinned_emu(jump->target)) {
-                    // The target is pinned to emulated execution: hand off
-                    // to the emulator (the dispatcher routes emulated
-                    // targets via continuation_pc, see jit_return).
-                    jit_state_set_module(jit_state, jump->target);
-                    jit_state->continuation_pc = jump->target->labels[jump->label];
-                    return ctx;
-                }
-#endif
+                return jit_enter_emulated_module(ctx, jit_state, jump->target, jump->label);
+#else
                 if (UNLIKELY(jit_trap_and_load(ctx, jump->target, jump->label) != TRAP_AND_LOAD_OK)) {
                     set_error(ctx, jit_state, 0, UNDEF_ATOM);
                     return jit_handle_error(ctx, jit_state, jit_site_module_only(site));
@@ -1316,6 +1328,7 @@ static Context *jit_call_ext0(Context *ctx, JITState *jit_state JIT_MODULE_PARAM
                 // while the process is trapped for the code server.
                 jit_state->remaining_reductions = 0; // force schedule_in
                 return scheduler_wait(ctx);
+#endif
             } else {
                 int target_label = jump->label;
                 // Fix exported function for next call, if any
@@ -2207,15 +2220,8 @@ static Context *jit_call_fun(Context *ctx, JITState *jit_state, jit_site_t site,
         jit_state->continuation = JIT_CONTINUATION_FOR_LABEL(fun_module, label);
     } else {
 #ifndef AVM_NO_EMU
-        if (module_is_pinned_emu(fun_module)) {
-            // The fun's module is pinned to emulated execution: hand off to
-            // the emulator (the dispatcher routes emulated targets via
-            // continuation_pc, see jit_return).
-            jit_state_set_module(jit_state, fun_module);
-            jit_state->continuation_pc = fun_module->labels[label];
-            return ctx;
-        }
-#endif
+        return jit_enter_emulated_module(ctx, jit_state, fun_module, label);
+#else
         // JIT case
         if (UNLIKELY(jit_trap_and_load(ctx, fun_module, label) != TRAP_AND_LOAD_OK)) {
             set_error(ctx, jit_state, 0, UNDEF_ATOM);
@@ -2225,6 +2231,7 @@ static Context *jit_call_fun(Context *ctx, JITState *jit_state, jit_site_t site,
         // from scheduler_wait must not resume at the stale continuation.
         jit_state->remaining_reductions = 0; // force schedule_in
         return scheduler_wait(ctx);
+#endif
     }
     return ctx;
 }
@@ -3326,15 +3333,8 @@ static Context *jit_apply(Context *ctx, JITState *jit_state, jit_site_t site, te
             }
             jit_encode_cp(ctx);
 #ifndef AVM_NO_EMU
-            if (module_is_pinned_emu(target_module)) {
-                // The target is pinned to emulated execution: hand off to
-                // the emulator (the dispatcher routes emulated targets via
-                // continuation_pc, see jit_return).
-                jit_state_set_module(jit_state, target_module);
-                jit_state->continuation_pc = target_module->labels[target_label];
-                return ctx;
-            }
-#endif
+            return jit_enter_emulated_module(ctx, jit_state, target_module, target_label);
+#else
             // JIT case
             if (UNLIKELY(jit_trap_and_load(ctx, target_module, target_label) != TRAP_AND_LOAD_OK)) {
                 set_error(ctx, jit_state, 0, UNDEF_ATOM);
@@ -3344,6 +3344,7 @@ static Context *jit_apply(Context *ctx, JITState *jit_state, jit_site_t site, te
             // from scheduler_wait must not resume at the stale continuation.
             jit_state->remaining_reductions = 0; // force schedule_in
             return scheduler_wait(ctx);
+#endif
         }
         default: {
             set_error(ctx, jit_state, 0, UNDEF_ATOM);

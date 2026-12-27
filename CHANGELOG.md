@@ -581,6 +581,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was killed while it waited; and it stopped answering if the process that compiles a module was
   killed. `code_server:resume/3` now returns `true` if the process has exited, instead of raising
   `badarg`
+- Fixed calls from native code to modules without native code in builds with both the emulator and
+  native code support: they raised `undef` without a code server, for example if the kernel
+  application was not started, and each of them was a request to the code server otherwise
 
 ## [0.7.0-beta.0] - 2026-09-28
 

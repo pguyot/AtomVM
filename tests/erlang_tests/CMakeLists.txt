@@ -651,6 +651,17 @@ compile_erlang(test_call_return_emulated DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/test_call_return.hrl
     ${CMAKE_CURRENT_BINARY_DIR}/call_return_peer_emulated_data.hrl
 )
+compile_erlang(emulated_callee_1)
+# Always without native code too
+add_custom_command(
+    OUTPUT emulated_callee_data.hrl
+    COMMAND escript ${TO_HRL_PATH}/to_hrl.erl emulated_callee_1.beam EMULATED_CALLEE_DATA emulated_callee_data.hrl
+    DEPENDS emulated_callee_1.beam
+    COMMENT "Generating emulated_callee_data.hrl"
+)
+compile_erlang(test_native_calls_to_emulated DEPENDS
+    ${CMAKE_CURRENT_BINARY_DIR}/emulated_callee_data.hrl
+)
 compile_erlang(bs_append_extra_words)
 compile_erlang(test_bs_create_bin_oversize)
 compile_erlang(test_shift_int_min_amount)
@@ -1299,6 +1310,7 @@ set(erlang_test_beams
     call_return_peer.beam
     test_call_return.beam
     test_call_return_emulated.beam
+    test_native_calls_to_emulated.beam
     test_function_exported.beam
     test_list_to_tuple.beam
 
