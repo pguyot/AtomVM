@@ -3317,37 +3317,55 @@ stack_pairs_far_aarch64() ->
         "  30:	f940faf9 	ldr	x25, [x23, #496]"
     >>.
 
-%% A frame is pushed before there is known to be room for it, for each size that is
-%% done inline. The only instructions between are the comparison with the heap pointer
-%% and the branch, and what it branches to starts with popping the frame, before the
-%% call of the primitive.
+%% A frame is pushed before there is known to be room for it. The only instructions
+%% between are the comparison with the heap pointer and the branch, and what it
+%% branches to starts with popping the frame, before the call of the primitive.
+%%
+%% The code depends on the size of the frame in one place only: from 500 y registers
+%% it calls the primitive, that pushes the frame (see inline_allocate/3 in jit.erl).
+%% Below, each instruction that has the size as an immediate is only one instruction:
+%% the first that does not fit is the sub of a frame of 511 y registers.
 allocate_pushes_first_test_() ->
-    AtomChunk = <<-2:32/signed, 16#40, "test", 16#10, "f">>,
-    {timeout, 60, fun() ->
-        [
-            begin
-                Need = <<(StackNeed bsr 8):3, 8:5, StackNeed>>,
-                Body =
-                    <<?OP_ALLOCATE, Need/binary, 0, ?OP_CALL, 0, 37, ?OP_DEALLOCATE, Need/binary,
-                        19>>,
-                <<InfoSize:32, _:InfoSize/binary, _:16#18c/binary, Code/binary>> = function_stream(
-                    jit_aarch64, Body, AtomChunk, <<>>
-                ),
-                Size = (StackNeed + 1) * 8,
-                Push = jit_aarch64_asm:sub(r23, r23, Size),
-                Compare = jit_aarch64_asm:cmp(r23, r22),
-                Store = jit_aarch64_asm:str(r30, {r23, Size - 8}),
-                <<Push:4/binary, Compare:4/binary, Branch:32/little, Store:4/binary, _/binary>> =
-                    Code,
-                %% b.lo
-                <<16#54, Offset:19/signed, 0:1, 3:4>> = <<Branch:32>>,
-                ?assert(Offset > 0),
-                Pop = jit_aarch64_asm:add(r23, r23, Size),
-                ?assertEqual(Pop, binary:part(Code, 8 + Offset * 4, 4))
-            end
-         || StackNeed <- lists:seq(0, 499)
+    [
+        {integer_to_list(StackNeed) ++ " y registers", fun() ->
+            Size = (StackNeed + 1) * 8,
+            Push = jit_aarch64_asm:sub(r23, r23, Size),
+            allocate_pushes_first(Where, Push, Size, allocate_code_aarch64(StackNeed))
+        end}
+     || {StackNeed, Where} <- [
+            % No y register: the frame only has the continuation pointer
+            {0, inline},
+            {1, inline},
+            % The limit, and what is next to it
+            {498, inline},
+            {499, inline},
+            {500, primitive},
+            {501, primitive},
+            % The size does not fit in one instruction
+            {1000, primitive}
         ]
-    end}.
+    ].
+
+allocate_code_aarch64(StackNeed) ->
+    AtomChunk = <<-2:32/signed, 16#40, "test", 16#10, "f">>,
+    Need = <<(StackNeed bsr 8):3, 8:5, StackNeed>>,
+    Body = <<?OP_ALLOCATE, Need/binary, 0, ?OP_CALL, 0, 37, ?OP_DEALLOCATE, Need/binary, 19>>,
+    <<InfoSize:32, _:InfoSize/binary, _:16#18c/binary, Code/binary>> = function_stream(
+        jit_aarch64, Body, AtomChunk, <<>>
+    ),
+    Code.
+
+allocate_pushes_first(inline, Push, Size, Code) ->
+    Compare = jit_aarch64_asm:cmp(r23, r22),
+    Store = jit_aarch64_asm:str(r30, {r23, Size - 8}),
+    <<Push:4/binary, Compare:4/binary, Branch:32/little, Store:4/binary, _/binary>> = Code,
+    %% b.lo
+    <<16#54, Offset:19/signed, 0:1, 3:4>> = <<Branch:32>>,
+    ?assert(Offset > 0),
+    Pop = jit_aarch64_asm:add(r23, r23, Size),
+    ?assertEqual(Pop, binary:part(Code, 8 + Offset * 4, 4));
+allocate_pushes_first(primitive, Push, _Size, Code) ->
+    ?assertEqual(nomatch, binary:match(Code, Push)).
 
 %% update_record {atom,Hint} 3 {x,0} {x,1} {list,[2,{x,2}]} and return. With the
 %% reuse hint, the word in the source is compared before a tuple is allocated.
