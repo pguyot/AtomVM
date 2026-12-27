@@ -625,6 +625,7 @@ struct Test tests[] = {
     TEST_CASE(test_is_not_equal),
     TEST_CASE(test_compact_terms),
     TEST_CASE(test_many_atoms),
+    TEST_CASE_ATOMVM_ONLY(test_malformed_operand, 0),
     TEST_CASE(test_extended_operand),
     TEST_CASE(test_has_map_fields),
     TEST_CASE(test_bs_create_bin_accum),

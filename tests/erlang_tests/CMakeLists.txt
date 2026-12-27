@@ -625,6 +625,14 @@ foreach(index RANGE 1 2099)
 endforeach()
 file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/test_many_atoms_data.hrl CONTENT "${many_atoms_clauses}.\n")
 compile_erlang(test_many_atoms DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/test_many_atoms_data.hrl)
+compile_erlang(malformed_operand_peer)
+add_custom_command(
+    OUTPUT malformed_operand_peer_data.hrl
+    COMMAND escript ${TO_HRL_PATH}/to_hrl.erl malformed_operand_peer.beam MALFORMED_OPERAND_PEER_DATA malformed_operand_peer_data.hrl
+    DEPENDS malformed_operand_peer.beam
+    COMMENT "Generating malformed_operand_peer_data.hrl"
+)
+compile_erlang(test_malformed_operand DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/malformed_operand_peer_data.hrl)
 compile_erlang(test_extended_operand)
 compile_assembler(test_extended_operand_asm)
 compile_erlang(test_has_map_fields)
@@ -1319,6 +1327,7 @@ set(erlang_test_beams
     test_is_not_equal_asm.beam
     test_compact_terms.beam
     test_many_atoms.beam
+    test_malformed_operand.beam
     test_extended_operand.beam
     test_extended_operand_asm.beam
     test_has_map_fields.beam
