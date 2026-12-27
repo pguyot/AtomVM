@@ -211,6 +211,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the size of generated code by 2.8% to 3.4%
 - JIT code now pops a stack frame without looking for heap fragments nor calling the runtime, on
   every backend
+- Improved performance of garbage collections, that copy terms with fewer instructions: `erlc` executes
+  4.7% less of them on aarch64 when it compiles the compiler
 - `ets:info/2` now raises `badarg` for an item it does not know, as OTP does, instead of
   answering `undefined`: that answer is reserved for a table that does not exist, and
   overloading it made a missing item indistinguishable from a missing table

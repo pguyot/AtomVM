@@ -55,7 +55,7 @@ static void memory_scan_and_copy(HeapFragment *old_fragment, term *mem_start, co
 static term memory_shallow_copy_term(HeapFragment *old_fragment, term t, term **new_heap, bool move);
 static inline bool memory_is_in_old_heap(const Heap *heap, const term *ptr);
 static term memory_shallow_copy_term_generational(HeapFragment *old_fragment, const Heap *heap, term t, term **new_young_heap, term **old_heap_ptr);
-static inline term memory_shallow_copy_term_impl(HeapFragment *old_fragment, const Heap *heap, term t, term **new_heap, term **old_heap_ptr, bool move, bool generational, bool promote_children);
+static MEMORY_ALWAYS_INLINE term memory_shallow_copy_term_impl(HeapFragment *old_fragment, const Heap *heap, term t, term **new_heap, term **old_heap_ptr, bool move, bool generational, bool promote_children);
 static enum MemoryGCResult memory_gc(Context *ctx, size_t new_size, size_t num_roots, term *roots);
 static enum MemoryGCResult memory_full_gc(Context *ctx, size_t new_size, size_t num_roots, term *roots);
 static enum MemoryGCResult memory_minor_gc(Context *ctx, size_t new_size, size_t num_roots, term *roots);
@@ -1200,6 +1200,13 @@ unsigned long memory_estimate_usage(term t)
 //
 // `generational` is a compile-time constant in both wrappers, so each
 // specialisation strips the unused branches.
+//
+// There is a single loop on words, instead of one for each kind of boxed term
+// that has terms, because the copy of a term is inlined: this is its only place.
+// It is not left to compilers, that decide from the size of everything around:
+// with the same source, some builds had it inlined and others had not, which was
+// more than 1% of the instructions of a program.
+
 // Record `cell` in the remembered set when it holds a pointer that is not
 // in the old generation: an old cell referencing the young to-space (a
 // moved-marker dereference of a term another path already copied young)
@@ -1224,182 +1231,123 @@ static inline void memory_remember_if_young(Context *remember_ctx, const Heap *h
     }
 }
 
-HOT_FUNC static inline void memory_scan_and_copy_impl(
+HOT_FUNC static MEMORY_ALWAYS_INLINE void memory_scan_and_copy_impl(
     HeapFragment *old_fragment, const Heap *heap,
     term *mem_start, const term *mem_end,
     term **new_heap_pos, term **old_heap_ptr,
     term *young_mso_list, term *old_mso_list, bool move, bool generational,
     bool promote_children, Context *remember_ctx)
 {
+    // In registers: a write to the heap cannot change them
+    term *new_heap = *new_heap_pos;
+    term *old_heap = generational ? *old_heap_ptr : NULL;
+
     term *ptr = mem_start;
-
     while (ptr < mem_end) {
-        term t = *ptr;
-        switch (t & TERM_PRIMARY_MASK) {
-            case TERM_PRIMARY_IMMED:
-                TRACE("Found immediate (%" TERM_X_FMT ")\n", t);
-                ptr++;
-                break;
-            case TERM_PRIMARY_CP: {
-                TRACE("Found boxed header (%" TERM_X_FMT ")\n", t);
+        term *cell = ptr++;
+        term t = *cell;
 
-                size_t arity = term_get_size_from_boxed_header(t);
-                switch (t & TERM_BOXED_TAG_MASK) {
-                    case TERM_BOXED_TUPLE: {
-                        TRACE("- Boxed is tuple (%" TERM_X_FMT "), arity: %i\n", t, (int) arity);
-
-                        for (size_t i = 1; i <= arity; i++) {
-                            TRACE("-- Elem: %" TERM_X_FMT "\n", ptr[i]);
-                            ptr[i] = memory_shallow_copy_term_impl(old_fragment, heap, ptr[i], new_heap_pos, old_heap_ptr, move, generational, promote_children);
-                            if (generational && remember_ctx != NULL) {
-                                memory_remember_if_young(remember_ctx, heap, &ptr[i]);
-                            }
-                        }
-                        break;
-                    }
-
-                    case TERM_BOXED_RECORD: {
-                        // ptr[1] is a raw RecordDef pointer (not a term); skip it.
-                        // ptr[2 .. arity] are field values (declaration order).
-                        TRACE("- Boxed is record, arity: %i\n", (int) arity);
-                        for (size_t i = 2; i <= arity; i++) {
-                            TRACE("-- Record field: %" TERM_X_FMT "\n", ptr[i]);
-                            ptr[i] = memory_shallow_copy_term_impl(old_fragment, heap, ptr[i], new_heap_pos, old_heap_ptr, move, generational, promote_children);
-                            if (generational && remember_ctx != NULL) {
-                                memory_remember_if_young(remember_ctx, heap, &ptr[i]);
-                            }
-                        }
-                        break;
-                    }
-
-                    case TERM_BOXED_BIN_MATCH_STATE: {
-                        TRACE("- Found bin match state.\n");
-                        ptr[1] = memory_shallow_copy_term_impl(old_fragment, heap, ptr[1], new_heap_pos, old_heap_ptr, move, generational, promote_children);
-                        if (generational && remember_ctx != NULL) {
-                            memory_remember_if_young(remember_ctx, heap, &ptr[1]);
-                        }
-                        break;
-                    }
-
-                    case TERM_BOXED_POSITIVE_INTEGER:
-                        TRACE("- Found boxed pos int.\n");
-                        break;
-
-                    case TERM_BOXED_NEGATIVE_INTEGER:
-                        TRACE("- Found boxed neg int.\n");
-                        break;
-
-                    case TERM_BOXED_REF:
-                        TRACE("- Found ref.\n");
-                        term ref = ((term) ptr) | TERM_PRIMARY_BOXED;
-                        if (term_is_resource_reference(ref)) {
-                            term *target_mso = (generational && memory_is_in_old_heap(heap, ptr)) ? old_mso_list : young_mso_list;
-                            *target_mso = term_list_init_prepend(ptr + REFERENCE_RESOURCE_CONS_OFFSET, ref, *target_mso);
-                            refc_binary_increment_refcount((struct RefcBinary *) term_resource_refc_binary_ptr(ref));
-                        }
-                        break;
-
-                    case TERM_BOXED_EXTERNAL_PID:
-                        TRACE("- Found external pid.\n");
-                        break;
-
-                    case TERM_BOXED_EXTERNAL_PORT:
-                        TRACE("- Found external port.\n");
-                        break;
-
-                    case TERM_BOXED_EXTERNAL_REF:
-                        TRACE("- Found external ref.\n");
-                        break;
-
-                    case TERM_BOXED_FUN: {
-                        TRACE("- Found fun, size: %i.\n", (int) arity);
-
-                        // first term is the boxed header, followed by module and fun index.
-
-                        for (size_t i = 3; i <= arity; i++) {
-                            TRACE("-- Frozen: %" TERM_X_FMT "\n", ptr[i]);
-                            ptr[i] = memory_shallow_copy_term_impl(old_fragment, heap, ptr[i], new_heap_pos, old_heap_ptr, move, generational, promote_children);
-                            if (generational && remember_ctx != NULL) {
-                                memory_remember_if_young(remember_ctx, heap, &ptr[i]);
-                            }
-                        }
-                        break;
-                    }
-
-                    case TERM_BOXED_FLOAT:
-                        TRACE("- Found float.\n");
-                        break;
-
-                    case TERM_BOXED_REFC_BINARY: {
-                        TRACE("- Found refc binary.\n");
-                        term ref = ((term) ptr) | TERM_PRIMARY_BOXED;
-                        if (!term_refc_binary_is_const(ref)) {
-                            term *target_mso = (generational && memory_is_in_old_heap(heap, ptr)) ? old_mso_list : young_mso_list;
-                            *target_mso = term_list_init_prepend(ptr + REFC_BINARY_CONS_OFFSET, ref, *target_mso);
-                            refc_binary_increment_refcount((struct RefcBinary *) term_refc_binary_ptr(ref));
-                        }
-                        break;
-                    }
-
-                    case TERM_BOXED_SUB_BINARY: {
-                        TRACE("- Found sub binary.\n");
-                        ptr[3] = memory_shallow_copy_term_impl(old_fragment, heap, ptr[3], new_heap_pos, old_heap_ptr, move, generational, promote_children);
-                        if (generational && remember_ctx != NULL) {
-                            memory_remember_if_young(remember_ctx, heap, &ptr[3]);
-                        }
-                        break;
-                    }
-
-                    case TERM_BOXED_HEAP_BINARY:
-                        TRACE("- Found binary.\n");
-                        break;
-
-                    case TERM_BOXED_MAP: {
-                        TRACE("- Found map.\n");
-                        size_t map_size = arity - 1;
-                        size_t keys_offset = term_get_map_keys_offset();
-                        size_t value_offset = term_get_map_value_offset();
-                        TRACE("-- Map keys: %" TERM_X_FMT "\n", ptr[keys_offset]);
-                        ptr[keys_offset] = memory_shallow_copy_term_impl(old_fragment, heap, ptr[keys_offset], new_heap_pos, old_heap_ptr, move, generational, promote_children);
-                        if (generational && remember_ctx != NULL) {
-                            memory_remember_if_young(remember_ctx, heap, &ptr[keys_offset]);
-                        }
-                        for (size_t i = value_offset; i < value_offset + map_size; ++i) {
-                            TRACE("-- Map Value: %" TERM_X_FMT "\n", ptr[i]);
-                            ptr[i] = memory_shallow_copy_term_impl(old_fragment, heap, ptr[i], new_heap_pos, old_heap_ptr, move, generational, promote_children);
-                            if (generational && remember_ctx != NULL) {
-                                memory_remember_if_young(remember_ctx, heap, &ptr[i]);
-                            }
-                        }
-                    } break;
-
-                    default:
-                        fprintf(stderr, "- Found unknown boxed type: %" TERM_X_FMT "\n", (t >> 2) & 0xF);
-                        AVM_ABORT();
-                }
-
-                ptr += arity + 1;
-                break;
-            }
-            case TERM_PRIMARY_LIST:
-                TRACE("Found nonempty list (%p)\n", (void *) t);
-                *ptr = memory_shallow_copy_term_impl(old_fragment, heap, t, new_heap_pos, old_heap_ptr, move, generational, promote_children);
-                if (generational && remember_ctx != NULL) {
-                    memory_remember_if_young(remember_ctx, heap, ptr);
-                }
-                ptr++;
-                break;
-            case TERM_PRIMARY_BOXED:
-                TRACE("Found boxed (%p)\n", (void *) t);
-                *ptr = memory_shallow_copy_term_impl(old_fragment, heap, t, new_heap_pos, old_heap_ptr, move, generational, promote_children);
-                if (generational && remember_ctx != NULL) {
-                    memory_remember_if_young(remember_ctx, heap, ptr);
-                }
-                ptr++;
-                break;
-            default:
-                UNREACHABLE();
+        if ((t & TERM_PRIMARY_MASK) == TERM_PRIMARY_IMMED) {
+            TRACE("Found immediate (%" TERM_X_FMT ")\n", t);
+            continue;
         }
+
+        if ((t & TERM_PRIMARY_MASK) == TERM_PRIMARY_CP) {
+            TRACE("Found boxed header (%" TERM_X_FMT ")\n", t);
+
+            // Skip the words that are not terms. The terms that follow them are
+            // the next ones that this loop reads.
+            size_t arity = term_get_size_from_boxed_header(t);
+            if (LIKELY((t & TERM_BOXED_TAG_MASK) == TERM_BOXED_TUPLE)) {
+                TRACE("- Boxed is tuple (%" TERM_X_FMT "), arity: %i\n", t, (int) arity);
+                continue;
+            }
+
+            switch (t & TERM_BOXED_TAG_MASK) {
+                case TERM_BOXED_MAP:
+                    // The keys, then the values
+                    TRACE("- Found map.\n");
+                    continue;
+
+                case TERM_BOXED_RECORD:
+                    // A pointer to the RecordDef, then the fields (declaration order)
+                    TRACE("- Boxed is record, arity: %i\n", (int) arity);
+                    ptr += 1;
+                    continue;
+
+                case TERM_BOXED_FUN:
+                    // The module and the index of the fun, then the frozen values
+                    TRACE("- Found fun, size: %i.\n", (int) arity);
+                    ptr += 2;
+                    continue;
+
+                case TERM_BOXED_SUB_BINARY:
+                    // The size and the offset, then the binary
+                    TRACE("- Found sub binary.\n");
+                    ptr += 2;
+                    continue;
+
+                case TERM_BOXED_BIN_MATCH_STATE:
+                    // The only one with words that are not terms after the term
+                    TRACE("- Found bin match state.\n");
+                    cell = ptr;
+                    t = *cell;
+                    ptr += arity;
+                    break;
+
+                case TERM_BOXED_REF: {
+                    TRACE("- Found ref.\n");
+                    term *boxed_value = cell;
+                    ptr += arity;
+                    term ref = ((term) boxed_value) | TERM_PRIMARY_BOXED;
+                    if (term_is_resource_reference(ref)) {
+                        term *target_mso = (generational && memory_is_in_old_heap(heap, boxed_value)) ? old_mso_list : young_mso_list;
+                        *target_mso = term_list_init_prepend(boxed_value + REFERENCE_RESOURCE_CONS_OFFSET, ref, *target_mso);
+                        refc_binary_increment_refcount((struct RefcBinary *) term_resource_refc_binary_ptr(ref));
+                    }
+                    continue;
+                }
+
+                case TERM_BOXED_REFC_BINARY: {
+                    TRACE("- Found refc binary.\n");
+                    term *boxed_value = cell;
+                    ptr += arity;
+                    term ref = ((term) boxed_value) | TERM_PRIMARY_BOXED;
+                    if (!term_refc_binary_is_const(ref)) {
+                        term *target_mso = (generational && memory_is_in_old_heap(heap, boxed_value)) ? old_mso_list : young_mso_list;
+                        *target_mso = term_list_init_prepend(boxed_value + REFC_BINARY_CONS_OFFSET, ref, *target_mso);
+                        refc_binary_increment_refcount((struct RefcBinary *) term_refc_binary_ptr(ref));
+                    }
+                    continue;
+                }
+
+                case TERM_BOXED_POSITIVE_INTEGER:
+                case TERM_BOXED_NEGATIVE_INTEGER:
+                case TERM_BOXED_FLOAT:
+                case TERM_BOXED_HEAP_BINARY:
+                case TERM_BOXED_EXTERNAL_PID:
+                case TERM_BOXED_EXTERNAL_PORT:
+                case TERM_BOXED_EXTERNAL_REF:
+                    TRACE("- Found a boxed term without terms.\n");
+                    ptr += arity;
+                    continue;
+
+                default:
+                    fprintf(stderr, "- Found unknown boxed type: %" TERM_X_FMT "\n", (t >> 2) & 0xF);
+                    AVM_ABORT();
+            }
+        }
+
+        TRACE("Found nonempty list or boxed (%p)\n", (void *) t);
+        *cell = memory_shallow_copy_term_impl(old_fragment, heap, t, &new_heap, &old_heap, move, generational, promote_children);
+        if (generational && remember_ctx != NULL) {
+            memory_remember_if_young(remember_ctx, heap, cell);
+        }
+    }
+
+    *new_heap_pos = new_heap;
+    if (generational) {
+        *old_heap_ptr = old_heap;
     }
 }
 
@@ -1562,7 +1510,7 @@ HOT_FUNC static inline bool memory_is_in_old_heap(const Heap *heap, const term *
 // `generational` is a compile-time constant in both wrappers, so each
 // specialisation dead-code-eliminates the other path: no runtime overhead and
 // a single source of truth for the empty-tuple and moved-marker protocols.
-HOT_FUNC static inline term memory_shallow_copy_term_impl(
+HOT_FUNC static MEMORY_ALWAYS_INLINE term memory_shallow_copy_term_impl(
     HeapFragment *old_fragment, const Heap *heap, term t,
     term **new_heap, term **old_heap_ptr, bool move, bool generational, bool promote_children)
 {
@@ -1592,7 +1540,7 @@ HOT_FUNC static inline term memory_shallow_copy_term_impl(
                 return memory_dereference_moved_marker(boxed_value);
             }
 
-            int boxed_size = term_boxed_size(t) + 1;
+            size_t boxed_size = term_boxed_size(t) + 1;
 
             // It must be an empty tuple, so we are not going to use moved markers.
             // Empty tuples memory is too small to store moved markers.
@@ -1604,7 +1552,7 @@ HOT_FUNC static inline term memory_shallow_copy_term_impl(
 
             term *dest;
             if (generational && *old_heap_ptr != NULL
-                && (size_t) (heap->old_heap_end - *old_heap_ptr) >= (size_t) boxed_size
+                && (size_t) (heap->old_heap_end - *old_heap_ptr) >= boxed_size
                 && (promote_children
                     || memory_pointer_in_range(boxed_value, heap->heap_start, heap->high_water_mark)
                     || !memory_pointer_in_range(boxed_value, old_fragment->storage, old_fragment->heap_end))) {
@@ -1625,9 +1573,14 @@ HOT_FUNC static inline term memory_shallow_copy_term_impl(
                 *new_heap += boxed_size;
             }
 
-            for (int i = 0; i < boxed_size; i++) {
+#ifdef __OPTIMIZE_SIZE__
+            // Not memcpy, that copies bytes in the small versions of C libraries
+            for (size_t i = 0; i < boxed_size; i++) {
                 dest[i] = boxed_value[i];
             }
+#else
+            memory_copy_words(dest, boxed_value, boxed_size);
+#endif
 
             term new_term = ((term) dest) | TERM_PRIMARY_BOXED;
 

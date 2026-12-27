@@ -25,6 +25,7 @@
 
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #ifdef DEBUG_HEAP_ALLOC
 #include <stdio.h>
 #endif
@@ -251,6 +252,44 @@ static inline MALLOC_LIKE term *memory_heap_alloc(Heap *heap, size_t size)
 static inline void memory_heap_trim(Heap *heap, size_t size)
 {
     heap->heap_ptr -= size;
+}
+
+// For the few functions that are worth a copy in each place that calls them,
+// unless size matters more than speed.
+#ifdef __OPTIMIZE_SIZE__
+#define MEMORY_ALWAYS_INLINE inline
+#else
+#define MEMORY_ALWAYS_INLINE inline __attribute__((always_inline))
+#endif
+
+/**
+ * @brief copies words from a term to another one
+ *
+ * @details same as \c memcpy, without a call for up to 8 words, which is what almost all terms have.
+ * @param dest where words are copied, that must not overlap \c src
+ * @param src the words to copy
+ * @param count number of words, that can be 0
+ */
+static MEMORY_ALWAYS_INLINE void memory_copy_words(term *dest, const term *src, size_t count)
+{
+#ifndef __OPTIMIZE_SIZE__
+    if (LIKELY(count <= 8)) {
+        // A memcpy of a constant size is not a call. Copy two words from each
+        // end, then the next two: they overlap if there are less than 4, or 8.
+        if (count >= 2) {
+            memcpy(dest, src, 2 * sizeof(term));
+            memcpy(dest + count - 2, src + count - 2, 2 * sizeof(term));
+            if (count > 4) {
+                memcpy(dest + 2, src + 2, 2 * sizeof(term));
+                memcpy(dest + count - 4, src + count - 4, 2 * sizeof(term));
+            }
+        } else if (count == 1) {
+            dest[0] = src[0];
+        }
+        return;
+    }
+#endif
+    memcpy(dest, src, count * sizeof(term));
 }
 
 /**
