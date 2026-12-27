@@ -591,7 +591,7 @@ term context_process_alias_message_signal(Context *ctx, struct TermSignal *signa
     return message;
 }
 
-void context_process_code_server_resume_signal(Context *ctx)
+bool context_process_code_server_resume_signal(Context *ctx)
 {
 #ifndef AVM_NO_JIT
     // jit_trap_and_load stores the label in saved_function_ptr
@@ -609,6 +609,12 @@ void context_process_code_server_resume_signal(Context *ctx)
         ctx->saved_ip = module->labels[label];
     }
 #else
+    if (UNLIKELY(module->native_code == NULL)) {
+        // The code server compiled another module, that replaced this one. The
+        // label is one of this module: it means nothing in the other one.
+        context_update_flags(ctx, ~Trap, NoFlags);
+        return false;
+    }
 #ifdef JIT_JUMPTABLE_IS_DATA
     ctx->saved_function_ptr = (NativeContinuation) (label + 1);
 #else
@@ -621,6 +627,7 @@ void context_process_code_server_resume_signal(Context *ctx)
     }
 #endif
     context_update_flags(ctx, ~Trap, NoFlags);
+    return true;
 }
 
 void context_update_flags(Context *ctx, int mask, int value) CLANG_THREAD_SANITIZE_SAFE

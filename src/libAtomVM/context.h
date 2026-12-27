@@ -514,9 +514,16 @@ term context_process_alias_message_signal(Context *ctx, struct TermSignal *signa
 /**
  * @brief Resume execution after module has been loaded
  *
+ * @details The code server compiles the module that currently has this name. It is
+ * not the one that the process waits for if `code:load_binary/3` has replaced it:
+ * this one still has no native code, and never will.
+ *
  * @param ctx the context being executed
+ * @return true if the process continues at the function it called, false if this
+ * function has no code to run: the caller has to raise undef. In both cases the
+ * process is no longer trapped.
  */
-void context_process_code_server_resume_signal(Context *ctx);
+bool context_process_code_server_resume_signal(Context *ctx);
 
 /**
  * @brief Check a process information key.

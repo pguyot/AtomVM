@@ -899,8 +899,12 @@ static void destroy_extended_registers(Context *ctx, unsigned int live)
                     break;                                                                      \
                 }                                                                               \
                 case CodeServerResumeSignal: {                                                  \
-                    context_process_code_server_resume_signal(ctx);                             \
-                    RESUME();                                                                   \
+                    if (UNLIKELY(!context_process_code_server_resume_signal(ctx))) {            \
+                        SET_ERROR(UNDEF_ATOM);                                                  \
+                        handle_error = true;                                                    \
+                    } else {                                                                    \
+                        RESUME();                                                               \
+                    }                                                                           \
                     break;                                                                      \
                 }                                                                               \
                 case AliasMessageSignal:                                                        \

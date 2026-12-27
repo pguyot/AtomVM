@@ -42,6 +42,8 @@ set(ERLANG_MODULES
     test_net
     test_net_kernel
     test_os
+    test_replaced_callee
+    test_replaced_module
     test_serial_dist
     test_serial_dist_socat
     test_serial_dist_socat_peer
