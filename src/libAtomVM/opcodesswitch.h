@@ -280,186 +280,74 @@ static void destroy_extended_registers(Context *ctx, unsigned int live)
 #define T_DEST_REG_GC_SAFE(dreg_gc_safe) \
     (has_x_reg_flag((dreg).base) ? 'x' : 'y'), ((dreg).index)
 
-#define DECODE_COMPACT_TERM(dest_term, decode_pc)                                                                       \
-{                                                                                                                       \
-    uint8_t first_byte = *(decode_pc)++;                                                                                \
-    switch (first_byte & 0xF) {                                                                                         \
-        case COMPACT_LARGE_LITERAL:                                                                                     \
-        case COMPACT_LITERAL:                                                                                           \
-            switch (((first_byte) >> 3) & 0x3) {                                                                        \
-                case 0:                                                                                                 \
-                case 2:                                                                                                 \
-                    dest_term = term_from_int4(first_byte >> 4);                                                        \
-                    break;                                                                                              \
-                                                                                                                        \
-                case 1:                                                                                                 \
-                    dest_term = term_from_int(((first_byte & 0xE0) << 3) | *(decode_pc)++);                             \
-                    break;                                                                                              \
-                                                                                                                        \
-                case 3: {                                                                                               \
-                    uint8_t sz = (first_byte >> 5) + 2;                                                                 \
-                    avm_int_t val = 0;                                                                                  \
-                    for (uint8_t vi = 0; vi < sz; vi++) {                                                               \
-                        val <<= 8;                                                                                      \
-                        val |= *(decode_pc)++;                                                                          \
-                    }                                                                                                   \
-                    dest_term = term_from_int(val);                                                                     \
-                    break;                                                                                              \
-                }                                                                                                       \
-                default: UNREACHABLE(); /* help gcc 8.4 */                                                              \
-            }                                                                                                           \
-            break;                                                                                                      \
-                                                                                                                        \
-        case COMPACT_INTEGER:                                                                                           \
-            dest_term = term_from_int4(first_byte >> 4);                                                                \
-            break;                                                                                                      \
-                                                                                                                        \
-        case COMPACT_ATOM:                                                                                              \
-            if (first_byte == COMPACT_ATOM) {                                                                           \
-                dest_term = term_nil();                                                                                 \
-            } else {                                                                                                    \
-                dest_term = module_get_atom_term_by_id(mod, first_byte >> 4);                                           \
-            }                                                                                                           \
-            break;                                                                                                      \
-                                                                                                                        \
-        case COMPACT_XREG:                                                                                              \
-            dest_term = x_regs[first_byte >> 4];                                                                        \
-            break;                                                                                                      \
-                                                                                                                        \
-        case COMPACT_YREG:                                                                                              \
-            dest_term = ctx->e[first_byte >> 4];                                                                        \
-            break;                                                                                                      \
-                                                                                                                        \
-        case COMPACT_EXTENDED:                                                                                          \
-            switch (first_byte) {                                                                                       \
-                case COMPACT_EXTENDED_LITERAL: {                                                                        \
-                    uint8_t first_extended_byte = *(decode_pc)++;                                                       \
-                    switch (((first_extended_byte) >> 3) & 0x3) {                                                       \
-                        case 0:                                                                                         \
-                        case 2:                                                                                         \
-                            dest_term = module_load_literal(mod, first_extended_byte >> 4, ctx);                        \
-                            break;                                                                                      \
-                        case 1: {                                                                                       \
-                            uint8_t byte_1 = *(decode_pc)++;                                                            \
-                            uint16_t index = (((uint16_t) first_extended_byte & 0xE0) << 3) | byte_1;                   \
-                            dest_term = module_load_literal(mod, index, ctx);                                           \
-                            break;                                                                                      \
-                        }                                                                                               \
-                        case 3: {                                                                                       \
-                            uint8_t sz = (first_extended_byte >> 5) + 2;                                                \
-                            avm_int_t val = 0;                                                                          \
-                            for (uint8_t vi = 0; vi < sz; vi++) {                                                       \
-                                val <<= 8;                                                                              \
-                                val |= *(decode_pc)++;                                                                  \
-                            }                                                                                           \
-                            dest_term = module_load_literal(mod, val, ctx);                                             \
-                            break;                                                                                      \
-                        }                                                                                               \
-                        default: UNREACHABLE(); /* help gcc 8.4 */                                                      \
-                    }                                                                                                   \
-                    if (UNLIKELY(term_is_invalid_term(dest_term))) {                                                    \
-                        RAISE_ERROR(OUT_OF_MEMORY_ATOM);                                                                \
-                    }                                                                                                   \
-                                                                                                                        \
-                    break;                                                                                              \
-                }                                                                                                       \
-                case COMPACT_EXTENDED_TYPED_REGISTER: {                                                                 \
-                    uint8_t reg_byte = *(decode_pc)++;                                                                  \
-                    switch (reg_byte & 0x0F) {                                                                          \
-                        case COMPACT_XREG:                                                                              \
-                            dest_term = x_regs[reg_byte >> 4];                                                          \
-                            break;                                                                                      \
-                        case COMPACT_YREG:                                                                              \
-                            dest_term = ctx->e[reg_byte >> 4];                                                          \
-                            break;                                                                                      \
-                        case COMPACT_LARGE_XREG:                                                                        \
-                            if (LIKELY((reg_byte & COMPACT_LARGE_IMM_MASK) == COMPACT_11BITS_VALUE)) {                  \
-                                unsigned int reg_index = (((reg_byte & 0xE0) << 3) | *(decode_pc)++);                   \
-                                dreg_t ext_reg = extended_register_ptr(ctx, reg_index);                                 \
-                                if (IS_NULL_PTR(ext_reg)) {                                                             \
-                                    RAISE_ERROR(OUT_OF_MEMORY_ATOM);                                                    \
-                                }                                                                                       \
-                                dest_term = *ext_reg;                                                                   \
-                            } else {                                                                                    \
-                                VM_ABORT();                                                                             \
-                            }                                                                                           \
-                            break;                                                                                      \
-                        case COMPACT_LARGE_YREG:                                                                        \
-                            if (LIKELY((reg_byte & COMPACT_LARGE_IMM_MASK) == COMPACT_11BITS_VALUE)) {                  \
-                                dest_term = ctx->e[((reg_byte & 0xE0) << 3) | *(decode_pc)++];                          \
-                            } else {                                                                                    \
-                                VM_ABORT();                                                                             \
-                            }                                                                                           \
-                            break;                                                                                      \
-                        default:                                                                                        \
-                            VM_ABORT();                                                                                 \
-                    }                                                                                                   \
-                    int type_index;                                                                                     \
-                    DECODE_LITERAL(type_index, decode_pc)                                                               \
-                    break;                                                                                              \
-                }                                                                                                       \
-                default:                                                                                                \
-                    VM_ABORT();                                                                                         \
-                    break;                                                                                              \
-            }                                                                                                           \
-            break;                                                                                                      \
-                                                                                                                        \
-        case COMPACT_LARGE_ATOM:                                                                                        \
-            switch (first_byte & COMPACT_LARGE_IMM_MASK) {                                                              \
-                case COMPACT_11BITS_VALUE:                                                                              \
-                    dest_term = module_get_atom_term_by_id(mod, ((first_byte & 0xE0) << 3) | *(decode_pc)++);           \
-                    break;                                                                                              \
-                                                                                                                        \
-                default:                                                                                                \
-                    VM_ABORT();                                                                                         \
-                    break;                                                                                              \
-            }                                                                                                           \
-            break;                                                                                                      \
-                                                                                                                        \
-        case COMPACT_LARGE_INTEGER:                                                                                     \
-            switch (first_byte & COMPACT_LARGE_IMM_MASK) {                                                              \
-                case COMPACT_11BITS_VALUE:                                                                              \
-                    dest_term = term_from_int11(((first_byte & 0xE0) << 3) | *(decode_pc)++);                           \
-                    break;                                                                                              \
-                                                                                                                        \
-                case COMPACT_NBITS_VALUE: {                                                                             \
-                    size_t num_bytes = (first_byte >> 5) + 2;                                                           \
-                    dest_term = large_integer_to_term(ctx, num_bytes, &decode_pc);                                      \
-                    if (UNLIKELY(term_is_invalid_term(dest_term))) {                                                    \
-                        HANDLE_ERROR();                                                                                 \
-                    }                                                                                                   \
-                    break;                                                                                              \
-                }                                                                                                       \
-                default:                                                                                                \
-                    VM_ABORT();                                                                                         \
-                    break;                                                                                              \
-            }                                                                                                           \
-            break;                                                                                                      \
-                                                                                                                        \
-        case COMPACT_LARGE_XREG:                                                                                        \
-            if (LIKELY((first_byte & COMPACT_LARGE_IMM_MASK) == COMPACT_11BITS_VALUE)) {                                \
-                unsigned int reg_index = (((first_byte & 0xE0) << 3) | *(decode_pc)++);                                 \
-                dreg_t ext_reg = extended_register_ptr(ctx, reg_index);                                                 \
-                if (IS_NULL_PTR(ext_reg)) {                                                                             \
-                    RAISE_ERROR(OUT_OF_MEMORY_ATOM);                                                                    \
-                }                                                                                                       \
-                dest_term = *ext_reg;                                                                                   \
-            } else {                                                                                                    \
-                VM_ABORT();                                                                                             \
-            }                                                                                                           \
-            break;                                                                                                      \
-                                                                                                                        \
-        case COMPACT_LARGE_YREG:                                                                                        \
-            if (LIKELY((first_byte & COMPACT_LARGE_IMM_MASK) == COMPACT_11BITS_VALUE)) {                                \
-                dest_term = ctx->e[((first_byte & 0xE0) << 3) | *(decode_pc)++];                                        \
-            } else {                                                                                                    \
-                VM_ABORT();                                                                                             \
-            }                                                                                                           \
-            break;                                                                                                      \
-                                                                                                                        \
-        default:                                                                                                        \
-            VM_ABORT();                                                                                                 \
-    }                                                                                                                   \
+// This macro is used in more than 130 places, so it only decodes the frequent forms of a compact
+// term, which leave with continue. The other ones leave the switch, and a function decodes them.
+// The interpreter loop has to be smaller than 128 KiB for the assembler of Xtensa.
+#define DECODE_COMPACT_TERM(dest_term, decode_pc)                                                                      \
+{                                                                                                                      \
+    do {                                                                                                               \
+        uint8_t first_byte = *(decode_pc)++;                                                                           \
+        switch (first_byte & 0xF) {                                                                                    \
+            case COMPACT_LITERAL:                                                                                      \
+            case COMPACT_INTEGER:                                                                                      \
+                dest_term = term_from_int4(first_byte >> 4);                                                           \
+                continue;                                                                                              \
+                                                                                                                       \
+            case COMPACT_ATOM:                                                                                         \
+                if (first_byte == COMPACT_ATOM) {                                                                      \
+                    dest_term = term_nil();                                                                            \
+                } else {                                                                                               \
+                    dest_term = module_get_atom_term_by_id(mod, first_byte >> 4);                                      \
+                }                                                                                                      \
+                continue;                                                                                              \
+                                                                                                                       \
+            case COMPACT_XREG:                                                                                         \
+                dest_term = x_regs[first_byte >> 4];                                                                   \
+                continue;                                                                                              \
+                                                                                                                       \
+            case COMPACT_YREG:                                                                                         \
+                dest_term = ctx->e[first_byte >> 4];                                                                   \
+                continue;                                                                                              \
+                                                                                                                       \
+            case COMPACT_LARGE_ATOM:                                                                                   \
+                if (LIKELY((first_byte & COMPACT_LARGE_IMM_MASK) == COMPACT_11BITS_VALUE)) {                           \
+                    dest_term = module_get_atom_term_by_id(mod, ((first_byte & 0xE0) << 3) | *(decode_pc)++);          \
+                    continue;                                                                                          \
+                }                                                                                                      \
+                break;                                                                                                 \
+                                                                                                                       \
+            case COMPACT_LARGE_INTEGER:                                                                                \
+                if ((first_byte & COMPACT_LARGE_IMM_MASK) == COMPACT_11BITS_VALUE) {                                   \
+                    dest_term = term_from_int11(((first_byte & 0xE0) << 3) | *(decode_pc)++);                          \
+                    continue;                                                                                          \
+                }                                                                                                      \
+                break;                                                                                                 \
+                                                                                                                       \
+            case COMPACT_EXTENDED:                                                                                     \
+                if (first_byte == COMPACT_EXTENDED_TYPED_REGISTER) {                                                   \
+                    uint8_t reg_byte = (decode_pc)[0];                                                                 \
+                    uint8_t reg_type = reg_byte & 0xF;                                                                 \
+                    /* index of the type: 1 byte, 2 bytes if bit 3 is set, or more if bit 4 is also set */             \
+                    uint8_t type_byte = (decode_pc)[1];                                                                \
+                    if (LIKELY((reg_type == COMPACT_XREG || reg_type == COMPACT_YREG)                                  \
+                            && (type_byte & 0x18) != 0x18)) {                                                          \
+                        dest_term = (reg_type == COMPACT_XREG ? x_regs : ctx->e)[reg_byte >> 4];                       \
+                        decode_pc += 2 + ((type_byte >> 3) & 1);                                                       \
+                        continue;                                                                                      \
+                    }                                                                                                  \
+                }                                                                                                      \
+                break;                                                                                                 \
+                                                                                                                       \
+            default:                                                                                                   \
+                break;                                                                                                 \
+        }                                                                                                              \
+        struct DecodedTerm decoded = decode_long_compact_term(ctx, mod, (decode_pc) - 1);                              \
+        if (UNLIKELY(IS_NULL_PTR(decoded.next_pc))) {                                                                  \
+            goto handle_decoding_error;                                                                                \
+        }                                                                                                              \
+        dest_term = decoded.value;                                                                                     \
+        decode_pc = decoded.next_pc;                                                                                   \
+    } while (0);                                                                                                       \
 }
 
 #define READ_DEST_REGISTER(dreg) *(dreg)
@@ -1557,7 +1445,100 @@ static term large_integer_to_term(Context *ctx, int num_bytes, const uint8_t **e
     }
 }
 
+struct DecodedTerm
+{
+    term value;
+    const uint8_t *next_pc;
+};
 
+/**
+ * @brief Decode a compact term, for the forms that DECODE_COMPACT_TERM does not decode itself
+ *
+ * @param ctx   the current context
+ * @param mod   the module of the code
+ * @param pc    address of the compact term
+ * @return the term and the address that follows it. The address is \c NULL if there is an error: the
+ * exception is set, except for its stacktrace.
+ */
+static NOINLINE struct DecodedTerm decode_long_compact_term(Context *ctx, Module *mod, const uint8_t *pc)
+{
+    term value;
+    uint8_t first_byte = *pc;
+    uint8_t type = first_byte & 0xF;
+
+    if (type == COMPACT_LARGE_LITERAL) {
+        avm_int_t literal;
+        DECODE_LITERAL(literal, pc);
+        return (struct DecodedTerm){ .value = term_from_int(literal), .next_pc = pc };
+    }
+
+    pc++;
+
+    if (first_byte == COMPACT_EXTENDED_LITERAL) {
+        uint32_t index;
+        DECODE_LITERAL(index, pc);
+        value = module_load_literal(mod, index, ctx);
+        if (UNLIKELY(term_is_invalid_term(value))) {
+            goto out_of_memory;
+        }
+        return (struct DecodedTerm){ .value = value, .next_pc = pc };
+    }
+
+    if (type == COMPACT_LARGE_INTEGER && (first_byte & COMPACT_LARGE_IMM_MASK) == COMPACT_NBITS_VALUE) {
+        value = large_integer_to_term(ctx, (first_byte >> 5) + 2, &pc);
+        if (UNLIKELY(term_is_invalid_term(value))) {
+            goto error;
+        }
+        return (struct DecodedTerm){ .value = value, .next_pc = pc };
+    }
+
+    // What is left is a register, that can have a type
+    bool is_typed = first_byte == COMPACT_EXTENDED_TYPED_REGISTER;
+    uint8_t reg_byte = is_typed ? *pc++ : first_byte;
+    uint8_t reg_type = reg_byte & 0xF;
+    unsigned int reg_index = reg_byte >> 4;
+    if (reg_type == COMPACT_LARGE_XREG || reg_type == COMPACT_LARGE_YREG) {
+        if (UNLIKELY((reg_byte & COMPACT_LARGE_IMM_MASK) != COMPACT_11BITS_VALUE)) {
+            goto vm_abort;
+        }
+        reg_index = ((reg_byte & 0xE0) << 3) | *pc++;
+    }
+    switch (reg_type) {
+        case COMPACT_XREG:
+            value = ctx->x[reg_index];
+            break;
+        case COMPACT_LARGE_XREG: {
+            dreg_t ext_reg = extended_register_ptr(ctx, reg_index);
+            if (IS_NULL_PTR(ext_reg)) {
+                goto out_of_memory;
+            }
+            value = *ext_reg;
+            break;
+        }
+        case COMPACT_YREG:
+        case COMPACT_LARGE_YREG:
+            value = ctx->e[reg_index];
+            break;
+        default:
+            goto vm_abort;
+    }
+    if (is_typed) {
+        uint32_t type_index;
+        DECODE_LITERAL(type_index, pc);
+        UNUSED(type_index);
+    }
+    return (struct DecodedTerm){ .value = value, .next_pc = pc };
+
+vm_abort:
+    context_set_exception_class(ctx, ERROR_ATOM);
+    ctx->exception_reason = VM_ABORT_ATOM;
+    goto error;
+out_of_memory:
+    context_set_exception_class(ctx, ERROR_ATOM);
+    ctx->exception_reason = OUT_OF_MEMORY_ATOM;
+error:
+    return (struct DecodedTerm){ .value = term_invalid_term(), .next_pc = NULL };
+}
 
 #if MAXIMUM_OTP_COMPILER_VERSION >= 30
 // Advance past an operand that is an atom, [] or an extended literal without
@@ -1910,6 +1891,8 @@ schedule_in:
 #else
         native_pc = ctx->saved_function_ptr;
 #endif
+        // Only emulated code has a pc
+        pc = NULL;
     }
 #endif
 
@@ -7483,6 +7466,10 @@ schedule_in:
 #endif
 
 #ifndef AVM_NO_EMU
+    // decode_long_compact_term set the exception
+    handle_decoding_error:
+        HANDLE_ERROR();
+
     do_abort:
         context_set_exception_class(ctx, ERROR_ATOM);
         ctx->exception_reason = VM_ABORT_ATOM;

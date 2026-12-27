@@ -247,6 +247,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   example the one of `maps:keys/1` and `ets:tab2list/1`, no longer depends on how many atoms were
   created before the ones they contain. On 32-bit systems it still does, so the order can differ
   between 32-bit and 64-bit systems
+- Reduced the size of emulated code: the firmware is about 70 KB smaller on ESP32 and ESP32-C3, and
+  60 KB on RP2040 and RP2350
 
 ### Removed
 - Removed support for BEAM files compiled by OTP 26 with the `no_init_yregs`, `no_make_fun3`,
@@ -565,6 +567,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed a crash of `code_server:code_chunk/1` with a precompiled module: it now raises `badarg`
 - Fixed the JIT compiler failing on functions with 255 y registers or more on arm32 and 64-bit
   RISC-V, and 510 or more on 32-bit RISC-V
+- Fixed the ESP32 build, that could fail in `context.c` with `operand 1 of 'j' has out of range value`
+  after unrelated changes or with another version of the toolchain
 
 ## [0.7.0-beta.0] - 2026-09-28
 

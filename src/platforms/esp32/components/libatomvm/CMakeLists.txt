@@ -51,11 +51,12 @@ avm_get_system_architecture_string(AVM_SYSTEM_ARCHITECTURE_STRING PLATFORM_OS es
 
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../../../libAtomVM" "libAtomVM")
 
-# The interpreter loop in context.c spans more than the 128KB reach of the
-# Xtensa j instruction, and GCC merges every jump to the abort path into a
-# single block, so the assembler fails with "operand 1 of 'j' has out of range
-# value" depending on how large the loop happens to be. Let it relax such
-# jumps through literal pools it creates itself.
+# Let the assembler relax the jumps that are longer than the 128 KiB reach of the
+# Xtensa j instruction, through literal pools it creates itself. This is not
+# enough for a function that is larger than that, and the largest one is the
+# interpreter loop in context.c: the assembler may fail with "operand 1 of 'j'
+# has out of range value" for a conditional branch that goes back that far, as
+# it checks the range of the j that it adds from an address before this j.
 if (CONFIG_IDF_TARGET_ARCH_XTENSA)
     target_compile_options(libAtomVM PRIVATE -mauto-litpools)
 endif()

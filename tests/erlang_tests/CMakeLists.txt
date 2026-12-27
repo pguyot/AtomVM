@@ -617,6 +617,7 @@ compile_erlang(bs_get_float_dynamic_size)
 compile_erlang(bs_get_float_gc)
 compile_erlang(test_is_not_equal)
 compile_assembler(test_is_not_equal_asm)
+compile_erlang(test_compact_terms)
 compile_erlang(test_extended_operand)
 compile_assembler(test_extended_operand_asm)
 compile_erlang(test_has_map_fields)
@@ -1309,6 +1310,7 @@ set(erlang_test_beams
     bs_get_float_gc.beam
     test_is_not_equal.beam
     test_is_not_equal_asm.beam
+    test_compact_terms.beam
     test_extended_operand.beam
     test_extended_operand_asm.beam
     test_has_map_fields.beam
