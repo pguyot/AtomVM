@@ -1869,25 +1869,25 @@ Module *module_new_from_iff_binary(GlobalContext *global, const void *iff_binary
         NativeCodeChunk *native_code = (NativeCodeChunk *) (beam_file + offsets[AVMN]);
         // Check compatibility
         if (ENDIAN_SWAP_16(native_code->version) != JIT_FORMAT_VERSION) {
-            fprintf(stderr, "Unknown native code chunk version (%d)\n", ENDIAN_SWAP_16(native_code->version));
+            fprintf(stderr, "Unknown native code chunk version (%d), this VM expects version %d\n", ENDIAN_SWAP_16(native_code->version), JIT_FORMAT_VERSION);
         } else if (UNLIKELY(!module_check_native_code_counts(mod, native_code, global))) {
             // Native code would read other constants than the ones it needs
         } else {
-            for (int arch_index = 0; arch_index < ENDIAN_SWAP_16(native_code->architectures_count); arch_index++) {
-                uint16_t runtime_variant = JIT_VARIANT_PIC;
+            uint16_t runtime_variant = JIT_VARIANT_PIC;
 #ifdef AVM_USE_SINGLE_PRECISION
-                runtime_variant |= JIT_VARIANT_FLOAT32;
+            runtime_variant |= JIT_VARIANT_FLOAT32;
 #endif
 #ifdef AVM_JIT_THUMB2
-                runtime_variant |= JIT_VARIANT_THUMB2;
+            runtime_variant |= JIT_VARIANT_THUMB2;
 #endif
 #ifdef AVM_JIT_RELOC
-                runtime_variant |= JIT_VARIANT_RELOC;
+            runtime_variant |= JIT_VARIANT_RELOC;
 #endif
 #if JIT_ARCH_TARGET == JIT_ARCH_X86_64
-                runtime_variant |= JIT_VARIANT_DIRECT_CALL;
+            runtime_variant |= JIT_VARIANT_DIRECT_CALL;
 #endif
-                runtime_variant |= JIT_VARIANT_X_REGS;
+            runtime_variant |= JIT_VARIANT_X_REGS;
+            for (int arch_index = 0; arch_index < ENDIAN_SWAP_16(native_code->architectures_count); arch_index++) {
                 if (ENDIAN_SWAP_16(native_code->architectures[arch_index].architecture) == JIT_ARCH_TARGET && ENDIAN_SWAP_16(native_code->architectures[arch_index].variant) == runtime_variant) {
                     size_t arch_offset = ENDIAN_SWAP_32(native_code->architectures[arch_index].offset);
                     size_t arch_code_size;
@@ -1958,7 +1958,15 @@ Module *module_new_from_iff_binary(GlobalContext *global, const void *iff_binary
                 }
             }
             if (mod->native_code == NULL) {
-                fprintf(stderr, "Native code chunk found but no compatible architecture or variant found\n");
+                // See JIT_ARCH_* and JIT_VARIANT_* in jit.h
+                fprintf(stderr, "Native code chunk found but no compatible architecture or variant found: this VM expects architecture %d variant %d, the chunk has",
+                    JIT_ARCH_TARGET, runtime_variant);
+                for (int arch_index = 0; arch_index < ENDIAN_SWAP_16(native_code->architectures_count); arch_index++) {
+                    fprintf(stderr, "%s architecture %d variant %d", arch_index == 0 ? "" : ",",
+                        ENDIAN_SWAP_16(native_code->architectures[arch_index].architecture),
+                        ENDIAN_SWAP_16(native_code->architectures[arch_index].variant));
+                }
+                fprintf(stderr, "\n");
             }
         }
     } else {
