@@ -863,8 +863,12 @@ static void destroy_extended_registers(Context *ctx, unsigned int live)
                 case CodeServerResumeSignal: {                                                  \
                     struct ImmediateSignal *resume_signal                                       \
                         = CONTAINER_OF(signal_message, struct ImmediateSignal, base);           \
-                    if (context_process_code_server_resume_signal(ctx, resume_signal->immediate)) { \
+                    enum CodeServerResumeResult resume_result                                   \
+                        = context_process_code_server_resume_signal(ctx, resume_signal->immediate); \
+                    if (resume_result == CodeServerResumeOk) {                                  \
                         RESUME();                                                               \
+                    } else if (resume_result == CodeServerResumeUndef) {                        \
+                        signal_error = UNDEF_ATOM;                                              \
                     }                                                                           \
                     break;                                                                      \
                 }                                                                               \

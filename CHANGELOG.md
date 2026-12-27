@@ -581,6 +581,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed a crash on 32-bit ARM Linux when code is compiled at run time: a process that is spawned with
   the name of a function of a module that is not compiled yet, and returns from this function, jumped
   to address 0
+- Fixed a crash when code is compiled at run time and `code:load_binary/3` replaces a module that is
+  not compiled yet: processes that call the replaced version, or wait for it, now get `undef`
 - Fixed a memory corruption in `erlang:processes/0`, and so in `erlang:registered/0`, when other
   schedulers spawn processes at the same time: variables of the caller could be overwritten
 - Fixed processes waiting for ever for a module to be compiled, or to be loaded in a VM with both the

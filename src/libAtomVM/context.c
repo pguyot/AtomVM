@@ -685,7 +685,7 @@ term context_process_alias_message_signal(Context *ctx, struct TermSignal *signa
     return message;
 }
 
-bool context_process_code_server_resume_signal(Context *ctx, term module_name)
+enum CodeServerResumeResult context_process_code_server_resume_signal(Context *ctx, term module_name)
 {
 #ifndef AVM_NO_JIT
     // A process that woke up spuriously while its load request was pending
@@ -697,12 +697,20 @@ bool context_process_code_server_resume_signal(Context *ctx, term module_name)
     // trapped again on another module's load. Only resume when this process
     // is trapped waiting for the code server for this very module.
     if (context_get_flags(ctx, Trap | TrapCodeServer) != (Trap | TrapCodeServer)) {
-        return false;
+        return CodeServerResumeIgnored;
     }
     Module *module = ctx->saved_module;
     if (module_get_name(module) != module_name) {
-        return false;
+        return CodeServerResumeIgnored;
     }
+#ifdef AVM_NO_EMU
+    if (UNLIKELY(module->native_code == NULL)) {
+        // The code server compiled another module, that replaced this one. The
+        // label is one of this module: it means nothing in the other one.
+        context_update_flags(ctx, ~(Trap | TrapCodeServer), NoFlags);
+        return CodeServerResumeUndef;
+    }
+#endif
     // jit_trap_and_load stores the label in saved_function_ptr
     uint32_t label = (uint32_t) (uintptr_t) ctx->saved_function_ptr;
 #ifndef AVM_NO_EMU
@@ -734,7 +742,7 @@ bool context_process_code_server_resume_signal(Context *ctx, term module_name)
     UNUSED(module_name);
 #endif
     context_update_flags(ctx, ~(Trap | TrapCodeServer), NoFlags);
-    return true;
+    return CodeServerResumeOk;
 }
 
 void context_update_flags(Context *ctx, int mask, int value) CLANG_THREAD_SANITIZE_SAFE

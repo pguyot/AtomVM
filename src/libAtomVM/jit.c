@@ -1967,7 +1967,13 @@ static Context *jit_process_signal_messages(Context *ctx, JITState *jit_state JI
                 // Save it before context_process_code_server_resume_signal converts it
                 uint32_t resume_label = (uint32_t) ctx->saved_function_ptr;
 #endif
-                if (!context_process_code_server_resume_signal(ctx, resume_signal->immediate)) {
+                enum CodeServerResumeResult resume_result
+                    = context_process_code_server_resume_signal(ctx, resume_signal->immediate);
+                if (resume_result == CodeServerResumeUndef) {
+                    set_error(ctx, jit_state, 0, UNDEF_ATOM);
+                    handle_error = true;
+                }
+                if (resume_result != CodeServerResumeOk) {
                     break;
                 }
 #ifndef AVM_NO_EMU

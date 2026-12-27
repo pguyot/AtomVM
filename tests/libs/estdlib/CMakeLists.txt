@@ -31,6 +31,7 @@ set(ERLANG_MODULES
     test_code_server_callee
     test_code_server_imports
     test_code_server_imports_callee
+    test_code_server_replaced
     test_epmd
     test_gen_event
     test_gen_server

@@ -770,20 +770,35 @@ void context_process_monitor_down_signal(Context *ctx, struct TermSignal *signal
  */
 term context_process_alias_message_signal(Context *ctx, struct TermSignal *signal);
 
+enum CodeServerResumeResult
+{
+    // The signal was stale
+    CodeServerResumeIgnored,
+    // The process continues at the function it called
+    CodeServerResumeOk,
+    // The function has no code to run: raise undef
+    CodeServerResumeUndef
+};
+
 /**
  * @brief Resume execution after module has been loaded
  *
- * @details Ignores the signal (returning false) unless the process is
- * currently trapped waiting for the code server for this very module: a
- * process that woke up spuriously while its load request was pending retries
- * the call and gets a second resume signal, which can arrive after it
- * resumed and trapped again, possibly on another module's load.
+ * @details Ignores the signal unless the process is currently trapped waiting
+ * for the code server for this very module: a process that woke up spuriously
+ * while its load request was pending retries the call and gets a second resume
+ * signal, which can arrive after it resumed and trapped again, possibly on
+ * another module's load.
+ *
+ * The code server compiles the module that currently has this name. It is not the
+ * one that the process waits for if `code:load_binary/3` has replaced it: this one
+ * still has no native code, and never will.
  *
  * @param ctx the context being executed
  * @param module_name name of the module the code server finished loading
- * @return true if the process was resumed, false if the signal was stale
+ * @return what the caller has to do. The process is no longer trapped, unless the
+ * signal was ignored.
  */
-bool context_process_code_server_resume_signal(Context *ctx, term module_name);
+enum CodeServerResumeResult context_process_code_server_resume_signal(Context *ctx, term module_name);
 
 /**
  * @brief Check a process information key.
