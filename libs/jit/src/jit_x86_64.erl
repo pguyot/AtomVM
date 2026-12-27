@@ -355,6 +355,14 @@
 -define(IS_UINT8_T(X), is_integer(X) andalso X >= 0 andalso X =< 255).
 -define(IS_UINT32_T(X), is_integer(X) andalso X >= 0 andalso X < 16#100000000).
 
+%% Condition codes, that are the lowest bits of the opcodes of conditional jumps. Two
+%% opposite ones only differ by one bit.
+-define(CC_AE, 16#3).
+-define(CC_Z, 16#4).
+-define(CC_NZ, 16#5).
+-define(CC_L, 16#C).
+-define(OPPOSITE_CC(CC), (CC bxor 1)).
+
 %% The operand of a condition is a VM register: see can_test_in_memory/1
 -define(IS_VM_REG(Kind), (Kind =:= x_reg orelse Kind =:= y_reg)).
 -define(IS_POINTER_TAG(Tag),
@@ -1391,122 +1399,80 @@ jump_to_offset(StateP, TargetOffset) ->
     State#state{stream = Stream1, regs = jit_regs:unreachable(State#state.regs)}.
 
 %%-----------------------------------------------------------------------------
-%% @doc Emit a conditional jump straight to a label. For the fused condition
-%% shapes this is a single jcc to the label instead of if_block's
-%% inverted-jcc-over-a-jmp (5 fewer bytes per site and one branch instead of
-%% two on the taken path — every type-test failure edge). Condition shapes
-%% without a fused form fall back to the if_block emission.
+%% @doc Emit a conditional jump straight to a label: a single jcc instead of the
+%% inverted jcc over a jmp that if_block/3 around jump_to_label/2 is (5 fewer bytes per
+%% site, and one branch instead of two on the taken path).
 %% @end
 %% @param StateP current backend state
-%% @param Cond condition to jump on (same forms as if_block)
+%% @param Cond condition to jump on (same forms as if_block, and those that compare the
+%% free heap memory)
 %% @param Label label to jump to when Cond holds
 %% @return Updated backend state
 %%-----------------------------------------------------------------------------
--spec jump_to_label_cond(state(), any(), integer() | reference()) -> state().
+-spec jump_to_label_cond(
+    state(), condition() | {'and', [condition(), ...]}, integer() | reference()
+) -> state().
+jump_to_label_cond(StateP, {'and', Conds}, Label) ->
+    %% The last condition jumps to the label, and the others over it
+    {Others, [Last]} = lists:split(length(Conds) - 1, Conds),
+    {Skips, State0, SkipRegs} = if_block_conds(StateP, Others),
+    State1 = jump_to_label_cond(State0, Last, Label),
+    end_if_block(State1, Skips, merge_contents(SkipRegs, State1#state.regs));
 jump_to_label_cond(StateP, Cond, Label) ->
-    case cond_direct_jcc(StateP, Cond) of
-        unsupported ->
-            if_block(StateP, Cond, fun(BSt0) -> jump_to_label(BSt0, Label) end);
-        {State0, CmpCode, JumpCC} ->
-            %% Same pending bookkeeping as jump_to_label: the taken edge
-            %% must see stores whose register is in the label's live-in mask.
-            #state{
-                stream_module = StreamModule,
-                stream = Stream0,
-                branches = AccBranches,
-                labels = Labels
-            } =
-                State = pending_filter_label(State0, Label),
-            Offset = StreamModule:offset(Stream0),
-            JccOffset = Offset + byte_size(CmpCode),
-            case Labels of
-                #{Label := LabelOffset} ->
-                    I1 = jcc_to_offset(JumpCC, LabelOffset - JccOffset),
-                    Stream1 = StreamModule:append(Stream0, <<CmpCode/binary, I1/binary>>),
-                    State#state{stream = Stream1};
-                _ ->
-                    {RelocOffset, I1} = jcc_rel32(JumpCC, 2),
-                    Stream1 = StreamModule:append(Stream0, <<CmpCode/binary, I1/binary>>),
-                    BrEntry = {JccOffset + RelocOffset, 32},
-                    ExistingBrs = maps:get(Label, AccBranches, []),
-                    State#state{
-                        stream = Stream1,
-                        branches = AccBranches#{Label => [BrEntry | ExistingBrs]}
-                    }
-            end
+    {State0, CmpCode, CC} = cond_jcc(StateP, Cond),
+    %% Same pending bookkeeping as jump_to_label: the taken edge
+    %% must see stores whose register is in the label's live-in mask.
+    #state{
+        stream_module = StreamModule,
+        stream = Stream0,
+        branches = AccBranches,
+        labels = Labels
+    } =
+        State = pending_filter_label(State0, Label),
+    Offset = StreamModule:offset(Stream0),
+    JccOffset = Offset + byte_size(CmpCode),
+    case Labels of
+        #{Label := LabelOffset} ->
+            I1 = jcc_to_offset(CC, LabelOffset - JccOffset),
+            Stream1 = StreamModule:append(Stream0, <<CmpCode/binary, I1/binary>>),
+            State#state{stream = Stream1};
+        _ ->
+            {RelocOffset, I1} = jit_x86_64_asm:jcc_rel32(CC, 2),
+            Stream1 = StreamModule:append(Stream0, <<CmpCode/binary, I1/binary>>),
+            BrEntry = {JccOffset + RelocOffset, 32},
+            ExistingBrs = maps:get(Label, AccBranches, []),
+            State#state{
+                stream = Stream1,
+                branches = AccBranches#{Label => [BrEntry | ExistingBrs]}
+            }
     end.
 
 %% @private
-%% Compare emission for jump_to_label_cond's fused shapes: returns the state
-%% (condition operands freed), the compare code and the conditional jump (jnz or
-%% jl) that is taken exactly when the condition holds. Non-fused shapes return
-%% `unsupported'.
-cond_direct_jcc(State0, {{VMReg, _} = Value, '&', Mask, '!=', Val}) when ?IS_VM_REG(VMReg) ->
-    {State1, Operand} = memory_operand(State0, Value),
-    cond_direct_jcc(State1, {Operand, '&', Mask, '!=', Val});
-cond_direct_jcc(State0, {{VMReg, _} = Value, Op, Val}) when ?IS_VM_REG(VMReg) ->
-    {State1, Operand} = memory_operand(State0, Value),
-    cond_direct_jcc(State1, {Operand, Op, Val});
-cond_direct_jcc(State0, {Operand, '&', ?TERM_PRIMARY_MASK, '!=', Tag}) when
-    ?IS_POINTER_TAG(Tag)
-->
-    {if_block_free_reg(Operand, State0), test_pointer_tag(Tag, Operand), jnz};
-cond_direct_jcc(State0, {RegOrTuple, '&', Mask, '!=', 0}) when ?IS_UINT8_T(Mask) ->
-    I1 = jit_x86_64_asm:testb(Mask, condition_operand(RegOrTuple)),
-    State1 = if_block_free_reg(RegOrTuple, State0),
-    {State1, I1, jnz};
-cond_direct_jcc(#state{regs = Regs0} = State0, {{free, Reg} = RegTuple, '&', Mask, '!=', Val}) when
-    ?IS_UINT8_T(Mask)
-->
-    I1 = jit_x86_64_asm:andb(Mask, Reg),
-    I2 = jit_x86_64_asm:cmpb(Val, Reg),
-    Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
-    State1 = if_block_free_reg(RegTuple, State0#state{regs = Regs1}),
-    {State1, <<I1/binary, I2/binary>>, jnz};
-cond_direct_jcc(#state{regs = Regs0} = State0, {Reg, '&', Mask, '!=', Val}) when
-    is_atom(Reg) andalso ?IS_UINT8_T(Mask)
-->
-    case jit_regs:available_regs(Regs0) of
-        0 ->
-            %% See the matching if_block_cond0 clause: pushq/popq preserve
-            %% EFLAGS, so the cmpb result survives the restore.
-            I1 = jit_x86_64_asm:pushq(Reg),
-            I2 = jit_x86_64_asm:andb(Mask, Reg),
-            I3 = jit_x86_64_asm:cmpb(Val, Reg),
-            I4 = jit_x86_64_asm:popq(Reg),
-            {State0, <<I1/binary, I2/binary, I3/binary, I4/binary>>, jnz};
-        Avail ->
-            Temp = first_avail(Avail),
-            Code = test_masked_value(Reg, Mask, Val, Temp),
-            Regs1 = jit_regs:invalidate_reg(Regs0, Temp),
-            {State0#state{regs = Regs1}, Code, jnz}
-    end;
-cond_direct_jcc(State0, {Operand, Op, Val}) when
-    (Op =:= '==' orelse Op =:= '!=') andalso (is_integer(Val) orelse ?IS_GPR(Val))
-->
-    JumpCC =
-        case Op of
-            '==' -> jz;
-            '!=' -> jnz
-        end,
-    {State1, Code} = compare_equal(State0, condition_operand(Operand), Val),
-    {if_block_free_reg(Operand, State1), Code, JumpCC};
-cond_direct_jcc(State0, {{free, Reg} = RegTuple, '<', Val}) when
-    Val =/= 0, ?IS_SINT32_T(Val)
-->
-    {if_block_free_reg(RegTuple, State0), jit_x86_64_asm:cmpq(Val, Reg), jl};
-% See jit:op_test_heap/4
-cond_direct_jcc(State0, {{free, Reg} = RegTuple, '(uint)>=', heap_slack_limit}) ->
-    {if_block_free_reg(RegTuple, State0), jit_x86_64_asm:cmpq(?HEAP_SLACK_LIMIT, Reg), jae};
-% See jit:op_allocate/5. The comparison is signed: these are addresses of the user
-% space, which are positive.
-cond_direct_jcc(#state{regs = Regs0} = State0, {avail_heap_memory, '<', Bytes}) ->
+%% The code of a condition, without a jump, and the condition code (?CC_*) of the jump
+%% that is taken when it holds. The operands are freed.
+%% See jit:op_test_heap/4
+cond_jcc(State0, {{free, Reg} = RegTuple, '(uint)>=', heap_slack_limit}) ->
+    {if_block_free_reg(RegTuple, State0), jit_x86_64_asm:cmpq(?HEAP_SLACK_LIMIT, Reg), ?CC_AE};
+%% See jit:op_allocate/5. The comparison is signed: these are addresses of the user
+%% space, which are positive.
+cond_jcc(#state{regs = Regs0} = State0, {avail_heap_memory, '<', Bytes}) ->
     Temp = first_avail(jit_regs:available_regs(Regs0)),
     I1 = jit_x86_64_asm:leaq({-Bytes, ?E_REG}, Temp),
     I2 = jit_x86_64_asm:cmpq(?HP_REG, Temp),
-    {State0#state{regs = jit_regs:invalidate_reg(Regs0, Temp)}, <<I1/binary, I2/binary>>, jl};
-cond_direct_jcc(_State0, _Cond) ->
-    unsupported.
+    {State0#state{regs = jit_regs:invalidate_reg(Regs0, Temp)}, <<I1/binary, I2/binary>>, ?CC_L};
+%% The code of all others ends with the jump that if_block/3 needs, that is taken when
+%% the condition does not hold: the opposite one is needed here.
+cond_jcc(State0, Cond) ->
+    {State1, Code, ReplaceDelta} = if_block_cond0(State0, Cond),
+    case byte_size(Code) - ReplaceDelta of
+        1 ->
+            CmpSize = ReplaceDelta - 1,
+            <<CmpCode:CmpSize/binary, 7:4, CC:4, _Disp:8>> = Code;
+        4 ->
+            CmpSize = ReplaceDelta - 2,
+            <<CmpCode:CmpSize/binary, 16#0F, 8:4, CC:4, _Disp:32>> = Code
+    end,
+    {State1, CmpCode, ?OPPOSITE_CC(CC)}.
 
 %% The operand of the instruction that tests or compares the operand of a condition:
 %% a register or, once memory_operand/2 has replaced a VM register, a place in memory.
@@ -1569,18 +1535,11 @@ compare_equal(#state{regs = Regs0} = State, Reg, Val) ->
     {State#state{regs = Regs1}, <<I1/binary, I2/binary>>}.
 
 %% A conditional jump to a known offset, relative to the jump
-jcc_to_offset(jnz, Offset) when Offset >= -126 andalso Offset =< 129 ->
-    jit_x86_64_asm:jnz(Offset);
-jcc_to_offset(jz, Offset) when Offset >= -126 andalso Offset =< 129 ->
-    jit_x86_64_asm:jz(Offset);
-jcc_to_offset(JumpCC, Offset) ->
-    {_RelocOffset, Jcc} = jcc_rel32(JumpCC, Offset),
+jcc_to_offset(CC, Offset) when Offset >= -126 andalso Offset =< 129 ->
+    jit_x86_64_asm:jcc(CC, Offset);
+jcc_to_offset(CC, Offset) ->
+    {_RelocOffset, Jcc} = jit_x86_64_asm:jcc_rel32(CC, Offset),
     Jcc.
-
-jcc_rel32(jz, Offset) -> jit_x86_64_asm:jz_rel32(Offset);
-jcc_rel32(jnz, Offset) -> jit_x86_64_asm:jnz_rel32(Offset);
-jcc_rel32(jl, Offset) -> jit_x86_64_asm:jl_rel32(Offset);
-jcc_rel32(jae, Offset) -> jit_x86_64_asm:jae_rel32(Offset).
 
 %%-----------------------------------------------------------------------------
 %% @doc Return from the function. In general ctx->cp has the address of the code to
@@ -1605,7 +1564,7 @@ return_to_caller(StateP) ->
         (jit_x86_64_asm:testq(rax, rax))/binary
     >>,
     %% testq clears the overflow flag: this is a jump if bit 63 is set
-    {RelocOffset, Jl} = jcc_rel32(jl, 2),
+    {RelocOffset, Jl} = jit_x86_64_asm:jcc_rel32(?CC_L, 2),
     BrEntry = {StreamModule:offset(Stream0) + byte_size(Test) + RelocOffset, 32},
     Code = <<Test/binary, Jl/binary, (jit_x86_64_asm:jmpq({rax}))/binary>>,
     State1#state{
@@ -1638,45 +1597,10 @@ can_test_in_memory(_Value) -> false.
 %% @return Updated backend state
 %%-----------------------------------------------------------------------------
 -spec if_block(state(), condition() | {'and', [condition()]}, fun((state()) -> state())) -> state().
-if_block(
-    #state{stream_module = StreamModule} = State0,
-    {'and', CondList},
-    BlockFn
-) ->
-    {Replacements, State1} = lists:foldl(
-        fun(Cond, {AccReplacements, AccState}) ->
-            Offset = StreamModule:offset(AccState#state.stream),
-            {NewAccState, ReplaceDelta} = if_block_cond(AccState, Cond),
-            OffsetAfterCond = StreamModule:offset(NewAccState#state.stream),
-            {
-                [
-                    {Offset + ReplaceDelta, OffsetAfterCond, cond_skip_disp_width(Cond)}
-                    | AccReplacements
-                ],
-                NewAccState
-            }
-        end,
-        {[], State0},
-        CondList
-    ),
+if_block(State0, {'and', CondList}, BlockFn) ->
+    {Skips, State1, SkipRegs} = if_block_conds(State0, CondList),
     State2 = pending_exit_cond(BlockFn(pending_enter_cond(State1))),
-    Stream2 = State2#state.stream,
-    OffsetAfter = StreamModule:offset(Stream2),
-    Stream3 = lists:foldl(
-        fun({ReplacementOffset, OffsetAfterCond, Width}, AccStream) ->
-            patch_cond_skip(
-                StreamModule, AccStream, ReplacementOffset, OffsetAfter - OffsetAfterCond, Width
-            )
-        end,
-        Stream2,
-        Replacements
-    ),
-    %% At the merge point, only keep register tracking that is consistent
-    %% in both the taken (State2) and not-taken (State1) paths
-    MergedRegs = jit_regs:merge(
-        State1#state.regs, State2#state.regs, ?AVAILABLE_REGS_MASK
-    ),
-    State2#state{stream = Stream3, regs = MergedRegs};
+    end_if_block(State2, Skips, SkipRegs);
 if_block(
     #state{stream_module = StreamModule, stream = Stream0} = State0,
     Cond,
@@ -1699,6 +1623,56 @@ if_block(
         State1#state.regs, State2#state.regs, ?AVAILABLE_REGS_MASK
     ),
     State2#state{stream = Stream3, regs = MergedRegs}.
+
+%% @private
+%% Several conditions, each with a jump over what follows them if it does not hold.
+%% end_if_block/3 completes these jumps. Also returns the registers where they arrive:
+%% what a condition loads is only known there if no previous one can skip it.
+if_block_conds(#state{stream_module = StreamModule, regs = Regs0} = State0, Conds) ->
+    lists:foldl(
+        fun(Cond, {AccSkips, AccState, AccRegs}) ->
+            Offset = StreamModule:offset(AccState#state.stream),
+            {NewAccState, ReplaceDelta} = if_block_cond(AccState, Cond),
+            OffsetAfterCond = StreamModule:offset(NewAccState#state.stream),
+            Skip = {Offset + ReplaceDelta, OffsetAfterCond, cond_skip_disp_width(Cond)},
+            NewRegs = NewAccState#state.regs,
+            SkipRegs =
+                case AccSkips of
+                    [] -> NewRegs;
+                    _ -> merge_contents(AccRegs, NewRegs)
+                end,
+            {[Skip | AccSkips], NewAccState, SkipRegs}
+        end,
+        {[], State0, Regs0},
+        Conds
+    ).
+
+%% @private
+%% The registers after a condition, that did not run if an earlier one jumped: those that
+%% it frees are free on both paths
+merge_contents(EarlierRegs, Regs) ->
+    jit_regs:set_masks(
+        jit_regs:merge(EarlierRegs, Regs), jit_regs:available_regs(Regs), jit_regs:used_regs(Regs)
+    ).
+
+%% @private
+%% At the merge point, only keep register tracking that is consistent in both the taken
+%% (State) and not-taken (SkipRegs) paths
+end_if_block(
+    #state{stream_module = StreamModule, stream = Stream0, regs = Regs} = State, Skips, SkipRegs
+) ->
+    OffsetAfter = StreamModule:offset(Stream0),
+    Stream1 = lists:foldl(
+        fun({ReplacementOffset, OffsetAfterCond, Width}, AccStream) ->
+            patch_cond_skip(
+                StreamModule, AccStream, ReplacementOffset, OffsetAfter - OffsetAfterCond, Width
+            )
+        end,
+        Stream0,
+        Skips
+    ),
+    MergedRegs = jit_regs:merge(SkipRegs, Regs, ?AVAILABLE_REGS_MASK),
+    State#state{stream = Stream1, regs = MergedRegs}.
 
 %%-----------------------------------------------------------------------------
 %% @doc Emit an if else block, i.e. emit a test of a condition and
@@ -4823,12 +4797,12 @@ call_only_or_schedule_next(
 
     case Labels of
         #{Label := LabelOffset} ->
-            I2 = jcc_to_offset(jnz, LabelOffset - (Offset + I1Size)),
+            I2 = jcc_to_offset(?CC_NZ, LabelOffset - (Offset + I1Size)),
             Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary>>),
             State1 = State0#state{stream = Stream1};
         _ ->
             % Label not yet known, emit placeholder and add relocation
-            {RelocOffset, I2} = jcc_rel32(jnz, 2),
+            {RelocOffset, I2} = jit_x86_64_asm:jcc_rel32(?CC_NZ, 2),
             BrEntry = {Offset + I1Size + RelocOffset, 32},
             Stream1 = StreamModule:append(Stream0, <<I1/binary, I2/binary>>),
             ExistingBrs = maps:get(Label, Branches, []),
@@ -5091,12 +5065,12 @@ nif_stub(State0, Field, Exit) ->
         (reload_hp_e_code())/binary,
         (jit_x86_64_asm:testq(rax, rax))/binary
     >>),
-    State2 = append_branch(State1, jz, Exit),
+    State2 = append_branch(State1, ?CC_Z, Exit),
     State3 = append_code(State2, <<
         (jit_x86_64_asm:movq(?HEAP_ROOT, rcx))/binary,
         (jit_x86_64_asm:cmpq(0, {?HEAP_FRAGMENT_NEXT, rcx}))/binary
     >>),
-    State4 = append_branch(State3, jnz, Exit),
+    State4 = append_branch(State3, ?CC_NZ, Exit),
     State5 = append_code(State4, <<(jit_x86_64_asm:movq(rax, ?X_REG(0)))/binary, Restore/binary>>),
     State6 =
         case Field of
@@ -5114,10 +5088,10 @@ append_code(#state{stream_module = StreamModule, stream = Stream0} = State, Code
 %% displacement, that has to be 0 from the end of the instruction as 2 gives
 append_branch(
     #state{stream_module = StreamModule, stream = Stream0, branches = Branches} = State,
-    JumpCC,
+    CC,
     Label
 ) ->
-    {RelocOffset, Code} = jcc_rel32(JumpCC, 2),
+    {RelocOffset, Code} = jit_x86_64_asm:jcc_rel32(CC, 2),
     Entry = {StreamModule:offset(Stream0) + RelocOffset, 32},
     append_code(
         State#state{

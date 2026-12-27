@@ -732,20 +732,138 @@ jump_to_label_cond_backward_test() ->
     >>,
     ?assertStream(x86_64, Dump, Code).
 
-jump_to_label_cond_fallback_test() ->
-    %% Unsupported condition shape falls back to if_block + jmp.
+%% Every condition that if_block/3 has can jump to a label: the code is the same, with
+%% the opposite jump at the end.
+jump_to_label_cond_all_conditions_test_() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
-    {State1, Reg} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
-    State2 = ?BACKEND:jump_to_label_cond(State1, {{free, Reg}, '<', 0}, 42),
-    ?BACKEND:assert_all_native_free(State2),
-    Stream = ?BACKEND:stream(State2),
-    Dump = <<
-        "   0:	49 8b 46 58          	mov    0x58(%r14),%rax\n"
-        "   4:	48 85 c0             	test   %rax,%rax\n"
-        "   7:	7d 05                	jge    0xe\n"
-        "   9:	e9 fc ff ff ff       	jmp    0xa"
-    >>,
-    ?assertStream(x86_64, Dump, Stream).
+    {State1, rax} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
+    {State2, r11} = ?BACKEND:move_to_native_register(State1, {x_reg, 1}),
+    Large = 16#123456789F,
+    [
+        {
+            lists:flatten(io_lib:format("~w", [Cond])),
+            ?_test(begin
+                IfBlock = ?BACKEND:if_block(State2, Cond, fun(BSt0) -> BSt0 end),
+                Jump = ?BACKEND:jump_to_label_cond(State2, Cond, 42),
+                ?assertEqual(?BACKEND:used_regs(IfBlock), ?BACKEND:used_regs(Jump)),
+                JumpCode = ?BACKEND:stream(Jump),
+                Size = byte_size(JumpCode) - 6,
+                <<Test:Size/binary, 16#0F, 8:4, CC:4, -4:32/signed-little>> = JumpCode,
+                <<Test:Size/binary, Skip/binary>> = ?BACKEND:stream(IfBlock),
+                Opposite = CC bxor 1,
+                ?assert(
+                    Skip =:= <<7:4, Opposite:4, 0>> orelse
+                        Skip =:= <<16#0F, 8:4, Opposite:4, 0:32>>
+                )
+            end)
+        }
+     || Reg <- [rax, {free, rax}],
+        Cond <- [
+            overflow_set,
+            mul_overflow_set,
+            {Reg, '<', 0},
+            {Reg, '<', 5},
+            {Reg, '<', Large},
+            {Reg, '<', r11},
+            {5, '<', Reg},
+            {Large, '<', Reg},
+            {'(unsigned)', Reg, '<', r11},
+            {Reg, '(uint)>', 5},
+            {Reg, '(uint)>', Large},
+            {Reg, '==', 0},
+            {Reg, '==', 5},
+            {Reg, '==', Large},
+            {Reg, '==', r11},
+            {'(int)', Reg, '==', 0},
+            {'(int)', Reg, '==', 5},
+            {'(bool)', Reg, '==', false},
+            {Reg, '!=', 0},
+            {Reg, '!=', 5},
+            {Reg, '!=', Large},
+            {Reg, '!=', r11},
+            {'(wide)', {Reg, '!=', r11}},
+            {'(int)', Reg, '!=', 0},
+            {'(int)', Reg, '!=', 5},
+            {'(bool)', Reg, '!=', false},
+            {Reg, '&', 16#7, '!=', 0},
+            {Reg, '&', ?TERM_PRIMARY_MASK, '!=', ?TERM_PRIMARY_LIST},
+            {Reg, '&', ?TERM_IMMED_TAG_MASK, '!=', ?TERM_INTEGER_TAG},
+            {Reg, '&', ?TERM_BOXED_TAG_MASK, '!=', ?TERM_BOXED_MAP},
+            {{x_reg, 2}, '==', 5},
+            {{x_reg, 2}, '!=', Large},
+            {{y_reg, 2}, '&', ?TERM_PRIMARY_MASK, '!=', ?TERM_PRIMARY_BOXED}
+        ]
+    ].
+
+%% With several conditions, the last one jumps to the label and the others over it. The
+%% register that the last one frees is free on both paths.
+jump_to_label_cond_and_test_() ->
+    Conds = [
+        {rax, '!=', ?TERM_NIL},
+        {rax, '!=', 16#4B},
+        {{free, rax}, '&', ?TERM_PRIMARY_MASK, '!=', ?TERM_PRIMARY_LIST}
+    ],
+    Load = fun(State0) ->
+        {State1, rax} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
+        State1
+    end,
+    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    [
+        ?_test(begin
+            State1 = ?BACKEND:jump_to_label_cond(Load(State0), {'and', Conds}, 42),
+            ?BACKEND:assert_all_native_free(State1),
+            %% rax still has x0
+            State2 = Load(State1),
+            Dump = <<
+                "   0:	49 8b 46 58          	mov    0x58(%r14),%rax\n"
+                "   4:	48 83 f8 3b          	cmp    $0x3b,%rax\n"
+                "   8:	74 0e                	je     0x18\n"
+                "   a:	48 83 f8 4b          	cmp    $0x4b,%rax\n"
+                "   e:	74 08                	je     0x18\n"
+                "  10:	a8 02                	test   $0x2,%al\n"
+                "  12:	0f 85 fc ff ff ff    	jne    0x14"
+            >>,
+            ?assertStream(x86_64, Dump, ?BACKEND:stream(State2))
+        end),
+        ?_test(begin
+            State1 = Load(?BACKEND:add_label(?BACKEND:jump_table(State0, 8), 7)),
+            State2 = ?BACKEND:jump_to_label_cond(State1, {'and', Conds}, 7),
+            %% As in jump_to_label_cond_backward_test/0
+            <<_:16#2d/binary, Code/binary>> = ?BACKEND:stream(State2),
+            Dump = <<
+                "   0:	49 8b 46 58          	mov    0x58(%r14),%rax\n"
+                "   4:	48 83 f8 3b          	cmp    $0x3b,%rax\n"
+                "   8:	74 0a                	je     0x14\n"
+                "   a:	48 83 f8 4b          	cmp    $0x4b,%rax\n"
+                "   e:	74 04                	je     0x14\n"
+                "  10:	a8 02                	test   $0x2,%al\n"
+                "  12:	75 ec                	jne    0x0"
+            >>,
+            ?assertStream(x86_64, Dump, Code)
+        end)
+    ].
+
+%% A constant that the second condition loads is not in its register if the first one
+%% has jumped.
+and_conditions_loaded_constant_test_() ->
+    Large = 16#123456789F,
+    Conds = {'and', [{rax, '!=', ?TERM_NIL}, {rax, '!=', Large}, {rax, '!=', 16#4B}]},
+    [
+        ?_test(begin
+            State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+            {State1, rax} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
+            State2 = Test(State1),
+            Size = byte_size(?BACKEND:stream(State2)),
+            {State3, r11} = ?BACKEND:move_to_native_register(State2, Large),
+            <<_:Size/binary, Code/binary>> = ?BACKEND:stream(State3),
+            Dump = <<"   0:	49 bb 9f 78 56 34 12 00 00 00	movabs $0x123456789f,%r11">>,
+            ?assertStream(x86_64, Dump, Code)
+        end)
+     || Test <- [
+            fun(State) -> ?BACKEND:if_block(State, Conds, fun(BSt0) -> BSt0 end) end,
+            fun(State) -> ?BACKEND:jump_to_label_cond(State, Conds, 42) end
+        ]
+    ].
 
 jump_to_label_if_block_preserves_cache_test() ->
     State0 = terminal_if_preserves_cached_x_reg0(unreachable_test_state(), fun(BSt0) ->
@@ -964,16 +1082,15 @@ test_heap_test() ->
             "  5f:\t4d 8b 66 18          \tmov    0x18(%r14),%r12\n"
             "  63:\t4d 8b 7e 50          \tmov    0x50(%r14),%r15\n"
             "  67:\t84 c0                \ttest   %al,%al\n"
-            "  69:\t75 05                \tjne    0x70\n"
-            "  6b:\te9 02 00 00 00       \tjmp    0x72\n"
-            "  70:\teb a2                \tjmp    0x14\n"
-            "  72:\tb8 20 01 00 00       \tmov    $0x120,%eax\n"
-            "  77:\t4c 8d 1d 62 fe ff ff \tlea    -0x19e(%rip),%r11        # 0xfffffffffffffee0\n"
-            "  7e:\t4c 01 d8             \tadd    %r11,%rax\n"
-            "  81:\t48 89 c7             \tmov    %rax,%rdi\n"
-            "  84:\t4d 89 66 18          \tmov    %r12,0x18(%r14)\n"
-            "  88:\t4d 89 7e 50          \tmov    %r15,0x50(%r14)\n"
-            "  8c:\tff 63 30             \tjmp    *0x30(%rbx)"
+            "  69:\t0f 84 02 00 00 00    \tje     0x71\n"
+            "  6f:\teb a3                \tjmp    0x14\n"
+            "  71:\tb8 20 01 00 00       \tmov    $0x120,%eax\n"
+            "  76:\t4c 8d 1d 63 fe ff ff \tlea    -0x19d(%rip),%r11\n"
+            "  7d:\t4c 01 d8             \tadd    %r11,%rax\n"
+            "  80:\t48 89 c7             \tmov    %rax,%rdi\n"
+            "  83:\t4d 89 66 18          \tmov    %r12,0x18(%r14)\n"
+            "  87:\t4d 89 7e 50          \tmov    %r15,0x50(%r14)\n"
+            "  8b:\tff 63 30             \tjmp    *0x30(%rbx)"
         >>,
     ?assertStream(x86_64, Dump, Code).
 
