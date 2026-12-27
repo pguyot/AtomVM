@@ -76,6 +76,7 @@ get_non_networking_tests(_OTPVersion) ->
         test_process_info,
         test_proplists,
         test_queue,
+        test_replaced_module,
         test_timer,
         test_spawn,
         test_string,

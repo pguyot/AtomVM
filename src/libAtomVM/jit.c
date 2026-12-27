@@ -1007,7 +1007,11 @@ static Context *jit_process_signal_messages(Context *ctx, JITState *jit_state)
                 // Save it before context_process_code_server_resume_signal converts it
                 uint32_t resume_label = (uint32_t) ctx->saved_function_ptr;
 #endif
-                context_process_code_server_resume_signal(ctx);
+                if (UNLIKELY(!context_process_code_server_resume_signal(ctx))) {
+                    set_error(ctx, jit_state, 0, UNDEF_ATOM);
+                    handle_error = true;
+                    break;
+                }
 #ifdef JIT_JUMPTABLE_IS_DATA
                 // WASM: continuation expects (label + 1) encoding
                 jit_state->continuation = (NativeContinuation) (resume_label + 1);
