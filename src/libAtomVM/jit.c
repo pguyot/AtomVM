@@ -1982,6 +1982,7 @@ static Context *jit_process_signal_messages(Context *ctx, JITState *jit_state JI
     }
     context_signals_end(ctx);
     if (context_get_flags(ctx, Killed)) {
+        context_set_killed_x_regs(ctx);
         return jit_terminate_context(ctx, jit_state);
     }
     if (!x_regs_live && !handle_error && UNLIKELY(!context_collect_if_requested(ctx))) {

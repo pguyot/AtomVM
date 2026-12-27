@@ -410,6 +410,14 @@ void context_process_kill_signal(Context *ctx, struct TermSignal *signal)
     context_update_flags(ctx, ~NoFlags, Killed);
 }
 
+void context_set_killed_x_regs(Context *ctx)
+{
+    ctx->x[0] = LOWERCASE_EXIT_ATOM;
+    ctx->x[1] = ctx->exit_reason;
+    // As when there is no stacktrace, see stacktrace_create_raw
+    ctx->x[2] = LOWERCASE_EXIT_ATOM;
+}
+
 void context_process_process_info_request_signal(
     Context *ctx, struct ProcessInfoRequestSignal *signal, bool process_table_locked)
 {

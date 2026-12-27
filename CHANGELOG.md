@@ -555,6 +555,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed the construction of a binary with a segment whose size is positive but too large, which raised
   `badarg` instead of `system_limit`: `<<0:N>>` where `N` is at least `1 bsl 59`, or `1 bsl 27` on
   32-bit targets
+- Fixed the result of the VM when its first process is killed, for example by a linked process that
+  crashes: it was the last value of a register, so the VM could report a success, or crash printing a
+  value that had been freed. It is now a failure, as when the process calls `exit/1`
 
 ## [0.7.0-beta.0] - 2026-09-28
 

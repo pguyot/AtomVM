@@ -999,6 +999,7 @@ static void destroy_extended_registers(Context *ctx, unsigned int live)
         }                                                                                       \
         context_signals_end(ctx);                                                               \
         if (context_get_flags(ctx, Killed)) {                                                   \
+            context_set_killed_x_regs(ctx);                                                     \
             goto terminate_context;                                                             \
         }                                                                                       \
         if (!(x_regs_live) && term_is_invalid_term(signal_error)                                \
