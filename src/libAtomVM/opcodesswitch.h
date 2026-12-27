@@ -1891,7 +1891,8 @@ schedule_in:
 #else
         native_pc = ctx->saved_function_ptr;
 #endif
-        // Only emulated code has a pc
+        // Only emulated code has these
+        code = NULL;
         pc = NULL;
     }
 #endif
