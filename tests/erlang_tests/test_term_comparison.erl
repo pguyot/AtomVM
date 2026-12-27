@@ -27,7 +27,8 @@
 %% just written to, or literals.
 -module(test_term_comparison).
 
--export([start/0, id/1, compare_x/3, compare_y/3, compare_extended/18, compare_mixed/18]).
+-export([start/0, id/1, compare_x/3, compare_y/3, compare_twice_y/2]).
+-export([compare_extended/18, compare_mixed/18]).
 
 %% Each guard is a comparison instruction. The results are not booleans, or the compiler
 %% would call the operators instead.
@@ -70,6 +71,10 @@ start() ->
 %% Terms in increasing order. Those of the same list are equal, but not exactly equal if
 %% they have different types. One is what integers are multiplied with, so that the
 %% compiler does not know the terms.
+%%
+%% Some floats, large integers and binaries have a word that would be a small integer if
+%% it was a term, and is not in the order of the terms: 16#1F and 16#2F end with its tag,
+%% as the floats -0.58 and -0.33.
 terms(One, {Ref, Fun, Port, Pid}) ->
     Large = id(<<"0123456789012345678901234567890123456789012345678901234567890123456789">>),
     %% The empty tuples and the binaries are made at run time: literals are the same word
@@ -84,6 +89,8 @@ terms(One, {Ref, Fun, Port, Pid}) ->
         [-5.5 * One],
         [-5 * One, -5.0 * One],
         [-One],
+        [-0.58 * One],
+        [-0.33 * One],
         [0 * One, 0.0 * One],
         [0.5 * One],
         [One],
@@ -92,10 +99,14 @@ terms(One, {Ref, Fun, Port, Pid}) ->
         [6 * One],
         [(One bsl 27) - 1],
         [One bsl 27, 134217728.0 * One],
+        [(One bsl 40) + 16#2F],
         [16#123456789AB * One],
+        [(One bsl 41) + 16#1F],
         [(One bsl 59) - 1],
         [One bsl 59],
         [One bsl 70],
+        [(One bsl 71) + 16#2F],
+        [(One bsl 72) + 16#1F],
         [1.0e30 * One],
         %% The first 8 bytes of some names are the same
         [id('')],
@@ -119,6 +130,7 @@ terms(One, {Ref, Fun, Port, Pid}) ->
         [{Port}],
         [{list_to_tuple(id([]))}],
         [{id([])}],
+        [{-One, 3}],
         [{One, 2}],
         [{5.0 * One, a}],
         [{5 * One, b}],
@@ -159,6 +171,8 @@ terms(One, {Ref, Fun, Port, Pid}) ->
         [[id(a)]],
         [[[One]]],
         [list_to_binary(id([]))],
+        [<<(16#1E + One), 0, 0, 0, 0, 0, 0, 9>>],
+        [<<(16#2E + One), 0, 0, 0, 0, 0, 0, 1>>],
         %% The same bytes, but not the same kind of boxed term
         [SubBinary, list_to_binary([SubBinary])],
         [<<(96 + One)>>],
@@ -215,7 +229,8 @@ check_pair({PositionA, A} = TermA, {PositionB, B} = TermB, Exact) ->
             check_results(Results, Expected, {Op, A, B})
         end,
         ?OPERATORS
-    ).
+    ),
+    check_results([?MODULE:compare_twice_y(A, B)], expected('==', A, B), {twice, A, B}).
 
 check_literals(Terms) ->
     each(
@@ -284,6 +299,17 @@ compare_written(Op, {{_, A}, {_, B}}) ->
 compare_y(Op, A, B) ->
     ok = ?MODULE:id(ok),
     Result = ?COMPARE(Op, A, B),
+    {Result, A, B} = ?MODULE:id({Result, A, B}),
+    Result.
+
+%% The second comparison finds the operands in the registers of the first one
+compare_twice_y(A, B) ->
+    ok = ?MODULE:id(ok),
+    Result =
+        if
+            A =< B, B =< A -> yes;
+            true -> no
+        end,
     {Result, A, B} = ?MODULE:id({Result, A, B}),
     Result.
 

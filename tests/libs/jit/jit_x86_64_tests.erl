@@ -781,7 +781,6 @@ jump_to_label_cond_all_conditions_test_() ->
             {Reg, '!=', 5},
             {Reg, '!=', Large},
             {Reg, '!=', r11},
-            {'(wide)', {Reg, '!=', r11}},
             {'(int)', Reg, '!=', 0},
             {'(int)', Reg, '!=', 5},
             {'(bool)', Reg, '!=', false},

@@ -1981,8 +1981,6 @@ cond_skip_disp_width(mul_overflow_set) -> 4;
 cond_skip_disp_width({_, '&', _, '!=', _}) -> 4;
 %% select_val binary-search tree splits guard whole subtrees.
 cond_skip_disp_width({_, '(uint)>', _}) -> 4;
-%% Explicitly marked by the caller as guarding a large block.
-cond_skip_disp_width({'(wide)', _}) -> 4;
 cond_skip_disp_width(_) -> 1.
 
 %% Patch the forward (skip-the-block) displacement of a conditional jump at byte
@@ -2181,20 +2179,6 @@ if_block_cond0(State0, {'(int)', RegOrTuple, '!=', 0}) ->
         end,
     I1 = jit_x86_64_asm:testl(Reg, Reg),
     {RelocJZOffset, I2} = jit_x86_64_asm:jz_rel8(1),
-    State1 = if_block_free_reg(RegOrTuple, State0),
-    {State1, <<I1/binary, I2/binary>>, byte_size(I1) + RelocJZOffset};
-%% '(wide)': the caller knows the guarded block is far past the rel8 +127
-%% range, so the skip is emitted with a 32-bit displacement (see
-%% cond_skip_disp_width). Unmarked conditions of the same shape keep the rel8
-%% form below -- they guard a handful of instructions.
-if_block_cond0(State0, {'(wide)', {RegOrTuple, '!=', RegB}}) when ?IS_GPR(RegB) ->
-    Reg =
-        case RegOrTuple of
-            {free, Reg0} -> Reg0;
-            RegOrTuple -> RegOrTuple
-        end,
-    I1 = jit_x86_64_asm:cmpq(RegB, Reg),
-    {RelocJZOffset, I2} = jit_x86_64_asm:jz_rel32(1),
     State1 = if_block_free_reg(RegOrTuple, State0),
     {State1, <<I1/binary, I2/binary>>, byte_size(I1) + RelocJZOffset};
 if_block_cond0(

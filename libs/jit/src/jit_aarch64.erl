@@ -45,7 +45,7 @@
     take_deferred_raises/1,
     take_deferred_stubs/1,
     add_deferred_stub/2,
-    compare_stub_call/3,
+    jump_to_label_if_terms/3,
     reset_regs_fresh/1,
     jump_to_label_cond/3,
     set_branch_hints/2,
@@ -1287,223 +1287,382 @@ bl_to_label(
     State#state{stream = Stream1, branches = Branches1}.
 
 %%-----------------------------------------------------------------------------
-%% @doc Factorized term-order resolution: call the per-module compare stub.
-%% ABI: in ip0 = left term, ip1 = right term; out ip1 = status, either a
-%% TermCompareResult (?TERM_EQUALS / ?TERM_LESS_THAN / ?TERM_GREATER_THAN)
-%% or 0 for unresolved, in which case the caller must call PRIM_TERM_COMPARE.
-%% The stub preserves every allocatable register (it saves its own scratch)
-%% and clobbers flags; the bl changes lr. Every conclusion the stub reaches is
-%% valid for both arithmetic and exact comparison (it only decides on identical
-%% words, two small integers, or type-rank facts that hold under either), so one
-%% stub serves is_lt/is_ge and the equality forms alike.
-%% @end
-%%-----------------------------------------------------------------------------
--spec compare_stub_call(state(), value(), value()) ->
-    {state(), aarch64_register()}.
-compare_stub_call(#state{lr = LR} = State0, LeftReg, RightReg) ->
-    {State1, Ref} = stub_ref(State0, term_compare_order, fun emit_compare_stub_body/1),
-    #state{stream_module = StreamModule, stream = Stream1} = State1,
-    Pre = <<
-        (jit_aarch64_asm:mov(?IP0_REG, resolve_test_operand(LeftReg)))/binary,
-        (jit_aarch64_asm:mov(r17, resolve_test_operand(RightReg)))/binary,
-        (save_lr_code(LR))/binary
-    >>,
-    Stream2 = StreamModule:append(Stream1, Pre),
-    State2 = bl_to_label(State1#state{stream = Stream2}, Ref),
-    #state{stream_module = StreamModule, stream = Stream3, regs = Regs3} = State2,
-    %% Copy the status into an allocated register (the generic condition
-    %% machinery does not take raw ip registers).
-    StatusReg = first_avail(jit_regs:available_regs(Regs3)),
-    Post = <<
-        (restore_lr_code(LR))/binary,
-        (jit_aarch64_asm:mov(StatusReg, r17))/binary
-    >>,
-    Stream4 = StreamModule:append(Stream3, Post),
-    Regs4 = jit_regs:alloc_reg(jit_regs:invalidate_reg(Regs3, StatusReg), reg_bit(StatusReg)),
-    {State2#state{stream = Stream4, regs = Regs4, lr = after_call_lr(LR)}, StatusReg}.
-
-%% @private The term-order resolution body. See compare_stub_call for the
-%% ABI. Iterative only (no stack): list tails loop back to the top, list
-%% heads and tuple elements resolve as scalars or give up. Everything it
-%% decides is decided soundly for TERM_COMPARE_NO_OPTS, _EXACT and
-%% _EQUAL_ONLY alike:
-%%   - identical words are equal under every mode;
-%%   - two (unequal) small integers order by signed tagged compare;
-%%   - number ranks below every other type, and every immediate type ranks
-%%     below list, so small-int vs other-immediate and immediate vs list
-%%     decide on type alone (boxed operands never decide by type: a boxed
-%%     float/bignum is a number, a boxed binary ranks above list);
-%%   - tuples order by arity first, then leftmost unequal element pair;
-%%   - list order is decided by the leftmost unequal head pair, or by the
-%%     tails (nil is an immediate, so exhausted/improper tails fall out of
-%%     the loop into the scalar rules above);
-%%   - two atoms order by their cached 8-byte name sort_key (ctx->global
-%%     ->atom_table->index_to_node[idx]->sort_key, read directly -- see
-%%     ?GLOBAL_ATOM_TABLE et al.), matching atom_table_cmp_using_atom_index's
-%%     fast path; a sort_key tie (shared 8-byte name prefix) is rare and
-%%     reports unresolved so the C comparator's memcmp fallback decides.
-%% Undecidable pairs (anything boxed-vs-scalar, non-tuple boxes, pids,
-%% ports, references, funs) report 0 and the site calls the C comparator.
+%% @doc Compare two terms of any type, as term_compare() does, and jump to a label
+%% depending on the result.
 %%
-%% Register plan: ip0 = left cursor, ip1 = right cursor (status at exit);
-%% r7/r8 = box pointers, reused in the atom tail as left/right working
-%% registers (index -> node -> sort_key); r9/r11 = primary tags -> headers/
-%% arity -> scan end / list tails; r10/r12 = scalar pair under test;
-%% r7-r12 saved. Every instruction is 4 bytes; branch offsets are in
-%% instruction units from the branch itself, asserted by the final size
-%% check. Not contiguous: the atom tail (87..102) and the relocated
-%% both-small-int block (103..105, moved here to free 73..75 for the atom
-%% dispatch without renumbering 76..86's verdicts) sit after the epilogue;
-%% only reached by explicit branches, never by fall-through.
--spec emit_compare_stub_body(state()) -> state().
-emit_compare_stub_body(#state{stream_module = StreamModule, stream = Stream0} = State0) ->
-    I = fun(N) -> N * 4 end,
-    Body = <<
-        %% 0..2  prologue
-        (jit_aarch64_asm:stp(r7, r8, {sp, -16}, '!'))/binary,
-        (jit_aarch64_asm:stp(r9, r10, {sp, -16}, '!'))/binary,
-        (jit_aarch64_asm:stp(r11, r12, {sp, -16}, '!'))/binary,
-        %% 3..10  TOP: identity, then dispatch on the primary tags
-        (jit_aarch64_asm:cmp(?IP0_REG, r17))/binary,
-        (jit_aarch64_asm:bcc(eq, I(76 - 4)))/binary,
-        (jit_aarch64_asm:and_(r9, ?IP0_REG, ?TERM_PRIMARY_MASK))/binary,
-        (jit_aarch64_asm:and_(r11, r17, ?TERM_PRIMARY_MASK))/binary,
-        (jit_aarch64_asm:cmp(r9, ?TERM_PRIMARY_LIST))/binary,
-        (jit_aarch64_asm:bcc(eq, I(18 - 8)))/binary,
-        (jit_aarch64_asm:cmp(r9, ?TERM_PRIMARY_BOXED))/binary,
-        (jit_aarch64_asm:bcc(eq, I(23 - 10)))/binary,
-        %% 11..17  left is immediate: below any list, undecided vs boxed,
-        %% two immediates resolve as a scalar pair
-        (jit_aarch64_asm:cmp(r11, ?TERM_PRIMARY_LIST))/binary,
-        (jit_aarch64_asm:bcc(eq, I(78 - 12)))/binary,
-        (jit_aarch64_asm:cmp(r11, ?TERM_PRIMARY_BOXED))/binary,
-        (jit_aarch64_asm:bcc(eq, I(82 - 14)))/binary,
-        (jit_aarch64_asm:mov(r10, ?IP0_REG))/binary,
-        (jit_aarch64_asm:mov(r12, r17))/binary,
-        (jit_aarch64_asm:b(I(59 - 17)))/binary,
-        %% 18..22  left is a list: above any immediate, undecided vs boxed
-        (jit_aarch64_asm:cmp(r11, ?TERM_PRIMARY_LIST))/binary,
-        (jit_aarch64_asm:bcc(eq, I(50 - 19)))/binary,
-        (jit_aarch64_asm:cmp(r11, ?TERM_PRIMARY_IMMED))/binary,
-        (jit_aarch64_asm:bcc(eq, I(80 - 21)))/binary,
-        (jit_aarch64_asm:b(I(82 - 22)))/binary,
-        %% 23..39  both boxed: tuples order by arity, all else undecided
-        (jit_aarch64_asm:cmp(r11, ?TERM_PRIMARY_BOXED))/binary,
-        (jit_aarch64_asm:bcc(ne, I(82 - 24)))/binary,
-        (jit_aarch64_asm:and_(r7, ?IP0_REG, ?TERM_PRIMARY_CLEAR_MASK))/binary,
-        (jit_aarch64_asm:ldr(r9, {r7, 0}))/binary,
-        (jit_aarch64_asm:and_(r12, r9, ?TERM_BOXED_TAG_MASK))/binary,
-        (jit_aarch64_asm:cmp(r12, ?TERM_BOXED_TUPLE))/binary,
-        (jit_aarch64_asm:bcc(ne, I(82 - 29)))/binary,
-        (jit_aarch64_asm:and_(r8, r17, ?TERM_PRIMARY_CLEAR_MASK))/binary,
-        (jit_aarch64_asm:ldr(r11, {r8, 0}))/binary,
-        (jit_aarch64_asm:and_(r12, r11, ?TERM_BOXED_TAG_MASK))/binary,
-        (jit_aarch64_asm:cmp(r12, ?TERM_BOXED_TUPLE))/binary,
-        (jit_aarch64_asm:bcc(ne, I(82 - 34)))/binary,
-        (jit_aarch64_asm:lsr(r9, r9, 6))/binary,
-        (jit_aarch64_asm:lsr(r11, r11, 6))/binary,
-        (jit_aarch64_asm:cmp(r9, r11))/binary,
-        (jit_aarch64_asm:bcc(cc, I(78 - 38)))/binary,
-        (jit_aarch64_asm:bcc(hi, I(80 - 39)))/binary,
-        %% 40..49  equal arity: scan for the leftmost unequal element pair
-        %% (r9 = address of the last element of the left tuple)
-        (jit_aarch64_asm:add(r9, r7, r9, {lsl, 3}))/binary,
-        (jit_aarch64_asm:add(r7, r7, 8))/binary,
-        (jit_aarch64_asm:add(r8, r8, 8))/binary,
-        (jit_aarch64_asm:cmp(r7, r9))/binary,
-        (jit_aarch64_asm:bcc(hi, I(76 - 44)))/binary,
-        (jit_aarch64_asm:ldr(r10, {r7}, 8))/binary,
-        (jit_aarch64_asm:ldr(r12, {r8}, 8))/binary,
-        (jit_aarch64_asm:cmp(r10, r12))/binary,
-        (jit_aarch64_asm:bcc(eq, I(43 - 48)))/binary,
-        (jit_aarch64_asm:b(I(59 - 49)))/binary,
-        %% 50..58  both lists: leftmost unequal head pair decides as a
-        %% scalar pair; equal heads loop on the tails
-        (jit_aarch64_asm:and_(r7, ?IP0_REG, ?TERM_PRIMARY_CLEAR_MASK))/binary,
-        (jit_aarch64_asm:and_(r8, r17, ?TERM_PRIMARY_CLEAR_MASK))/binary,
-        (jit_aarch64_asm:ldp(r9, r10, {r7, 0}))/binary,
-        (jit_aarch64_asm:ldp(r11, r12, {r8, 0}))/binary,
-        (jit_aarch64_asm:cmp(r10, r12))/binary,
-        (jit_aarch64_asm:bcc(ne, I(59 - 55)))/binary,
-        (jit_aarch64_asm:mov(?IP0_REG, r9))/binary,
-        (jit_aarch64_asm:mov(r17, r11))/binary,
-        (jit_aarch64_asm:b(I(3 - 58)))/binary,
-        %% 59..75  SCALAR: unequal pair in r10/r12; two small ints order by
-        %% signed compare (relocated to 103..105), small int vs other
-        %% immediate is below, two atoms fall to the tail at 87, anything
-        %% else undecided
-        (jit_aarch64_asm:and_(r9, r10, r12))/binary,
-        (jit_aarch64_asm:and_(r11, r9, ?TERM_IMMED_TAG_MASK))/binary,
-        (jit_aarch64_asm:cmp(r11, ?TERM_INTEGER_TAG))/binary,
-        (jit_aarch64_asm:bcc(eq, I(103 - 62)))/binary,
-        (jit_aarch64_asm:and_(r11, r9, ?TERM_PRIMARY_MASK))/binary,
-        (jit_aarch64_asm:cmp(r11, ?TERM_PRIMARY_IMMED))/binary,
-        (jit_aarch64_asm:bcc(ne, I(82 - 65)))/binary,
-        (jit_aarch64_asm:and_(r11, r10, ?TERM_IMMED_TAG_MASK))/binary,
-        (jit_aarch64_asm:cmp(r11, ?TERM_INTEGER_TAG))/binary,
-        (jit_aarch64_asm:bcc(eq, I(78 - 68)))/binary,
-        (jit_aarch64_asm:and_(r11, r12, ?TERM_IMMED_TAG_MASK))/binary,
-        (jit_aarch64_asm:cmp(r11, ?TERM_INTEGER_TAG))/binary,
-        (jit_aarch64_asm:bcc(eq, I(80 - 71)))/binary,
-        %% 72..75  neither is a small int: is the left operand exactly an
-        %% atom? If not, undecided; if so, jump to the atom tail (87), which
-        %% checks the right operand too.
-        (jit_aarch64_asm:and_(r11, r10, ?TERM_IMMED2_TAG_MASK))/binary,
-        (jit_aarch64_asm:cmp(r11, ?TERM_IMMED2_ATOM))/binary,
-        (jit_aarch64_asm:bcc(ne, I(82 - 74)))/binary,
-        (jit_aarch64_asm:b(I(87 - 75)))/binary,
-        %% 76..82  verdicts
-        (jit_aarch64_asm:mov(r17, ?TERM_EQUALS))/binary,
-        (jit_aarch64_asm:b(I(83 - 77)))/binary,
-        (jit_aarch64_asm:mov(r17, ?TERM_LESS_THAN))/binary,
-        (jit_aarch64_asm:b(I(83 - 79)))/binary,
-        (jit_aarch64_asm:mov(r17, ?TERM_GREATER_THAN))/binary,
-        (jit_aarch64_asm:b(I(83 - 81)))/binary,
-        (jit_aarch64_asm:mov(r17, 0))/binary,
-        %% 83..86  epilogue
-        (jit_aarch64_asm:ldp(r11, r12, {sp}, 16))/binary,
-        (jit_aarch64_asm:ldp(r9, r10, {sp}, 16))/binary,
-        (jit_aarch64_asm:ldp(r7, r8, {sp}, 16))/binary,
-        (jit_aarch64_asm:ret())/binary,
-        %% 87..102  ATOM TAIL: reached from 75 with r10/r12 confirmed
-        %% TERM_PRIMARY_IMMED, not TERM_INTEGER_TAG, and r10 confirmed an
-        %% atom. Check r12 too, then compare both atoms' cached sort_key,
-        %% reached by the address-dependency chain ctx -> global ->
-        %% atom_table -> index_to_node[idx] -> sort_key (same idiom, and
-        %% same soundness argument, as the plain-load chain in
-        %% emit_return_to_encoded_stub: each load's address depends
-        %% on the previous load's value, and an atom_index already held in a live term
-        %% cannot have been published more recently than whatever channel
-        %% delivered that term to this scheduler -- no acquire needed, and
-        %% no count bound check needed since the index is already known
-        %% valid). r7/r8 hold left/right index, then node, then sort_key.
-        (jit_aarch64_asm:and_(r11, r12, ?TERM_IMMED2_TAG_MASK))/binary,
-        (jit_aarch64_asm:cmp(r11, ?TERM_IMMED2_ATOM))/binary,
-        (jit_aarch64_asm:bcc(ne, I(82 - 89)))/binary,
-        (jit_aarch64_asm:lsr(r7, r10, ?TERM_IMMED2_TAG_SIZE))/binary,
-        (jit_aarch64_asm:lsr(r8, r12, ?TERM_IMMED2_TAG_SIZE))/binary,
-        (jit_aarch64_asm:ldr(r9, {?CTX_REG, 0}))/binary,
-        (jit_aarch64_asm:ldr(r9, {r9, ?GLOBAL_ATOM_TABLE}))/binary,
-        (jit_aarch64_asm:ldr(r11, {r9, ?ATOM_TABLE_INDEX_TO_NODE}))/binary,
-        (jit_aarch64_asm:ldr(r7, {r11, r7, lsl, 3}))/binary,
-        (jit_aarch64_asm:ldr(r8, {r11, r8, lsl, 3}))/binary,
-        (jit_aarch64_asm:ldr(r7, {r7, ?HNODE_SORT_KEY}))/binary,
-        (jit_aarch64_asm:ldr(r8, {r8, ?HNODE_SORT_KEY}))/binary,
-        (jit_aarch64_asm:cmp(r7, r8))/binary,
-        (jit_aarch64_asm:bcc(eq, I(82 - 100)))/binary,
-        (jit_aarch64_asm:bcc(cc, I(78 - 101)))/binary,
-        (jit_aarch64_asm:b(I(80 - 102)))/binary,
-        %% 103..105  both small integers (relocated from 73..75, reached
-        %% from 62): signed tagged compare decides
-        (jit_aarch64_asm:cmp(r10, r12))/binary,
-        (jit_aarch64_asm:bcc(lt, I(78 - 104)))/binary,
-        (jit_aarch64_asm:b(I(80 - 105)))/binary
+%% Two small integers are compared here: both have the same tag, in the lowest bits, so
+%% the order of the words is the one of the integers. One test is for both tags. For all
+%% other terms, this calls the code of term_comparison_stub/2, that gives its result in
+%% the flags as cmp does. So the same branch is after both.
+%%
+%% The call only changes x0 to x6, x16 and x17: other registers still have the VM
+%% registers they had. None of these is the home of a VM register, and terms are read from
+%% the homes, so nothing has to be stored for the call.
+%% @end
+%% @param StateP current backend state
+%% @param Comparison the two terms and the comparison that jumps when it holds
+%% @param Label label to jump to
+%% @return Updated backend state, where the native registers of the operands are free
+%%-----------------------------------------------------------------------------
+-spec jump_to_label_if_terms(
+    state(), {value(), '<' | '>=' | '==' | '!=', value()}, integer() | reference()
+) -> state().
+jump_to_label_if_terms(StateP, {Left, Op, Right}, Label) ->
+    {CC, Key, StubFun} =
+        case Op of
+            '<' -> {lt, term_order, fun term_order_stub/1};
+            '>=' -> {ge, term_order, fun term_order_stub/1};
+            '==' -> {eq, term_equality, fun term_equality_stub/1};
+            '!=' -> {ne, term_equality, fun term_equality_stub/1}
+        end,
+    %% An integer is the second operand of cmp
+    {First, Second, JumpCC} =
+        case is_integer(Left) andalso not is_integer(Right) of
+            true -> {Right, Left, opposite_order_cc(CC)};
+            false -> {Left, Right, CC}
+        end,
+    %% The comparison can fail: the exception finds the stores to VM registers
+    State0 = pending_clear_all(StateP),
+    {State1, FirstReg, FirstUsed} = comparison_operand(State0, First),
+    {State2, SecondOperand, SecondUsed} =
+        case is_integer(Second) of
+            true -> {State1, Second, []};
+            false -> comparison_operand(State1, Second)
+        end,
+    State3 = free_native_registers(State2, FirstUsed ++ SecondUsed),
+    %% Nothing else than the operands is in use: the call would change it
+    ok = assert_all_native_free(State3),
+    #state{lr = LR} = State3,
+    {State4, Stub} = stub_ref(State3, Key, StubFun),
+    BeforeCall = <<
+        (comparison_arguments(FirstReg, SecondOperand))/binary, (save_lr_code(LR))/binary
     >>,
-    %% Every instruction above is one 4-byte word; the branch offsets are
-    %% computed from the instruction indices in the comments.
-    106 = byte_size(Body) div 4,
-    0 = byte_size(Body) rem 4,
-    State0#state{stream = StreamModule:append(Stream0, Body)}.
+    AfterCall = restore_lr_code(LR),
+    {State5, LR1} =
+        case compare_small_integers(FirstReg, SecondOperand) of
+            none ->
+                StateA = bl_to_label(append_code(State4, BeforeCall), Stub),
+                {append_code(StateA, AfterCall), after_call_lr(LR)};
+            {Test, Compare} ->
+                SkipCompare = jit_aarch64_asm:b(4 + byte_size(Compare)),
+                CallSize = 4,
+                SkipCall = jit_aarch64_asm:bcc(
+                    eq,
+                    4 + byte_size(BeforeCall) + CallSize + byte_size(AfterCall) +
+                        byte_size(SkipCompare)
+                ),
+                StateA = append_code(
+                    State4, <<Test/binary, SkipCall/binary, BeforeCall/binary>>
+                ),
+                StateB = bl_to_label(StateA, Stub),
+                %% lr is as it was, but it may not have been stored
+                {
+                    append_code(
+                        StateB, <<AfterCall/binary, SkipCompare/binary, Compare/binary>>
+                    ),
+                    LR
+                }
+        end,
+    Regs = lists:foldl(
+        fun(Reg, Acc) -> jit_regs:invalidate_reg(Acc, Reg) end,
+        State5#state.regs,
+        [r0, r1, r2, r3, r4, r5, r6]
+    ),
+    BranchOffset = offset(State5),
+    SkipCC = invert_cc(JumpCC),
+    State6 = append_code(State5#state{regs = Regs, lr = LR1}, jit_aarch64_asm:bcc(SkipCC, 0)),
+    complete_cond_branch(State6, SkipCC, Label, BranchOffset).
+
+%% @private
+%% The register that has the operand of a comparison, and what is to be freed
+comparison_operand(State, {x_reg, X}) when is_integer(X), X < ?X_HOME_COUNT ->
+    {State, x_home(X), []};
+comparison_operand(State0, Value) ->
+    {State1, Reg} = move_to_native_register(State0, Value),
+    {State1, Reg, [Reg]}.
+
+%% @private
+%% The condition that A op B needs, when the flags are those of the comparison of B
+%% with A
+opposite_order_cc(lt) -> gt;
+opposite_order_cc(ge) -> le;
+opposite_order_cc(CC) when CC =:= eq; CC =:= ne -> CC.
+
+%% @private
+%% Move the operands of a comparison to x0 and x1
+comparison_arguments(r1, r0) ->
+    <<
+        (jit_aarch64_asm:mov(r17, r0))/binary,
+        (jit_aarch64_asm:mov(r0, r1))/binary,
+        (jit_aarch64_asm:mov(r1, r17))/binary
+    >>;
+comparison_arguments(First, r0) ->
+    <<(jit_aarch64_asm:mov(r1, r0))/binary, (move_reg_if_different(First, r0))/binary>>;
+comparison_arguments(First, Second) when is_integer(Second) ->
+    <<(move_reg_if_different(First, r0))/binary, (jit_aarch64_asm:mov(r1, Second))/binary>>;
+comparison_arguments(First, Second) ->
+    <<(move_reg_if_different(First, r0))/binary, (move_reg_if_different(Second, r1))/binary>>.
+
+%% @private
+move_reg_if_different(Reg, Reg) -> <<>>;
+move_reg_if_different(From, To) -> jit_aarch64_asm:mov(To, From).
+
+%% @private
+%% The test of the tags, after which the condition is eq if both terms are small
+%% integers, and their comparison. All bits of this tag are set, so they are in the
+%% conjunction of two terms if both are small integers, and only then. There is none if
+%% the second term is known not to be one.
+compare_small_integers(_Reg, Imm) when
+    is_integer(Imm), Imm band ?TERM_IMMED_TAG_MASK =/= ?TERM_INTEGER_TAG
+->
+    none;
+compare_small_integers(Reg, Second) ->
+    ?TERM_IMMED_TAG_MASK = ?TERM_INTEGER_TAG,
+    Both =
+        case is_integer(Second) of
+            true ->
+                jit_aarch64_asm:and_(r17, Reg, ?TERM_IMMED_TAG_MASK);
+            false ->
+                <<
+                    (jit_aarch64_asm:and_(r17, Reg, Second))/binary,
+                    (jit_aarch64_asm:and_(r17, r17, ?TERM_IMMED_TAG_MASK))/binary
+                >>
+        end,
+    {
+        <<Both/binary, (jit_aarch64_asm:cmp(r17, ?TERM_INTEGER_TAG))/binary>>,
+        jit_aarch64_asm:cmp(Reg, Second)
+    }.
+
+%% @private
+term_order_stub(State) -> term_comparison_stub(State, ?TERM_COMPARE_NO_OPTS).
+
+%% @private
+term_equality_stub(State) -> term_comparison_stub(State, ?TERM_COMPARE_EQUAL_ONLY).
+
+%% @private
+%% Compare the terms in x0 and x1 and return with the flags of cmp, for signed integers,
+%% whatever the terms are: "less" if the term in x0 is before the other one in the order
+%% of terms. If Opts is ?TERM_COMPARE_EQUAL_ONLY, only the zero flag matters.
+%%
+%% This calls term_compare(), that knows the order of terms, but for these pairs:
+%% <ul>
+%% <li>the same word twice: the terms are equal, whatever they are, as this is also what
+%% term_compare() looks at first;</li>
+%% <li>two small integers;</li>
+%% <li>a small integer and another immediate term, as numbers are before all other terms
+%% and no other immediate term is a number;</li>
+%% <li>two atoms, that are different ones since the words are. Their order is the one of
+%% the first 8 bytes of their names, that the atom table has as an integer. If they are
+%% the same, term_compare() compares the names. The atom table can grow meanwhile, but
+%% this needs no lock, as atom_table_cmp_using_atom_index() that does the same: what
+%% it has about an atom is written before any term can have this atom, and does not
+%% change or move, and the arrays of pointers that were replaced are not freed. The
+%% address of each load is what the previous one read, so they are done in this order,
+%% and an atom in a term cannot be newer than what gave this term to the scheduler;</li>
+%% <li>two tuples of the same arity, if the first elements that are not the same word are
+%% one of these pairs: all elements before them are equal, so the order of these two is
+%% the order of the tuples.</li>
+%% </ul>
+%% For all other pairs, term_compare() gets the two terms as they were, and not elements
+%% of them. The order of types is not the one of their tags, and an integer can be equal
+%% to a float, so nothing else is decided here from two different tags.
+%%
+%% For ==, two immediate terms that are not the same word are never equal.
+%%
+%% Nothing changes the flags between the instruction that sets them and ret. Only x0 to
+%% x6, x16 and x17 change: the homes of VM registers do not.
+term_comparison_stub(#state{lr = LR} = State0, Opts) ->
+    %% The code relies on these values
+    {0, 0} = {?TERM_BOXED_TUPLE, ?TERM_COMPARE_MEMORY_ALLOC_FAIL},
+    {1, 2, 4} = {?TERM_EQUALS, ?TERM_LESS_THAN, ?TERM_GREATER_THAN},
+    Header = -?TERM_PRIMARY_BOXED,
+    State1 = append_code(
+        State0,
+        stub_assemble(
+            lists:flatten([
+                jit_aarch64_asm:cmp(r0, r1),
+                {branch, eq, return},
+                %% Bit 0 is only clear for boxed terms
+                jit_aarch64_asm:orr(r2, r0, r1),
+                {branch, {tbnz, r2, 0}, not_boxed},
+                %% Two tuples of the same arity, that have the same header
+                jit_aarch64_asm:ldur(r2, {r0, Header}),
+                jit_aarch64_asm:tst(r2, ?TERM_BOXED_TAG_MASK),
+                {branch, ne, term_compare},
+                jit_aarch64_asm:ldur(r3, {r1, Header}),
+                jit_aarch64_asm:cmp(r2, r3),
+                {branch, ne, term_compare},
+                %% The arity is from bit 6. The condition is still eq for two empty tuples
+                jit_aarch64_asm:lsr(r2, r2, 6),
+                {branch, {cbz, r2}, return},
+                jit_aarch64_asm:add(r3, r0, Header + ?WORD_SIZE),
+                jit_aarch64_asm:add(r4, r1, Header + ?WORD_SIZE),
+                {label, next_element},
+                jit_aarch64_asm:ldr(r5, {r3}, ?WORD_SIZE),
+                jit_aarch64_asm:ldr(r6, {r4}, ?WORD_SIZE),
+                jit_aarch64_asm:cmp(r5, r6),
+                {branch, ne, elements},
+                jit_aarch64_asm:subs(r2, r2, 1),
+                {branch, ne, next_element},
+                {label, return},
+                jit_aarch64_asm:ret(),
+                {label, elements},
+                compare_immediates(Opts),
+                {label, term_compare}
+            ])
+        )
+    ),
+    %% The registers that the call has to keep are saved by call_primitive/3 as they are in
+    %% use, and lr, that has the address to return to, is not the one of the function
+    Kept = jit_regs:regs_to_mask([r7, r8, r9, r10, r11, r12, r13, r14, r15], fun reg_bit/1),
+    State2 = append_code(State1, jit_aarch64_asm:str(?LR_REG, {sp, -16}, '!')),
+    {State3, r0} = call_primitive(
+        State2#state{
+            lr = dead,
+            regs = jit_regs:set_masks(
+                State2#state.regs, avail_mask(State2) band (bnot Kept), Kept
+            )
+        },
+        ?PRIM_TERM_COMPARE,
+        [ctx, jit_state, r0, r1, Opts]
+    ),
+    Result = <<
+        %% ?TERM_LESS_THAN, ?TERM_EQUALS, ?TERM_GREATER_THAN to 1, 2, 7
+        (jit_aarch64_asm:eor(r0, r0, 3))/binary,
+        (jit_aarch64_asm:cmp_w(r0, 2))/binary,
+        (jit_aarch64_asm:ret())/binary
+    >>,
+    %% If term_compare() failed, this does not return: the address that ret would go to is
+    %% the site of the error, for the first frame of the stack trace. It needs to tell if the
+    %% function has no stack frame, see jit_site_t in jit.h: it has none if lr is loaded
+    %% again just after the call. The highest bit of ldr is set, and it is clear in both b
+    %% and b.cond, that are there otherwise. In both cases what the caller has in lr is
+    %% stored, in its frame or in ctx->cp.
+    %%
+    %% term_compare() only fails if malloc() does, when terms are nested so deep that its
+    %% stack has to grow. No Erlang code can be sure to cause this, so no test of the VM
+    %% comes here. Unit tests check this code and what is after the calls.
+    State4 = append_code(State3, <<
+        (jit_aarch64_asm:ldr(?LR_REG, {sp}, 16))/binary,
+        (jit_aarch64_asm:cbz_w(r0, 4 + byte_size(Result)))/binary,
+        Result/binary,
+        (jit_aarch64_asm:ldr_w(r0, {?LR_REG, 0}))/binary,
+        (jit_aarch64_asm:lsr(r0, r0, 31))/binary,
+        (jit_aarch64_asm:orr(r0, ?LR_REG, r0))/binary
+    >>),
+    State5 = call_primitive_last(
+        free_native_registers(State4, [r7, r8, r9, r10, r11, r12, r13, r14, r15]),
+        ?PRIM_HANDLE_ERROR,
+        [ctx, jit_state, {free, r0}]
+    ),
+    State5#state{lr = LR}.
+
+%% @private
+%% The part of term_comparison_stub/2 for two terms that are not the same word: elements,
+%% in x5 and x6, from the start, and those in x0 and x1 from label not_boxed. It does not
+%% go on after its end
+compare_immediates(?TERM_COMPARE_EQUAL_ONLY) ->
+    [
+        jit_aarch64_asm:and_(r2, r5, r6),
+        {branch, b, both_tags},
+        {label, not_boxed},
+        jit_aarch64_asm:and_(r2, r0, r1),
+        {label, both_tags},
+        %% Both bits are set in the conjunction if both terms are immediate
+        jit_aarch64_asm:and_(r2, r2, ?TERM_PRIMARY_MASK),
+        jit_aarch64_asm:cmp(r2, ?TERM_PRIMARY_IMMED),
+        {branch, ne, term_compare},
+        less(),
+        jit_aarch64_asm:ret()
+    ];
+compare_immediates(?TERM_COMPARE_NO_OPTS) ->
+    IsNot = fun(Reg, Mask, Tag) ->
+        [jit_aarch64_asm:and_(r2, Reg, Mask), jit_aarch64_asm:cmp(r2, Tag)]
+    end,
+    [
+        jit_aarch64_asm:and_(r2, r5, r6),
+        IsNot(r2, ?TERM_IMMED_TAG_MASK, ?TERM_INTEGER_TAG),
+        {branch, ne, not_integers},
+        jit_aarch64_asm:cmp(r5, r6),
+        jit_aarch64_asm:ret(),
+        {label, not_boxed},
+        jit_aarch64_asm:mov(r5, r0),
+        jit_aarch64_asm:mov(r6, r1),
+        {label, not_integers},
+        jit_aarch64_asm:and_(r2, r5, ?TERM_IMMED2_TAG_MASK),
+        jit_aarch64_asm:and_(r3, r6, ?TERM_IMMED2_TAG_MASK),
+        jit_aarch64_asm:cmp(r2, ?TERM_IMMED2_ATOM),
+        jit_aarch64_asm:ccmp(r3, ?TERM_IMMED2_ATOM, 0, eq),
+        {branch, ne, not_atoms},
+        jit_aarch64_asm:ldr(r2, {?CTX_REG, 0}),
+        jit_aarch64_asm:ldr(r2, {r2, ?GLOBAL_ATOM_TABLE}),
+        jit_aarch64_asm:ldr(r2, {r2, ?ATOM_TABLE_INDEX_TO_NODE}),
+        jit_aarch64_asm:lsr(r5, r5, ?TERM_IMMED2_TAG_SIZE),
+        jit_aarch64_asm:lsr(r6, r6, ?TERM_IMMED2_TAG_SIZE),
+        jit_aarch64_asm:ldr(r5, {r2, r5, lsl, 3}),
+        jit_aarch64_asm:ldr(r6, {r2, r6, lsl, 3}),
+        jit_aarch64_asm:ldr(r5, {r5, ?HNODE_SORT_KEY}),
+        jit_aarch64_asm:ldr(r6, {r6, ?HNODE_SORT_KEY}),
+        jit_aarch64_asm:cmp(r5, r6),
+        {branch, eq, term_compare},
+        %% These integers are unsigned: compare 0 with 1 if the first one is lower, and
+        %% clear all flags, for "greater", if not
+        jit_aarch64_asm:ccmp(xzr, 1, 0, cc),
+        jit_aarch64_asm:ret(),
+        {label, not_atoms},
+        IsNot(r5, ?TERM_IMMED_TAG_MASK, ?TERM_INTEGER_TAG),
+        {branch, ne, first_not_integer},
+        %% A small integer and an immediate term, that is not one too
+        IsNot(r6, ?TERM_IMMED_TAG_MASK, ?TERM_INTEGER_TAG),
+        {branch, eq, term_compare},
+        IsNot(r6, ?TERM_PRIMARY_MASK, ?TERM_PRIMARY_IMMED),
+        {branch, ne, term_compare},
+        less(),
+        jit_aarch64_asm:ret(),
+        {label, first_not_integer},
+        IsNot(r6, ?TERM_IMMED_TAG_MASK, ?TERM_INTEGER_TAG),
+        {branch, ne, term_compare},
+        IsNot(r5, ?TERM_PRIMARY_MASK, ?TERM_PRIMARY_IMMED),
+        {branch, ne, term_compare},
+        %% ctx is neither null nor negative
+        jit_aarch64_asm:cmp(?CTX_REG, xzr),
+        jit_aarch64_asm:ret()
+    ].
+
+%% @private
+%% Set the flags of a comparison with a greater term
+less() -> jit_aarch64_asm:cmp(xzr, ?CTX_REG).
+
+%% @private
+%% Assemble code with local labels, from a list of binaries, {label, Name} and
+%% {branch, Branch, Name}, where Branch is b or what rewrite_branch_instruction/2 takes.
+stub_assemble(Items) ->
+    {_, Labels} = lists:foldl(
+        fun
+            ({label, Name}, {Offset, Acc}) -> {Offset, Acc#{Name => Offset}};
+            ({branch, _, _}, {Offset, Acc}) -> {Offset + 4, Acc};
+            (Code, {Offset, Acc}) -> {Offset + byte_size(Code), Acc}
+        end,
+        {0, #{}},
+        Items
+    ),
+    lists:foldl(
+        fun
+            ({label, _}, Acc) ->
+                Acc;
+            ({branch, Branch, Name}, Acc) ->
+                Distance = map_get(Name, Labels) - byte_size(Acc),
+                <<Acc/binary, (stub_branch(Branch, Distance))/binary>>;
+            (Code, Acc) ->
+                <<Acc/binary, Code/binary>>
+        end,
+        <<>>,
+        Items
+    ).
+
+%% @private
+stub_branch(b, Distance) -> jit_aarch64_asm:b(Distance);
+stub_branch(Branch, Distance) -> rewrite_branch_instruction(Branch, Distance).
 
 %%-----------------------------------------------------------------------------
 %% @doc Reset the tracked register state to fresh (all scratch available, no
@@ -1659,10 +1818,17 @@ jump_to_label_cond(StateP, {'and', _} = Cond, Label) ->
     %% which if_block already handles.
     if_block(StateP, Cond, fun(BSt) -> jump_to_label(BSt, Label) end);
 jump_to_label_cond(StateP, Cond, Label) ->
-    #state{stream_module = SM, labels = Labels} = State = pending_filter_label(StateP, Label),
-    Offset0 = SM:offset(State#state.stream),
+    State = pending_filter_label(StateP, Label),
+    Offset0 = offset(State),
     {State1, CC, BranchInstrOffset} = if_block_cond(State, resolve_test_operands(Cond)),
-    BranchOffset = Offset0 + BranchInstrOffset,
+    complete_cond_branch(State1, CC, Label, Offset0 + BranchInstrOffset).
+
+%% @private
+%% Make the branch that was just emitted at BranchOffset, which is the one that skips a
+%% block when the condition is false, jump to Label when it is true.
+complete_cond_branch(
+    #state{stream_module = SM, labels = Labels} = State1, CC, Label, BranchOffset
+) ->
     case Labels of
         #{Label := LabelOffset} ->
             %% Backward label: the exact distance is known, emit the minimal
@@ -1836,8 +2002,6 @@ can_test_in_place(_Value) -> false.
 %% condition carries is an integer or an atom.
 resolve_test_operands({'and', Conds}) ->
     {'and', [resolve_test_operands(C) || C <- Conds]};
-resolve_test_operands({'(wide)', Cond}) ->
-    {'(wide)', resolve_test_operands(Cond)};
 resolve_test_operands(Cond) when is_tuple(Cond) ->
     list_to_tuple([resolve_test_operand(E) || E <- tuple_to_list(Cond)]);
 resolve_test_operands(Cond) ->
@@ -2228,11 +2392,6 @@ if_else_block_general(
         jit_aarch64_asm:cc() | {tbz | tbnz, atom(), 0..63} | {cbz, atom()},
         non_neg_integer()
     }.
-%% '(wide)' marks a condition whose guarded block is large. aarch64 guard
-%% branches already reach +/-1 MB (and overflows are relaxed by the sizing
-%% pass), so the marker carries no information here: strip it.
-if_block_cond(State0, {'(wide)', Cond}) ->
-    if_block_cond(State0, Cond);
 if_block_cond(
     #state{stream_module = StreamModule, stream = Stream0} = State0, frame_overlaps_heap
 ) ->

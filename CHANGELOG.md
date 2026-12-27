@@ -242,7 +242,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the module first
 - The aarch64 JIT reads the operands of tests and computes new terms in the registers of `x0` to
   `x3`, and no longer copies them from or to other registers. It also reads tuples and headers
-  without clearing the tag of their pointer first. Native code is 1.4% smaller
+  without clearing the tag of their pointer first. Comparisons of terms of any type with `<`, `>=`,
+  `==` and `/=` take less code and fewer instructions. Native code is 2.6% smaller
 - The x86_64 JIT tests the type of the terms of `x` and `y` registers, and compares them with atoms
   and small integers, without copying them to a native register first. It also reads tuples, maps and
   headers without clearing the tag of their pointer first. Comparisons of terms of any type

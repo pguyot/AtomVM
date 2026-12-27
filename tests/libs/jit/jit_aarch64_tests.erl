@@ -3338,6 +3338,537 @@ x_regs_of_primitives_test_() ->
      || {Name, Primitive, Args, Stored, Loaded} <- x_regs_calls()
     ].
 
+%% Two small integers are compared here, and all other terms by the code that is called,
+%% that gives its result in the flags: there is one branch to the label. lr is only stored
+%% and loaded again if the function has no stack frame
+compare_terms_test_() ->
+    [
+        {
+            Name,
+            ?_test(?assertStream(aarch64, Dump, ?BACKEND:stream(compare_terms(Frame, Comparison))))
+        }
+     || {Name, Frame, Comparison, Dump} <- [
+            {"two x registers", framed, {{x_reg, 0}, '<', {x_reg, 1}}, <<
+                "   0:	8a1a0331 	and	x17, x25, x26\n"
+                "   4:	92400e31 	and	x17, x17, #0xf\n"
+                "   8:	f1003e3f 	cmp	x17, #0xf\n"
+                "   c:	540000a0 	b.eq	0x20\n"
+                "  10:	aa1903e0 	mov	x0, x25\n"
+                "  14:	aa1a03e1 	mov	x1, x26\n"
+                "  18:	94000000 	bl	0x18\n"
+                "  1c:	14000002 	b	0x24\n"
+                "  20:	eb1a033f 	cmp	x25, x26\n"
+                "  24:	5400000a 	b.ge	0x24"
+            >>},
+            {"two x registers, without a stack frame", frameless, {{x_reg, 0}, '<', {x_reg, 1}}, <<
+                "   0:	8a1a0331 	and	x17, x25, x26\n"
+                "   4:	92400e31 	and	x17, x17, #0xf\n"
+                "   8:	f1003e3f 	cmp	x17, #0xf\n"
+                "   c:	540000e0 	b.eq	0x28\n"
+                "  10:	aa1903e0 	mov	x0, x25\n"
+                "  14:	aa1a03e1 	mov	x1, x26\n"
+                "  18:	f90072be 	str	x30, [x21, #224]\n"
+                "  1c:	94000000 	bl	0x1c\n"
+                "  20:	f94072be 	ldr	x30, [x21, #224]\n"
+                "  24:	14000002 	b	0x2c\n"
+                "  28:	eb1a033f 	cmp	x25, x26\n"
+                "  2c:	5400000a 	b.ge	0x2c"
+            >>},
+            {"a y register and an x register that has no home", framed,
+                {{y_reg, 0}, '>=', {x_reg, 7}}, <<
+                    "   0:	f94002e7 	ldr	x7, [x23]\n"
+                    "   4:	f9404aa8 	ldr	x8, [x21, #144]\n"
+                    "   8:	8a0800f1 	and	x17, x7, x8\n"
+                    "   c:	92400e31 	and	x17, x17, #0xf\n"
+                    "  10:	f1003e3f 	cmp	x17, #0xf\n"
+                    "  14:	540000a0 	b.eq	0x28\n"
+                    "  18:	aa0703e0 	mov	x0, x7\n"
+                    "  1c:	aa0803e1 	mov	x1, x8\n"
+                    "  20:	94000000 	bl	0x20\n"
+                    "  24:	14000002 	b	0x2c\n"
+                    "  28:	eb0800ff 	cmp	x7, x8\n"
+                    "  2c:	5400000b 	b.lt	0x2c"
+                >>},
+            {"an integer", framed, {{x_reg, 2}, '<', 16#5F}, <<
+                "   0:	92400f71 	and	x17, x27, #0xf\n"
+                "   4:	f1003e3f 	cmp	x17, #0xf\n"
+                "   8:	540000a0 	b.eq	0x1c\n"
+                "   c:	aa1b03e0 	mov	x0, x27\n"
+                "  10:	d2800be1 	mov	x1, #0x5f\n"
+                "  14:	94000000 	bl	0x14\n"
+                "  18:	14000002 	b	0x20\n"
+                "  1c:	f1017f7f 	cmp	x27, #0x5f\n"
+                "  20:	5400000a 	b.ge	0x20"
+            >>},
+            {"an integer first", framed, {16#5F, '>=', {x_reg, 0}}, <<
+                "   0:	92400f31 	and	x17, x25, #0xf\n"
+                "   4:	f1003e3f 	cmp	x17, #0xf\n"
+                "   8:	540000a0 	b.eq	0x1c\n"
+                "   c:	aa1903e0 	mov	x0, x25\n"
+                "  10:	d2800be1 	mov	x1, #0x5f\n"
+                "  14:	94000000 	bl	0x14\n"
+                "  18:	14000002 	b	0x20\n"
+                "  1c:	f1017f3f 	cmp	x25, #0x5f\n"
+                "  20:	5400000c 	b.gt	0x20"
+            >>},
+            {"an integer first, the other order", framed, {16#5F, '<', {x_reg, 0}}, <<
+                "   0:	92400f31 	and	x17, x25, #0xf\n"
+                "   4:	f1003e3f 	cmp	x17, #0xf\n"
+                "   8:	540000a0 	b.eq	0x1c\n"
+                "   c:	aa1903e0 	mov	x0, x25\n"
+                "  10:	d2800be1 	mov	x1, #0x5f\n"
+                "  14:	94000000 	bl	0x14\n"
+                "  18:	14000002 	b	0x20\n"
+                "  1c:	f1017f3f 	cmp	x25, #0x5f\n"
+                "  20:	5400000d 	b.le	0x20"
+            >>},
+            {"an integer that cmp does not take", framed, {{x_reg, 0}, '<', 16#12345F}, <<
+                "   0:	92400f31 	and	x17, x25, #0xf\n"
+                "   4:	f1003e3f 	cmp	x17, #0xf\n"
+                "   8:	540000c0 	b.eq	0x20\n"
+                "   c:	aa1903e0 	mov	x0, x25\n"
+                "  10:	d2868be1 	mov	x1, #0x345f\n"
+                "  14:	f2a00241 	movk	x1, #0x12, lsl #16\n"
+                "  18:	94000000 	bl	0x18\n"
+                "  1c:	14000004 	b	0x2c\n"
+                "  20:	d2868bf0 	mov	x16, #0x345f\n"
+                "  24:	f2a00250 	movk	x16, #0x12, lsl #16\n"
+                "  28:	eb10033f 	cmp	x25, x16\n"
+                "  2c:	5400000a 	b.ge	0x2c"
+            >>},
+            {"an atom", framed, {{x_reg, 0}, '<', 16#4B}, <<
+                "   0:	aa1903e0 	mov	x0, x25\n"
+                "   4:	d2800961 	mov	x1, #0x4b\n"
+                "   8:	94000000 	bl	0x8\n"
+                "   c:	5400000a 	b.ge	0xc"
+            >>},
+            {"an atom, without a stack frame", frameless, {{x_reg, 0}, '<', 16#4B}, <<
+                "   0:	aa1903e0 	mov	x0, x25\n"
+                "   4:	d2800961 	mov	x1, #0x4b\n"
+                "   8:	f90072be 	str	x30, [x21, #224]\n"
+                "   c:	94000000 	bl	0xc\n"
+                "  10:	f94072be 	ldr	x30, [x21, #224]\n"
+                "  14:	5400000a 	b.ge	0x14"
+            >>},
+            {"equality", framed, {{y_reg, 1}, '==', {x_reg, 3}}, <<
+                "   0:	f94006e7 	ldr	x7, [x23, #8]\n"
+                "   4:	8a1c00f1 	and	x17, x7, x28\n"
+                "   8:	92400e31 	and	x17, x17, #0xf\n"
+                "   c:	f1003e3f 	cmp	x17, #0xf\n"
+                "  10:	540000a0 	b.eq	0x24\n"
+                "  14:	aa0703e0 	mov	x0, x7\n"
+                "  18:	aa1c03e1 	mov	x1, x28\n"
+                "  1c:	94000000 	bl	0x1c\n"
+                "  20:	14000002 	b	0x28\n"
+                "  24:	eb1c00ff 	cmp	x7, x28\n"
+                "  28:	54000001 	b.ne	0x28"
+            >>},
+            {"equality with an integer first", framed, {16#5F, '!=', {x_reg, 3}}, <<
+                "   0:	92400f91 	and	x17, x28, #0xf\n"
+                "   4:	f1003e3f 	cmp	x17, #0xf\n"
+                "   8:	540000a0 	b.eq	0x1c\n"
+                "   c:	aa1c03e0 	mov	x0, x28\n"
+                "  10:	d2800be1 	mov	x1, #0x5f\n"
+                "  14:	94000000 	bl	0x14\n"
+                "  18:	14000002 	b	0x20\n"
+                "  1c:	f1017f9f 	cmp	x28, #0x5f\n"
+                "  20:	54000000 	b.eq	0x20"
+            >>}
+        ]
+    ].
+
+%% The code of a comparison, and of what it calls
+compare_terms(Frame, Comparison) ->
+    compare_terms_from(?BACKEND:set_frame_state(new_state(), Frame), Comparison).
+
+compare_terms_from(State0, Comparison) ->
+    State1 = ?BACKEND:jump_to_label_if_terms(State0, Comparison, 42),
+    ?BACKEND:assert_all_native_free(State1),
+    State1.
+
+called_code(State) ->
+    {Code, _} = called_code_and_state(State),
+    Code.
+
+called_code_and_state(State0) ->
+    {[{Ref, BodyFun}], State1} = ?BACKEND:take_deferred_stubs(State0),
+    State2 = ?BACKEND:reset_regs_fresh(?BACKEND:add_label(State1, Ref)),
+    Offset = ?BACKEND:offset(State2),
+    State3 = BodyFun(State2),
+    ?BACKEND:assert_all_native_free(State3),
+    <<_:Offset/binary, Code/binary>> = ?BACKEND:stream(State3),
+    {Code, State3}.
+
+%% The code that comparisons call. What sets the flags of the result is just before ret,
+%% or before branches, cbz and lsr, which do not change them: cmp for the same word, two
+%% headers of empty tuples, two integers, and the result of term_compare(), subs after
+%% the last element, ccmp for two atoms, and cmp of 0 with ctx for an integer and another
+%% immediate term. If term_compare() fails, this goes to the primitive that handles errors
+%% with the address to return to, and its lowest bit set if the caller has no stack frame.
+term_order_stub_test() ->
+    Code = called_code(compare_terms(framed, {{x_reg, 0}, '<', {x_reg, 1}})),
+    ?assertEqual(Code, called_code(compare_terms(frameless, {{y_reg, 0}, '>=', 16#5F}))),
+    ?assertStream(
+        aarch64,
+        <<
+            "   0:	eb01001f 	cmp	x0, x1\n"
+            "   4:	54000260 	b.eq	0x50\n"
+            "   8:	aa010002 	orr	x2, x0, x1\n"
+            "   c:	37000302 	tbnz	w2, #0, 0x6c\n"
+            "  10:	f85fe002 	ldur	x2, [x0, #-2]\n"
+            "  14:	f240145f 	tst	x2, #0x3f\n"
+            "  18:	54000781 	b.ne	0x108\n"
+            "  1c:	f85fe023 	ldur	x3, [x1, #-2]\n"
+            "  20:	eb03005f 	cmp	x2, x3\n"
+            "  24:	54000721 	b.ne	0x108\n"
+            "  28:	d346fc42 	lsr	x2, x2, #6\n"
+            "  2c:	b4000122 	cbz	x2, 0x50\n"
+            "  30:	91001803 	add	x3, x0, #0x6\n"
+            "  34:	91001824 	add	x4, x1, #0x6\n"
+            "  38:	f8408465 	ldr	x5, [x3], #8\n"
+            "  3c:	f8408486 	ldr	x6, [x4], #8\n"
+            "  40:	eb0600bf 	cmp	x5, x6\n"
+            "  44:	54000081 	b.ne	0x54\n"
+            "  48:	f1000442 	subs	x2, x2, #0x1\n"
+            "  4c:	54ffff61 	b.ne	0x38\n"
+            "  50:	d65f03c0 	ret\n"
+            "  54:	8a0600a2 	and	x2, x5, x6\n"
+            "  58:	92400c42 	and	x2, x2, #0xf\n"
+            "  5c:	f1003c5f 	cmp	x2, #0xf\n"
+            "  60:	540000a1 	b.ne	0x74\n"
+            "  64:	eb0600bf 	cmp	x5, x6\n"
+            "  68:	d65f03c0 	ret\n"
+            "  6c:	aa0003e5 	mov	x5, x0\n"
+            "  70:	aa0103e6 	mov	x6, x1\n"
+            "  74:	924014a2 	and	x2, x5, #0x3f\n"
+            "  78:	924014c3 	and	x3, x6, #0x3f\n"
+            "  7c:	f1002c5f 	cmp	x2, #0xb\n"
+            "  80:	fa4b0860 	ccmp	x3, #0xb, #0x0, eq\n"
+            "  84:	540001c1 	b.ne	0xbc\n"
+            "  88:	f94002a2 	ldr	x2, [x21]\n"
+            "  8c:	f9400442 	ldr	x2, [x2, #8]\n"
+            "  90:	f9401042 	ldr	x2, [x2, #32]\n"
+            "  94:	d346fca5 	lsr	x5, x5, #6\n"
+            "  98:	d346fcc6 	lsr	x6, x6, #6\n"
+            "  9c:	f8657845 	ldr	x5, [x2, x5, lsl #3]\n"
+            "  a0:	f8667846 	ldr	x6, [x2, x6, lsl #3]\n"
+            "  a4:	f94008a5 	ldr	x5, [x5, #16]\n"
+            "  a8:	f94008c6 	ldr	x6, [x6, #16]\n"
+            "  ac:	eb0600bf 	cmp	x5, x6\n"
+            "  b0:	540002c0 	b.eq	0x108\n"
+            "  b4:	fa413be0 	ccmp	xzr, #0x1, #0x0, cc\n"
+            "  b8:	d65f03c0 	ret\n"
+            "  bc:	92400ca2 	and	x2, x5, #0xf\n"
+            "  c0:	f1003c5f 	cmp	x2, #0xf\n"
+            "  c4:	54000121 	b.ne	0xe8\n"
+            "  c8:	92400cc2 	and	x2, x6, #0xf\n"
+            "  cc:	f1003c5f 	cmp	x2, #0xf\n"
+            "  d0:	540001c0 	b.eq	0x108\n"
+            "  d4:	924004c2 	and	x2, x6, #0x3\n"
+            "  d8:	f1000c5f 	cmp	x2, #0x3\n"
+            "  dc:	54000161 	b.ne	0x108\n"
+            "  e0:	eb1503ff 	cmp	xzr, x21\n"
+            "  e4:	d65f03c0 	ret\n"
+            "  e8:	92400cc2 	and	x2, x6, #0xf\n"
+            "  ec:	f1003c5f 	cmp	x2, #0xf\n"
+            "  f0:	540000c1 	b.ne	0x108\n"
+            "  f4:	924004a2 	and	x2, x5, #0x3\n"
+            "  f8:	f1000c5f 	cmp	x2, #0x3\n"
+            "  fc:	54000061 	b.ne	0x108\n"
+            " 100:	eb1f02bf 	cmp	x21, xzr\n"
+            " 104:	d65f03c0 	ret\n"
+            " 108:	f81f0ffe 	str	x30, [sp, #-16]!\n"
+            " 10c:	f9402e90 	ldr	x16, [x20, #88]\n"
+            " 110:	a9bf23e7 	stp	x7, x8, [sp, #-16]!\n"
+            " 114:	a9bf2be9 	stp	x9, x10, [sp, #-16]!\n"
+            " 118:	a9bf33eb 	stp	x11, x12, [sp, #-16]!\n"
+            " 11c:	a9bf3bed 	stp	x13, x14, [sp, #-16]!\n"
+            " 120:	f81f0fef 	str	x15, [sp, #-16]!\n"
+            " 124:	d2800002 	mov	x2, #0x0\n"
+            " 128:	d63f0200 	blr	x16\n"
+            " 12c:	f84107ef 	ldr	x15, [sp], #16\n"
+            " 130:	a8c13bed 	ldp	x13, x14, [sp], #16\n"
+            " 134:	a8c133eb 	ldp	x11, x12, [sp], #16\n"
+            " 138:	a8c12be9 	ldp	x9, x10, [sp], #16\n"
+            " 13c:	a8c123e7 	ldp	x7, x8, [sp], #16\n"
+            " 140:	f84107fe 	ldr	x30, [sp], #16\n"
+            " 144:	34000080 	cbz	w0, 0x154\n"
+            " 148:	d2400400 	eor	x0, x0, #0x3\n"
+            " 14c:	7100081f 	cmp	w0, #0x2\n"
+            " 150:	d65f03c0 	ret\n"
+            " 154:	b94003c0 	ldr	w0, [x30]\n"
+            " 158:	d35ffc00 	lsr	x0, x0, #31\n"
+            " 15c:	aa0003c0 	orr	x0, x30, x0\n"
+            " 160:	f9401a87 	ldr	x7, [x20, #48]\n"
+            " 164:	f9000eb6 	str	x22, [x21, #24]\n"
+            " 168:	f9002ab7 	str	x23, [x21, #80]\n"
+            " 16c:	b9001278 	str	w24, [x19, #16]\n"
+            " 170:	f9401a7e 	ldr	x30, [x19, #48]\n"
+            " 174:	d61f00e0 	br	x7"
+        >>,
+        Code
+    ).
+
+%% For ==, only the zero flag matters
+term_equality_stub_test() ->
+    Code = called_code(compare_terms(framed, {{x_reg, 0}, '==', {x_reg, 1}})),
+    ?assertEqual(Code, called_code(compare_terms(frameless, {{y_reg, 0}, '!=', 16#5F}))),
+    ?assertStream(
+        aarch64,
+        <<
+            "   0:	eb01001f 	cmp	x0, x1\n"
+            "   4:	54000260 	b.eq	0x50\n"
+            "   8:	aa010002 	orr	x2, x0, x1\n"
+            "   c:	37000282 	tbnz	w2, #0, 0x5c\n"
+            "  10:	f85fe002 	ldur	x2, [x0, #-2]\n"
+            "  14:	f240145f 	tst	x2, #0x3f\n"
+            "  18:	540002e1 	b.ne	0x74\n"
+            "  1c:	f85fe023 	ldur	x3, [x1, #-2]\n"
+            "  20:	eb03005f 	cmp	x2, x3\n"
+            "  24:	54000281 	b.ne	0x74\n"
+            "  28:	d346fc42 	lsr	x2, x2, #6\n"
+            "  2c:	b4000122 	cbz	x2, 0x50\n"
+            "  30:	91001803 	add	x3, x0, #0x6\n"
+            "  34:	91001824 	add	x4, x1, #0x6\n"
+            "  38:	f8408465 	ldr	x5, [x3], #8\n"
+            "  3c:	f8408486 	ldr	x6, [x4], #8\n"
+            "  40:	eb0600bf 	cmp	x5, x6\n"
+            "  44:	54000081 	b.ne	0x54\n"
+            "  48:	f1000442 	subs	x2, x2, #0x1\n"
+            "  4c:	54ffff61 	b.ne	0x38\n"
+            "  50:	d65f03c0 	ret\n"
+            "  54:	8a0600a2 	and	x2, x5, x6\n"
+            "  58:	14000002 	b	0x60\n"
+            "  5c:	8a010002 	and	x2, x0, x1\n"
+            "  60:	92400442 	and	x2, x2, #0x3\n"
+            "  64:	f1000c5f 	cmp	x2, #0x3\n"
+            "  68:	54000061 	b.ne	0x74\n"
+            "  6c:	eb1503ff 	cmp	xzr, x21\n"
+            "  70:	d65f03c0 	ret\n"
+            "  74:	f81f0ffe 	str	x30, [sp, #-16]!\n"
+            "  78:	f9402e90 	ldr	x16, [x20, #88]\n"
+            "  7c:	a9bf23e7 	stp	x7, x8, [sp, #-16]!\n"
+            "  80:	a9bf2be9 	stp	x9, x10, [sp, #-16]!\n"
+            "  84:	a9bf33eb 	stp	x11, x12, [sp, #-16]!\n"
+            "  88:	a9bf3bed 	stp	x13, x14, [sp, #-16]!\n"
+            "  8c:	f81f0fef 	str	x15, [sp, #-16]!\n"
+            "  90:	d2800042 	mov	x2, #0x2\n"
+            "  94:	d63f0200 	blr	x16\n"
+            "  98:	f84107ef 	ldr	x15, [sp], #16\n"
+            "  9c:	a8c13bed 	ldp	x13, x14, [sp], #16\n"
+            "  a0:	a8c133eb 	ldp	x11, x12, [sp], #16\n"
+            "  a4:	a8c12be9 	ldp	x9, x10, [sp], #16\n"
+            "  a8:	a8c123e7 	ldp	x7, x8, [sp], #16\n"
+            "  ac:	f84107fe 	ldr	x30, [sp], #16\n"
+            "  b0:	34000080 	cbz	w0, 0xc0\n"
+            "  b4:	d2400400 	eor	x0, x0, #0x3\n"
+            "  b8:	7100081f 	cmp	w0, #0x2\n"
+            "  bc:	d65f03c0 	ret\n"
+            "  c0:	b94003c0 	ldr	w0, [x30]\n"
+            "  c4:	d35ffc00 	lsr	x0, x0, #31\n"
+            "  c8:	aa0003c0 	orr	x0, x30, x0\n"
+            "  cc:	f9401a87 	ldr	x7, [x20, #48]\n"
+            "  d0:	f9000eb6 	str	x22, [x21, #24]\n"
+            "  d4:	f9002ab7 	str	x23, [x21, #80]\n"
+            "  d8:	b9001278 	str	w24, [x19, #16]\n"
+            "  dc:	f9401a7e 	ldr	x30, [x19, #48]\n"
+            "  e0:	d61f00e0 	br	x7"
+        >>,
+        Code
+    ).
+
+%% Every ret is just after an instruction that sets all flags of the result. For the first
+%% one, that branches reach too, this checks what is before them
+term_comparison_exits_test_() ->
+    Ret = jit_aarch64_asm:ret(),
+    Exits = [
+        {last_element, <<
+            (jit_aarch64_asm:subs(r2, r2, 1))/binary, (jit_aarch64_asm:bcc(ne, -20))/binary
+        >>},
+        {integers, jit_aarch64_asm:cmp(r5, r6)},
+        {atoms, jit_aarch64_asm:ccmp(xzr, 1, 0, cc)},
+        {less, jit_aarch64_asm:cmp(xzr, r21)},
+        {greater, jit_aarch64_asm:cmp(r21, xzr)},
+        {from_c, <<
+            (jit_aarch64_asm:eor(r0, r0, 3))/binary, (jit_aarch64_asm:cmp_w(r0, 2))/binary
+        >>}
+    ],
+    [
+        ?_test(begin
+            Code = called_code(compare_terms(framed, {{x_reg, 0}, Op, {x_reg, 1}})),
+            Returns = [Offset || {Offset, 4} <- binary:matches(Code, Ret), Offset rem 4 =:= 0],
+            ?assertEqual(Expected, [
+                [
+                    Name
+                 || {Name, Before} <- Exits,
+                    Size <- [byte_size(Before)],
+                    binary:part(Code, Offset - Size, Size) =:= Before
+                ]
+             || Offset <- Returns
+            ]),
+            %% The branches to the first ret: after cmp of the two words, and after cmp of
+            %% the two headers and instructions that do not change flags
+            [Return | _] = Returns,
+            SameWord = <<
+                (jit_aarch64_asm:cmp(r0, r1))/binary, (jit_aarch64_asm:bcc(eq, Return - 4))/binary
+            >>,
+            ?assertEqual({0, 8}, binary:match(Code, SameWord)),
+            {Headers, 8} = binary:match(Code, <<
+                (jit_aarch64_asm:cmp(r2, r3))/binary,
+                (jit_aarch64_asm:bcc(ne, NotTuples))/binary
+            >>),
+            Empty = Headers + 12,
+            ?assertEqual(
+                <<
+                    (jit_aarch64_asm:lsr(r2, r2, 6))/binary,
+                    (jit_aarch64_asm:cbz(r2, Return - Empty))/binary
+                >>,
+                binary:part(Code, Headers + 8, 8)
+            )
+        end)
+     || {Op, NotTuples, Expected} <- [
+            {'<', 228, [[last_element], [integers], [atoms], [less], [greater], [from_c]]},
+            {'==', 80, [[last_element], [less], [from_c]]}
+        ]
+    ].
+
+%% An error of a comparison is raised as call_primitive_last/3 does for other opcodes, in
+%% a function that has a stack frame, as lr has been stored if there is none
+term_comparison_failure_test_() ->
+    [
+        ?_test(begin
+            Code = called_code(compare_terms(framed, {{x_reg, 0}, Op, {x_reg, 1}})),
+            State0 = ?BACKEND:set_frame_state(new_state(), framed),
+            {State1, r0} = ?BACKEND:call_primitive(State0, ?PRIM_TERM_COMPARE, [ctx, jit_state]),
+            Size = byte_size(?BACKEND:stream(State1)),
+            State2 = ?BACKEND:call_primitive_last(State1, ?PRIM_HANDLE_ERROR, [
+                ctx, jit_state, {free, r0}
+            ]),
+            <<_:Size/binary, Raise/binary>> = ?BACKEND:stream(State2),
+            Expected = <<
+                (jit_aarch64_asm:ldr_w(r0, {r30, 0}))/binary,
+                (jit_aarch64_asm:lsr(r0, r0, 31))/binary,
+                (jit_aarch64_asm:orr(r0, r30, r0))/binary,
+                Raise/binary
+            >>,
+            ?assertEqual(Expected, binary:part(Code, byte_size(Code), -byte_size(Expected)))
+        end)
+     || Op <- ['<', '==']
+    ].
+
+%% The highest bit of the instruction after the call, where the code that raises the error
+%% reads it, is set if the function has no stack frame, and only then
+term_comparison_site_test_() ->
+    [
+        ?_test(begin
+            State0 = Prepare(?BACKEND:set_frame_state(new_state(), Frame)),
+            Code = ?BACKEND:stream(compare_terms_from(State0, {{x_reg, 0}, Op, Second})),
+            After = lists:last(instructions_after_bl(Code)),
+            ?assertEqual({Frame, Bit}, {Frame, After bsr 31})
+        end)
+     || {Frame, Bit} <- [{framed, 0}, {frameless, 1}],
+        Op <- ['<', '>=', '==', '!='],
+        Second <- [{x_reg, 1}, 16#5F, 16#4B],
+        Prepare <- [
+            fun(State) -> State end,
+            %% lr has already been stored
+            fun(State) -> compare_terms_from(State, {{x_reg, 0}, '<', 16#4B}) end
+        ]
+    ].
+
+instructions_after_bl(<<_:24, 16#94, After:32/little, Rest/binary>>) ->
+    [After | instructions_after_bl(<<After:32/little, Rest/binary>>)];
+instructions_after_bl(<<_:32, Rest/binary>>) ->
+    instructions_after_bl(Rest);
+instructions_after_bl(<<>>) ->
+    [].
+
+%% The comparison can raise an error: what was stored to x registers before it stays, even
+%% if it is overwritten just after it
+compare_terms_keeps_stores_test_() ->
+    [
+        ?_test(begin
+            State1 = ?BACKEND:set_live_masks(new_state(), {#{42 => 0}, #{}}),
+            State2 = ?BACKEND:move_to_vm_register(State1, 16#1F, {x_reg, 5}),
+            State3 = Between(State2),
+            State4 = ?BACKEND:move_to_vm_register(State3, 16#2F, {x_reg, 5}),
+            Store = jit_aarch64_asm:str(r7, {r21, 16#80}),
+            <<_Move:4/binary, First:4/binary, _/binary>> = ?BACKEND:stream(State4),
+            ?assertEqual(Kept, First =:= Store)
+        end)
+     || {Kept, Between} <- [
+            {false, fun(State) -> State end},
+            {true, fun(State) -> compare_terms_from(State, {{x_reg, 0}, '<', {x_reg, 1}}) end}
+        ]
+    ].
+
+%% The call keeps what is known of all registers but those that it changes
+compare_terms_registers_test() ->
+    State0 = compare_terms_from(loaded_y_registers(), {{x_reg, 0}, '<', {x_reg, 1}}),
+    ?assertEqual(
+        lists:seq(0, 8),
+        [
+            Y
+         || Y <- lists:seq(0, 15),
+            {State1, _Reg} <- [?BACKEND:move_to_native_register(State0, {y_reg, Y})],
+            ?BACKEND:offset(State1) =:= ?BACKEND:offset(State0)
+        ]
+    ).
+
+%% The operands can be in the registers of the arguments
+compare_terms_arguments_test_() ->
+    State0 = loaded_y_registers(),
+    Size = ?BACKEND:offset(State0),
+    [
+        ?_test(begin
+            State1 = compare_terms_from(State0, {{y_reg, First}, '<', {y_reg, Second}}),
+            <<_:Size/binary, _Test:12/binary, _Branch:4/binary, Code/binary>> =
+                ?BACKEND:stream(State1),
+            MovesSize = byte_size(Moves),
+            <<Before:MovesSize/binary, Call:4/binary, _/binary>> = Code,
+            ?assertEqual({Moves, jit_aarch64_asm:bl(0)}, {Before, Call})
+        end)
+     || {First, Second, Moves} <- [
+            {15, 14, <<>>},
+            {0, 14, jit_aarch64_asm:mov(r0, r7)},
+            {15, 0, jit_aarch64_asm:mov(r1, r7)},
+            {14, 0, <<(jit_aarch64_asm:mov(r0, r1))/binary, (jit_aarch64_asm:mov(r1, r7))/binary>>},
+            {0, 15, <<(jit_aarch64_asm:mov(r1, r0))/binary, (jit_aarch64_asm:mov(r0, r7))/binary>>},
+            {14, 15, <<
+                (jit_aarch64_asm:mov(r17, r0))/binary,
+                (jit_aarch64_asm:mov(r0, r1))/binary,
+                (jit_aarch64_asm:mov(r1, r17))/binary
+            >>}
+        ]
+    ].
+
+%% All registers have a y register: y0 to y8 are in r7 to r15, y14 in r1 and y15 in r0
+loaded_y_registers() ->
+    {State1, Regs} = lists:foldl(
+        fun(Y, {StateAcc0, Acc}) ->
+            {StateAcc1, Reg} = ?BACKEND:move_to_native_register(StateAcc0, {y_reg, Y}),
+            {StateAcc1, [Reg | Acc]}
+        end,
+        {?BACKEND:set_frame_state(new_state(), framed), []},
+        lists:seq(0, 15)
+    ),
+    [r0, r1 | _] = Regs,
+    ?assertEqual([r7, r8, r9, r10, r11, r12, r13, r14, r15], lists:sublist(lists:reverse(Regs), 9)),
+    ?BACKEND:free_native_registers(State1, Regs).
+
+%% The call of term_compare() follows prim_x_regs/1: nothing is stored or loaded, and this
+%% is checked with ?JIT_VARIANT_POISON_X_REGS
+term_comparison_x_regs_test() ->
+    CodeFor = fun(Variant) ->
+        State = ?BACKEND:set_frame_state(new_state(Variant), framed),
+        called_code(compare_terms_from(State, {{x_reg, 0}, '<', {x_reg, 1}}))
+    end,
+    Code = CodeFor(?VARIANT),
+    ?assertEqual([], lists:append([x_reg_accesses(little_to_big(I)) || <<I:4/binary>> <= Code])),
+    Poison = CodeFor(?VARIANT bor ?JIT_VARIANT_POISON_X_REGS),
+    Brk = jit_aarch64_asm:brk(?PRIM_TERM_COMPARE),
+    ?assertEqual(4, length([I || <<I:4/binary>> <= Poison, I =:= Brk])).
+
 %% With ?JIT_VARIANT_POISON_X_REGS, those that are not stored get the poison, and
 %% those that are not loaded are checked: the number of the primitive is in the brk
 %% instructions, that are not reached if it does what prim_x_regs/1 says.

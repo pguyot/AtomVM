@@ -3917,17 +3917,24 @@ operands_in_registers_dump_test_() ->
             ?assertStream(Arch, Dump, function_code(Backend, Body, ?ATOMS_FUNCTION, <<>>, Range))
         end}
      || {Backend, Arch, Range, Dump} <- [
-            {jit_aarch64, aarch64, {16#18c, 16#1a0}, operands_in_registers_aarch64()}
+            {jit_aarch64, aarch64, {16#18c, 16#1bc}, operands_in_registers_aarch64()}
         ]
     ].
 
 operands_in_registers_aarch64() ->
     <<
-        "   0:	92400f27 	and	x7, x25, #0xf\n"
-        "   4:	f1003cff 	cmp	x7, #0xf\n"
-        "   8:	54000340 	b.eq	0x70\n"
-        "   c:	eb1a033f 	cmp	x25, x26\n"
-        "  10:	540002a0 	b.eq	0x64"
+        "   0:	8a1a0331 	and	x17, x25, x26\n"
+        "   4:	92400e31 	and	x17, x17, #0xf\n"
+        "   8:	f1003e3f 	cmp	x17, #0xf\n"
+        "   c:	540000e0 	b.eq	0x28\n"
+        "  10:	aa1903e0 	mov	x0, x25\n"
+        "  14:	aa1a03e1 	mov	x1, x26\n"
+        "  18:	f90072be 	str	x30, [x21, #224]\n"
+        "  1c:	94000029 	bl	0xc0\n"
+        "  20:	f94072be 	ldr	x30, [x21, #224]\n"
+        "  24:	14000002 	b	0x2c\n"
+        "  28:	eb1a033f 	cmp	x25, x26\n"
+        "  2c:	54fffccb 	b.lt	0xffffffffffffffc4"
     >>.
 
 %% is_map {f,1} {x,0}, put_list {x,0} {x,1} {x,2} and put_tuple2 {x,1} {list,[{x,0},{x,2}]}:

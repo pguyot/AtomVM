@@ -7767,9 +7767,14 @@ emit_tuple2_exact_eq(MMod, MSt0, Arg1Reg, Arg2Reg, Label, JumpOn, Fallback) ->
 %% Jump to Label if the comparison of Arg1 with Arg2 holds, Op being '<', '>=', '==', '!=',
 %% '=:=' or '=/='. A backend that has jump_to_label_if_terms/3 has its own code for this,
 %% which has to give the same results as term_compare() for all terms. Others get the one
-%% that Default emits.
+%% that Default emits, and so do those that have supports_inline_tuple2_eq/0 for '=:=' and
+%% '=/=': the code that is emitted then executes fewer instructions than a call.
 emit_term_comparison(MMod, MSt0, Label, Arg1, Op, Arg2, Default) ->
-    case erlang:function_exported(MMod, jump_to_label_if_terms, 3) of
+    HasOwnCode =
+        erlang:function_exported(MMod, jump_to_label_if_terms, 3) andalso
+            not ((Op =:= '=:=' orelse Op =:= '=/=') andalso
+                erlang:function_exported(MMod, supports_inline_tuple2_eq, 0)),
+    case HasOwnCode of
         true ->
             MMod:jump_to_label_if_terms(
                 MSt0, {unwrap_typed(Arg1), Op, unwrap_typed(Arg2)}, Label
@@ -7808,69 +7813,11 @@ emit_smallint_compare_fastpath(MMod, MSt0, Label, Arg1, Arg2, CompareOpts, FastF
         ),
         cond_jump_to_label({{free, ResultReg}, '&', JumpMask, '!=', 0}, Label, MMod, BSt2)
     end,
-    %% Backends with the factorized compare stub resolve the common
-    %% orderable shapes (lists with scalar heads, tuples by arity and
-    %% leftmost scalar-unequal element, small int vs other immediate,
-    %% immediate vs list) in one per-module stub before the C comparator;
-    %% its verdict is consumed with the same JumpMask as the C result.
-    NotSmallInt =
-        case erlang:function_exported(MMod, compare_stub_call, 3) of
-            true ->
-                fun(N1) ->
-                    {N2, StatusReg} = MMod:compare_stub_call(N1, Arg1Reg, Arg2Reg),
-                    MMod:if_else_block(
-                        N2,
-                        {StatusReg, '==', 0},
-                        fun(CSt0) ->
-                            CSt1 = MMod:free_native_registers(CSt0, [StatusReg]),
-                            Fallback(CSt1)
-                        end,
-                        fun(CSt0) ->
-                            CSt1 = MMod:free_native_registers(CSt0, [Arg1Reg, Arg2Reg]),
-                            cond_jump_to_label(
-                                {{free, StatusReg}, '&', JumpMask, '!=', 0}, Label, MMod, CSt1
-                            )
-                        end
-                    )
-                end;
-            false ->
-                Fallback
-        end,
-    %% Identical operands (same immediate or same boxed pointer) compare
-    %% equal for every ordering/equality op, so FastFn on the equal pair
-    %% decides without the C comparator. Identical small-int pairs already
-    %% resolve in the both-small-int branch below, so the check only pays
-    %% on the not-small-int path — where compiler workloads compare shared
-    %% subterms (atoms under ==, common list/tuple structure) constantly:
-    %% ~16% of the compare-op calls reaching C on the OTP corpus have
-    %% identical operands. Gated with the tuple2 machinery to keep other
-    %% backends' generated code unchanged.
-    NotSmallIntWithIdentity =
-        case erlang:function_exported(MMod, supports_inline_tuple2_eq, 0) of
-            true ->
-                fun(ISt0) ->
-                    MMod:if_else_block(
-                        ISt0,
-                        %% '(wide)': the guarded block is the whole
-                        %% not-identical subtree, far past the short-branch
-                        %% range of backends that have one.
-                        {'(wide)', {Arg1Reg, '!=', Arg2Reg}},
-                        NotSmallInt,
-                        fun(BSt1) ->
-                            BSt2 = FastFn(BSt1, test_operand_arg(Arg1Reg, Own1), Arg2Reg),
-                            MMod:free_native_registers(BSt2, [Arg2Reg])
-                        end
-                    )
-                end;
-            false ->
-                NotSmallInt
-        end,
     MMod:if_else_block(
         MSt2,
         {Arg1Reg, '&', ?TERM_IMMED_TAG_MASK, '!=', ?TERM_INTEGER_TAG},
-        %% Arg1 not a small integer: identity, then the tuple2 shape, then
-        %% the fallback.
-        NotSmallIntWithIdentity,
+        %% Arg1 not a small integer: fall back.
+        Fallback,
         %% Arg1 is a small integer: test Arg2.
         fun(BSt0) ->
             MMod:if_else_block(
@@ -9317,7 +9264,7 @@ get_map_element(MMod, MSt0, Map, Key, Dest, Label) ->
 
 %% Emit the bodies of the per-module callable stubs registered by
 %% MMod:stub_ref/3 (factorized inline sequences shared by many sites; see
-%% compare_stub_call in the aarch64 backend). Loops in case a body
+%% term_comparison_stub in the aarch64 backend). Loops in case a body
 %% registers another stub.
 flush_deferred_stubs(MMod, MSt0) ->
     case erlang:function_exported(MMod, take_deferred_stubs, 1) of
