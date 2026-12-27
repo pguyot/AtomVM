@@ -230,6 +230,26 @@ typedef struct Module Module;
 #if JIT_ARCH_TARGET == JIT_ARCH_AARCH64 || JIT_ARCH_TARGET == JIT_ARCH_X86_64
 #define JIT_CONSTANTS_BEFORE_CODE 1
 #endif
+
+/**
+ * @brief Find where an aarch64 instruction goes, if it is an unconditional branch
+ *
+ * @details Only the \c b instruction is followed, and only once.
+ *
+ * @param instruction   instruction
+ * @param address       address of the instruction
+ * @return the address that the instruction branches to, or \c address if it is
+ * another instruction
+ */
+static inline uintptr_t jit_aarch64_follow_branch(uint32_t instruction, uintptr_t address)
+{
+    // 6 bits of opcode, then the distance in instructions: 26 bits with the sign
+    if ((instruction >> 26) != 0x05) {
+        return address;
+    }
+    int32_t distance = (int32_t) ((instruction & 0x3FFFFFF) ^ 0x2000000) - 0x2000000;
+    return address + (uintptr_t) ((intptr_t) distance * 4);
+}
 #endif
 
 // Interface to native code:
