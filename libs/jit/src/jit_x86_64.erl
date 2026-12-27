@@ -961,6 +961,8 @@ term_equality_stub(State) -> term_comparison_stub(State, ?TERM_COMPARE_EQUAL_ONL
 %% <li>the same word twice: the terms are equal, whatever they are, as this is also what
 %% term_compare() looks at first;</li>
 %% <li>two small integers;</li>
+%% <li>a small integer and another immediate term, as numbers are before all other terms
+%% and no other immediate term is a number;</li>
 %% <li>two atoms, that are different ones since the words are. Their order is the one of
 %% the first 8 bytes of their names, that the atom table has as an integer. If they are
 %% the same, term_compare() compares the names. The atom table can grow meanwhile, but
@@ -969,12 +971,14 @@ term_equality_stub(State) -> term_comparison_stub(State, ?TERM_COMPARE_EQUAL_ONL
 %% change or move, and the arrays of pointers that were replaced are not freed. Each
 %% load depends on the previous one;</li>
 %% <li>two tuples of the same arity, if the first elements that are not the same word are
-%% two small integers or two atoms: all elements before them are equal, so the order of
-%% these two is the order of the tuples.</li>
+%% one of these pairs: all elements before them are equal, so the order of these two is
+%% the order of the tuples.</li>
 %% </ul>
 %% For all other pairs, term_compare() gets the two terms as they were, and not elements
 %% of them. The order of types is not the one of their tags, and an integer can be equal
-%% to a float, so nothing is decided here from two different tags.
+%% to a float, so nothing else is decided here from two different tags.
+%%
+%% For ==, two immediate terms that are not the same word are never equal.
 %%
 %% Nothing changes the flags between the instruction that sets them and ret. Only rcx,
 %% rdx and r8 change. The stack is aligned after the call that comes here.
@@ -1018,16 +1022,8 @@ term_comparison_stub(State, Opts) ->
             jit_x86_64_asm:cmpq(rcx, rcx),
             jit_x86_64_asm:retq(),
             {label, elements},
-            jit_x86_64_asm:movq({Header, rsi, rdx, 1}, rcx),
-            both_small_integers(r8, rcx, rdx),
-            {jcc, ?CC_NZ, atoms},
-            jit_x86_64_asm:cmpq(rcx, r8),
-            jit_x86_64_asm:retq(),
-            {label, not_boxed},
-            jit_x86_64_asm:movq(rdi, r8),
-            jit_x86_64_asm:movq(rsi, rcx),
-            {label, atoms}
-            | compare_atoms(Opts)
+            jit_x86_64_asm:movq({Header, rsi, rdx, 1}, rcx)
+            | compare_immediates(Opts)
         ] ++
             [
                 {label, term_compare},
@@ -1044,7 +1040,13 @@ term_comparison_stub(State, Opts) ->
                 {label, failure},
                 %% This does not return: the address that ret would go to is the site of the
                 %% error, for the first frame of the stack trace. See also
-                %% call_primitive_last/3
+                %% call_primitive_last/3.
+                %%
+                %% term_compare() only fails if malloc() does, when terms are nested so deep
+                %% that its stack has to grow. No Erlang code can be sure to cause this, so
+                %% no test of the VM comes here. Unit tests check that this is the code of
+                %% call_primitive_last/3 after what was pushed is popped, and that the site
+                %% keeps the stores to x registers that come before it
                 Pops,
                 jit_x86_64_asm:popq(rdi),
                 jit_x86_64_asm:movq(?HP_REG, ?HEAP_PTR),
@@ -1054,43 +1056,81 @@ term_comparison_stub(State, Opts) ->
     append_code(State, stub_assemble(lists:flatten(Items))).
 
 %% @private
-%% The part of term_comparison_stub/2 for the terms in r8 and rcx, that are not the same
-%% word, if both are atoms
-compare_atoms(Opts) ->
-    AreAtoms = [
+%% The part of term_comparison_stub/2 for two terms that are not the same word, from label
+%% not_boxed for those in rdi and rsi, and from the start for elements, in r8 and rcx. It
+%% ends with a return
+compare_immediates(?TERM_COMPARE_EQUAL_ONLY) ->
+    [
+        jit_x86_64_asm:movl(r8, rdx),
+        jit_x86_64_asm:andl(rcx, rdx),
+        {jmp, both_tags},
+        {label, not_boxed},
+        jit_x86_64_asm:movl(rdi, rdx),
+        jit_x86_64_asm:andl(rsi, rdx),
+        {label, both_tags},
+        %% Both bits are set in the conjunction if both terms are immediate
+        jit_x86_64_asm:incl(rdx),
+        jit_x86_64_asm:testb(?TERM_PRIMARY_IMMED, rdx),
+        {jcc, ?CC_NZ, term_compare},
+        jit_x86_64_asm:orq(-1, rdx),
+        jit_x86_64_asm:retq()
+    ];
+compare_immediates(?TERM_COMPARE_NO_OPTS) ->
+    IsAtom = fun(Reg) ->
         [
             jit_x86_64_asm:leaq({-?TERM_IMMED2_ATOM, Reg}, rdx),
-            jit_x86_64_asm:testb(?TERM_IMMED2_TAG_MASK, rdx),
-            {jcc, ?CC_NZ, term_compare}
+            jit_x86_64_asm:testb(?TERM_IMMED2_TAG_MASK, rdx)
         ]
-     || Reg <- [r8, rcx]
-    ],
-    Less = [jit_x86_64_asm:orq(-1, rdx), jit_x86_64_asm:retq()],
-    case Opts of
-        ?TERM_COMPARE_EQUAL_ONLY ->
-            [AreAtoms, Less];
-        ?TERM_COMPARE_NO_OPTS ->
-            [
-                AreAtoms,
-                jit_x86_64_asm:shrq(?TERM_IMMED2_TAG_SIZE, r8),
-                jit_x86_64_asm:shrq(?TERM_IMMED2_TAG_SIZE, rcx),
-                jit_x86_64_asm:movq({0, ?CTX_REG}, rdx),
-                jit_x86_64_asm:movq({?GLOBAL_ATOM_TABLE, rdx}, rdx),
-                jit_x86_64_asm:movq({?ATOM_TABLE_INDEX_TO_NODE, rdx}, rdx),
-                jit_x86_64_asm:movq({0, rdx, r8, ?WORD_SIZE}, r8),
-                jit_x86_64_asm:movq({0, rdx, rcx, ?WORD_SIZE}, rcx),
-                jit_x86_64_asm:movq({?HNODE_SORT_KEY, r8}, r8),
-                jit_x86_64_asm:cmpq({?HNODE_SORT_KEY, rcx}, r8),
-                {jcc, ?CC_Z, term_compare},
-                %% These integers are unsigned
-                {jcc, ?CC_B, less},
-                %% ctx is neither null nor negative
-                jit_x86_64_asm:testq(?CTX_REG, ?CTX_REG),
-                jit_x86_64_asm:retq(),
-                {label, less},
-                Less
-            ]
-    end.
+    end,
+    [
+        both_small_integers(r8, rcx, rdx),
+        {jcc, ?CC_NZ, not_integers},
+        jit_x86_64_asm:cmpq(rcx, r8),
+        jit_x86_64_asm:retq(),
+        {label, not_boxed},
+        jit_x86_64_asm:movq(rdi, r8),
+        jit_x86_64_asm:movq(rsi, rcx),
+        {label, not_integers},
+        IsAtom(r8),
+        {jcc, ?CC_NZ, first_not_atom},
+        IsAtom(rcx),
+        {jcc, ?CC_NZ, second_not_atom},
+        jit_x86_64_asm:shrq(?TERM_IMMED2_TAG_SIZE, r8),
+        jit_x86_64_asm:shrq(?TERM_IMMED2_TAG_SIZE, rcx),
+        jit_x86_64_asm:movq({0, ?CTX_REG}, rdx),
+        jit_x86_64_asm:movq({?GLOBAL_ATOM_TABLE, rdx}, rdx),
+        jit_x86_64_asm:movq({?ATOM_TABLE_INDEX_TO_NODE, rdx}, rdx),
+        jit_x86_64_asm:movq({0, rdx, r8, ?WORD_SIZE}, r8),
+        jit_x86_64_asm:movq({0, rdx, rcx, ?WORD_SIZE}, rcx),
+        jit_x86_64_asm:movq({?HNODE_SORT_KEY, r8}, r8),
+        jit_x86_64_asm:cmpq({?HNODE_SORT_KEY, rcx}, r8),
+        {jcc, ?CC_Z, term_compare},
+        %% These integers are unsigned
+        {jcc, ?CC_B, less},
+        {label, greater},
+        %% ctx is neither null nor negative
+        jit_x86_64_asm:testq(?CTX_REG, ?CTX_REG),
+        jit_x86_64_asm:retq(),
+        {label, second_not_atom},
+        %% An atom and a small integer
+        jit_x86_64_asm:leaq({1, rcx}, rdx),
+        jit_x86_64_asm:testb(?TERM_INTEGER_TAG, rdx),
+        {jcc, ?CC_Z, greater},
+        {jmp, term_compare},
+        {label, first_not_atom},
+        jit_x86_64_asm:leaq({1, r8}, rdx),
+        jit_x86_64_asm:testb(?TERM_INTEGER_TAG, rdx),
+        {jcc, ?CC_NZ, term_compare},
+        %% A small integer and an immediate term, that is not one too
+        jit_x86_64_asm:leaq({1, rcx}, rdx),
+        jit_x86_64_asm:testb(?TERM_PRIMARY_IMMED, rdx),
+        {jcc, ?CC_NZ, term_compare},
+        jit_x86_64_asm:testb(?TERM_INTEGER_TAG, rdx),
+        {jcc, ?CC_Z, term_compare},
+        {label, less},
+        jit_x86_64_asm:orq(-1, rdx),
+        jit_x86_64_asm:retq()
+    ].
 
 %%-----------------------------------------------------------------------------
 %% @doc Return the recorded deferred raises (in emission order) and clear them.
