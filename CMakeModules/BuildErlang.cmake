@@ -18,6 +18,47 @@
 # SPDX-License-Identifier: Apache-2.0 OR LGPL-2.1-or-later
 #
 
+# Set out_var to the compiled modules of the compiler (libs/jit/src) that native code for
+# arch_variant depends on. These are all the modules, for new ones to be there without a
+# change here, except:
+# - the backends of other architectures;
+# - what is only for code compiled at run time, or not used in this configuration.
+function(get_jit_compiler_modules out_var arch_variant)
+    set(backends aarch64 arm32 armv6m armv7m riscv32 riscv64 wasm32 x86_64 xtensa)
+    string(REGEX REPLACE "\\+.*$" "" arch "${arch_variant}")
+    set(used_backends ${arch})
+    if("${arch_variant}" MATCHES "thumb2")
+        list(APPEND used_backends armv7m)
+    endif()
+    if("${arch}" STREQUAL "riscv64")
+        # jit_riscv64_asm delegates many encodings to jit_riscv32_asm;
+        # jit_riscv64:dwarf_register_number/1 calls jit_riscv32 when DWARF is on.
+        list(APPEND used_backends riscv32)
+    endif()
+
+    # jit.beam depends on jit_dwarf_pt
+    set(unused_modules jit_dwarf_pt jit_stream_flash jit_stream_mmap)
+    if(AVM_DISABLE_JIT_DWARF)
+        list(APPEND unused_modules jit_dwarf)
+    endif()
+
+    set(modules "")
+    file(GLOB sources CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/libs/jit/src/*.erl)
+    foreach(source IN LISTS sources)
+        get_filename_component(module ${source} NAME_WE)
+        string(REGEX REPLACE "^jit_(.*)$" "\\1" backend "${module}")
+        string(REGEX REPLACE "_asm$" "" backend "${backend}")
+        if(module IN_LIST unused_modules)
+            continue()
+        endif()
+        if(backend IN_LIST backends AND NOT backend IN_LIST used_backends)
+            continue()
+        endif()
+        list(APPEND modules ${CMAKE_BINARY_DIR}/libs/jit/src/beams/${module}.beam)
+    endforeach()
+    set(${out_var} ${modules} PARENT_SCOPE)
+endfunction()
+
 macro(pack_archive avm_name)
 
     set(multiValueArgs ERLC_FLAGS MODULES PRECOMPILED_MODULES DEPENDS_ON)
@@ -93,33 +134,8 @@ macro(pack_precompiled_archive avm_name)
         endif()
         foreach(jit_target_arch_variant ${AVM_PRECOMPILED_TARGETS})
             set(pack_precompile_archive_${avm_name}_beams "")
-            # Extract base architecture for module dependencies
             string(REGEX REPLACE "\\+.*$" "" jit_target_arch "${jit_target_arch_variant}")
-            set(jit_compiler_modules
-                ${CMAKE_BINARY_DIR}/libs/jit/src/beams/jit.beam
-                ${CMAKE_BINARY_DIR}/libs/jit/src/beams/jit_precompile.beam
-                ${CMAKE_BINARY_DIR}/libs/jit/src/beams/jit_stream_binary.beam
-                ${CMAKE_BINARY_DIR}/libs/jit/src/beams/jit_${jit_target_arch}.beam
-                ${CMAKE_BINARY_DIR}/libs/jit/src/beams/jit_${jit_target_arch}_asm.beam
-            )
-            if (NOT AVM_DISABLE_JIT_DWARF)
-                list(APPEND jit_compiler_modules
-                    ${CMAKE_BINARY_DIR}/libs/jit/src/beams/jit_dwarf.beam
-                )
-            endif()
-            if("${jit_target_arch_variant}" MATCHES "thumb2")
-                list(APPEND jit_compiler_modules
-                    ${CMAKE_BINARY_DIR}/libs/jit/src/beams/jit_armv7m_asm.beam
-                )
-            endif()
-            if("${jit_target_arch}" STREQUAL "riscv64")
-                # jit_riscv64_asm delegates many encodings to jit_riscv32_asm;
-                # jit_riscv64:dwarf_register_number/1 calls jit_riscv32 when DWARF is on.
-                list(APPEND jit_compiler_modules
-                    ${CMAKE_BINARY_DIR}/libs/jit/src/beams/jit_riscv32.beam
-                    ${CMAKE_BINARY_DIR}/libs/jit/src/beams/jit_riscv32_asm.beam
-                )
-            endif()
+            get_jit_compiler_modules(jit_compiler_modules "${jit_target_arch_variant}")
 
             if (NOT AVM_DISABLE_JIT_DWARF)
                 set(jit_precompile_dwarf_flag "dwarf")
@@ -423,28 +439,11 @@ macro(pack_runnable avm_name main)
 
     if(PACK_RUNNABLE_TARGETS AND (NOT AVM_DISABLE_JIT OR AVM_ENABLE_PRECOMPILED))
         foreach(jit_target_arch_variant IN LISTS PACK_RUNNABLE_TARGETS)
-            string(REGEX REPLACE "\\+.*$" "" jit_target_arch "${jit_target_arch_variant}")
-            set(jit_compiler_modules
-                ${CMAKE_BINARY_DIR}/libs/jit/src/beams/jit.beam
-                ${CMAKE_BINARY_DIR}/libs/jit/src/beams/jit_precompile.beam
-                ${CMAKE_BINARY_DIR}/libs/jit/src/beams/jit_stream_binary.beam
-                ${CMAKE_BINARY_DIR}/libs/jit/src/beams/jit_${jit_target_arch}.beam
-                ${CMAKE_BINARY_DIR}/libs/jit/src/beams/jit_${jit_target_arch}_asm.beam
-            )
+            get_jit_compiler_modules(jit_compiler_modules "${jit_target_arch_variant}")
             if(NOT AVM_DISABLE_JIT_DWARF)
-                list(APPEND jit_compiler_modules ${CMAKE_BINARY_DIR}/libs/jit/src/beams/jit_dwarf.beam)
                 set(jit_precompile_dwarf_flag "dwarf")
             else()
                 set(jit_precompile_dwarf_flag "")
-            endif()
-            if("${jit_target_arch_variant}" MATCHES "thumb2")
-                list(APPEND jit_compiler_modules ${CMAKE_BINARY_DIR}/libs/jit/src/beams/jit_armv7m_asm.beam)
-            endif()
-            if("${jit_target_arch}" STREQUAL "riscv64")
-                list(APPEND jit_compiler_modules
-                    ${CMAKE_BINARY_DIR}/libs/jit/src/beams/jit_riscv32.beam
-                    ${CMAKE_BINARY_DIR}/libs/jit/src/beams/jit_riscv32_asm.beam
-                )
             endif()
 
             add_custom_command(
