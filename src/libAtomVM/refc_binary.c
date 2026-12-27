@@ -119,29 +119,42 @@ void refc_binary_free_resource(struct RefcBinary *refc, GlobalContext *global)
 
 term refc_binary_create_binary_info(Context *ctx)
 {
-    size_t len = 0;
     struct ListHead *item;
-    struct ListHead *refc_binaries = synclist_wrlock(&ctx->global->refc_binaries);
+    size_t count = 0;
+    struct ListHead *refc_binaries = synclist_rdlock(&ctx->global->refc_binaries);
     LIST_FOR_EACH (item, refc_binaries) {
-        len++;
-    }
-    if (len == 0) {
-        synclist_unlock(&ctx->global->refc_binaries);
-        return term_nil();
-    }
-    if (memory_ensure_free(ctx, len * (2 + TUPLE_SIZE(2))) != MEMORY_GC_OK) {
-        synclist_unlock(&ctx->global->refc_binaries);
-        return term_invalid_term();
-    }
-    term ret = term_nil();
-    LIST_FOR_EACH (item, refc_binaries) {
-        struct RefcBinary *refc = GET_LIST_ENTRY(item, struct RefcBinary, head);
-        term t = term_alloc_tuple(2, &ctx->heap);
-        term_put_tuple_element(t, 0, term_from_int(refc->size));
-        term_put_tuple_element(t, 1, term_from_int(refc_binary_get_refcount(refc)));
-        ret = term_list_prepend(t, ret, &ctx->heap);
+        count++;
     }
     synclist_unlock(&ctx->global->refc_binaries);
+
+    // The list is not locked while memory is allocated, as this can collect garbage,
+    // and a collection that frees a binary locks the list to remove it. So other
+    // schedulers can add binaries before the list is read again, and the result is
+    // right only if all of them had room.
+    size_t max_count;
+    term ret;
+    do {
+        max_count = count;
+        if (UNLIKELY(memory_ensure_free(ctx, LIST_SIZE(max_count, TUPLE_SIZE(2))) != MEMORY_GC_OK)) {
+            return term_invalid_term();
+        }
+        ret = term_nil();
+        count = 0;
+        refc_binaries = synclist_rdlock(&ctx->global->refc_binaries);
+        LIST_FOR_EACH (item, refc_binaries) {
+            // The binaries that do not fit are counted too
+            if (count < max_count) {
+                struct RefcBinary *refc = GET_LIST_ENTRY(item, struct RefcBinary, head);
+                term t = term_alloc_tuple(2, &ctx->heap);
+                term_put_tuple_element(t, 0, term_from_int(refc->size));
+                term_put_tuple_element(t, 1, term_from_int(refc_binary_get_refcount(refc)));
+                ret = term_list_prepend(t, ret, &ctx->heap);
+            }
+            count++;
+        }
+        synclist_unlock(&ctx->global->refc_binaries);
+    } while (UNLIKELY(count > max_count));
+
     return ret;
 }
 
