@@ -20,11 +20,12 @@
 
 % Operands that are atoms from the 2048th on, whose index does not fit in 11 bits.
 % The compiler numbers atoms in the order of the functions: first_atom/1, that is
-% generated, has the atoms that come before the ones of the other functions.
+% generated, has the atoms that come before the ones of the other functions. It is
+% exported so that the compiler keeps all its clauses, whatever the calls below.
 
 -module(test_many_atoms).
 
--export([start/0]).
+-export([start/0, first_atom/1]).
 
 -include("test_many_atoms_data.hrl").
 
