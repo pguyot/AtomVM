@@ -295,6 +295,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   module at the same time, if this module was compiled at run time after the import was resolved
 - Fixed `erlang:system_info(refc_binary_info)` aborting the VM or blocking for ever if some binaries
   were garbage when it was called
+- Fixed `erlang:binary_to_term/1,2` accepting a fun with another arity and another number of free
+  variables than the function has, if their sum was the same: a call could read after the end of the fun
 
 ## [0.7.0-beta.0] - 2026-09-28
 
