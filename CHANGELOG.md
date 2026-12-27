@@ -242,6 +242,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lack of memory
 - Fixed a use-after-free of the exception reason when the heap shrink fails while building a raw
   stacktrace
+- Fixed processes waiting for ever for a module to be compiled, or to be loaded in a VM with both the
+  emulator and native code: the code server crashed, and the requests it had were lost, if a process
+  was killed while it waited; and it stopped answering if the process that compiles a module was
+  killed. `code_server:resume/2` now returns `true` if the process has exited, instead of raising
+  `badarg`
 
 ## [0.7.0-beta.0] - 2026-09-28
 

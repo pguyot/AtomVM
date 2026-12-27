@@ -37,6 +37,8 @@ set(ERLANG_MODULES
     test_io_lib
     test_json
     test_lists
+    test_load_requests
+    test_load_requests_callee
     test_logger
     test_maps
     test_net
