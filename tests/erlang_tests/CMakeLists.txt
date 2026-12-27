@@ -223,6 +223,13 @@ compile_erlang(test_tl)
 compile_erlang(test_list_to_atom)
 compile_erlang(test_list_to_existing_atom)
 compile_erlang(test_lists_reverse)
+# 2100 atoms, each of them in a clause
+set(many_atoms_clauses "first_atom(0) -> first_atom_0")
+foreach(index RANGE 1 2099)
+    string(APPEND many_atoms_clauses "$<SEMICOLON>\nfirst_atom(${index}) -> first_atom_${index}")
+endforeach()
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/test_many_atoms_data.hrl CONTENT "${many_atoms_clauses}.\n")
+compile_erlang(test_many_atoms DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/test_many_atoms_data.hrl)
 compile_erlang(test_binary_to_atom)
 compile_erlang(test_binary_to_existing_atom)
 compile_erlang(test_atom_to_list)
@@ -791,6 +798,7 @@ set(erlang_test_beams
     test_list_to_atom.beam
     test_list_to_existing_atom.beam
     test_lists_reverse.beam
+    test_many_atoms.beam
     test_binary_to_atom.beam
     test_binary_to_existing_atom.beam
     test_atom_to_list.beam
