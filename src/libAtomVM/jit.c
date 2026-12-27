@@ -1227,7 +1227,7 @@ static Context *jit_call_fun(Context *ctx, JITState *jit_state, int offset, term
             ctx->x[0] = return_value;
             if (ctx->heap.root->next) {
                 if (UNLIKELY(memory_ensure_free_with_roots(ctx, 0, 1, ctx->x, MEMORY_FORCE_SHRINK) != MEMORY_GC_OK)) {
-                    return jit_raise_error(ctx, jit_state, 0, OUT_OF_MEMORY_ATOM);
+                    return jit_raise_error(ctx, jit_state, offset, OUT_OF_MEMORY_ATOM);
                 }
             }
             return jit_return(ctx, jit_state);
@@ -1255,7 +1255,7 @@ static Context *jit_call_fun(Context *ctx, JITState *jit_state, int offset, term
         fun_arity = fun_arity_and_freeze - n_freeze;
     }
     if (UNLIKELY(args_count != fun_arity)) {
-        return jit_raise_error(ctx, jit_state, 0, BADARITY_ATOM);
+        return jit_raise_error(ctx, jit_state, offset, BADARITY_ATOM);
     }
     uint32_t lim_freeze = MINI(fun_arity + n_freeze, MAX_REG);
     for (uint32_t i = fun_arity; i < lim_freeze; i++) {
