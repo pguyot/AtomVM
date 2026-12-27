@@ -975,6 +975,10 @@ bool module_move_constants_before_code(Module *mod, ModuleNativeEntryPoint entry
 
     void *constants = (uint8_t *) module_code_constants(entry_point) - size;
     memcpy(constants, mod->constants, size);
+#if defined(HAVE_ATOMIC) && !defined(__cplusplus)
+    // Other threads read constants without a lock, for example the name of the module
+    atomic_thread_fence(memory_order_release);
+#endif
     module_set_constants(mod, constants);
 
     return true;
