@@ -373,6 +373,12 @@ static term jit_create_stacktrace(Context *ctx, JITState *jit_state, jit_site_t 
     enum StacktraceFrame frame = StacktraceFrameUnknown;
     Module *mod = jit_site_module(ctx, jit_state, site);
     size_t offset;
+    if (!jit_site_is_known(site)) {
+        in_callee = false;
+    } else if (in_callee) {
+        // A function that calls another one, and goes on after it, has a stack frame
+        frame = StacktraceFramePresent;
+    }
 #ifdef JIT_NATIVE_CP
     if (!jit_site_is_known(site)) {
         offset = 0;

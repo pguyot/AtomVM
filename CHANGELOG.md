@@ -560,6 +560,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   value that had been freed. It is now a failure, as when the process calls `exit/1`
 - Fixed the lines of calls in stacktraces with modules compiled to native code: it could be the one
   of the next line
+- Fixed stacktraces of errors raised by NIFs: the function that called the NIF was missing, unless
+  it was a tail call, and functions that catch exceptions could be there twice
 
 ## [0.7.0-beta.0] - 2026-09-28
 

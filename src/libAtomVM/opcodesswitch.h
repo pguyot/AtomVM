@@ -1177,8 +1177,10 @@ static inline ModuleNativeEntryPoint do_return_native(Module *mod, Context *ctx)
     ctx->exception_stacktrace = stacktrace_create_raw(ctx, mod, pc - code); \
     goto handle_error;
 
+// Error raised by a NIF, that the current function called
 #define HANDLE_ERROR_MFA(m, f, a)                                                              \
-    ctx->exception_stacktrace = stacktrace_create_raw_mfa(ctx, mod, pc - code, (m), (f), (a)); \
+    ctx->exception_stacktrace = stacktrace_create_raw_native(ctx, mod, pc - code,              \
+        StacktraceFramePresent, true, (m), (f), (a));                                          \
     goto handle_error;
 
 #define VERIFY_IS_INTEGER(t, opcode_name, label)           \

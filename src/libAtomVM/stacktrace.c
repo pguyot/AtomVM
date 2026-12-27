@@ -143,9 +143,14 @@ struct StackWalk
     const term *stack_base;
     // The first cp to visit is ctx->cp
     bool use_ctx_cp;
-    // A function that catches exceptions is one that a cp resumes, or the
-    // current one: it is not to be visited twice
+    // A function that catches exceptions is also one that a cp resumes, and it is
+    // not to be visited twice. There can be no such cp only for the first stack
+    // frame, if it is not known: it is the one of the current function, or the
+    // one of its caller if the current function has none.
     bool skip_catch_labels;
+    // The function that was found is one that catches exceptions. It may be the
+    // current one: stacktrace_build tells.
+    bool is_catch_frame;
     // Module of the function whose frame is walked
     Module *mod;
     Module *prev_mod;
@@ -155,12 +160,13 @@ struct StackWalk
 static void stack_walk_init(struct StackWalk *walk, Context *ctx, Module *mod, size_t current_offset, enum StacktraceFrame frame, bool in_callee)
 {
     walk->ctx = ctx;
-    walk->visit_current = in_callee && frame != StacktraceFrameUnknown;
+    walk->visit_current = in_callee;
     walk->current_offset = current_offset;
     walk->ct = ctx->e;
     walk->stack_base = context_stack_base(ctx);
     walk->use_ctx_cp = frame == StacktraceFrameNone;
     walk->skip_catch_labels = frame != StacktraceFrameUnknown;
+    walk->is_catch_frame = false;
     walk->mod = mod;
     walk->prev_mod = NULL;
     walk->prev_mod_offset = (size_t) -1;
@@ -181,8 +187,10 @@ static bool stack_walk_next(struct StackWalk *walk, Module **mod, size_t *mod_of
         Module *found_mod = NULL;
         size_t found_offset;
         size_t frame_offset;
+        walk->is_catch_frame = false;
 
         if (walk->use_ctx_cp || term_is_cp(*walk->ct)) {
+            walk->skip_catch_labels = true;
             cp_t cp;
             if (walk->use_ctx_cp) {
                 walk->use_ctx_cp = false;
@@ -212,6 +220,8 @@ static bool stack_walk_next(struct StackWalk *walk, Module **mod, size_t *mod_of
             frame_offset = found_offset;
             walk->ct++;
             walk->mod = found_mod;
+            walk->skip_catch_labels = true;
+            walk->is_catch_frame = true;
         } else {
             walk->ct++;
             continue;
@@ -284,13 +294,19 @@ term stacktrace_create_raw_native(Context *ctx, Module *mod, size_t current_offs
 #define AVM_RAW_STACKTRACE_MAX_FRAMES 8
 
     unsigned int num_frames = 0;
+    size_t catch_frame_size = 0;
     struct StackWalk walk;
-    Module *walk_mod;
-    size_t walk_offset;
+    Module *walk_mod = NULL;
+    size_t walk_offset = 0;
+
+    assert(!in_callee || frame == StacktraceFramePresent);
 
     stack_walk_init(&walk, ctx, mod, current_offset, frame, in_callee);
     while (num_frames < AVM_RAW_STACKTRACE_MAX_FRAMES && stack_walk_next(&walk, &walk_mod, &walk_offset)) {
         num_frames++;
+        if (walk.is_catch_frame) {
+            catch_frame_size = TUPLE_SIZE(3) - TUPLE_SIZE(2);
+        }
     }
 
     num_frames++;
@@ -313,6 +329,7 @@ term stacktrace_create_raw_native(Context *ctx, Module *mod, size_t current_offs
         // When not using live regs, we store arity as integer instead of args list
         requested_size = TUPLE_SIZE(6) + LIST_SIZE(num_frames, TUPLE_SIZE(2)) + TUPLE_SIZE(5);
     }
+    requested_size += catch_frame_size;
 
     ctx->x[live_x_regs - 1] = ctx->exception_reason;
     // NOLINT(term-use-after-gc) exception_class is always an atom
@@ -370,9 +387,13 @@ term stacktrace_create_raw_native(Context *ctx, Module *mod, size_t current_offs
             // The number of frames did not change
             UNREACHABLE();
         }
-        term frame_info = term_alloc_tuple(2, &ctx->heap);
+        term frame_info = term_alloc_tuple(walk.is_catch_frame ? 3 : 2, &ctx->heap);
         term_put_tuple_element(frame_info, 0, term_from_int(walk_mod->module_index));
         term_put_tuple_element(frame_info, 1, term_from_int(walk_offset));
+        if (walk.is_catch_frame) {
+            // stacktrace_build drops it if it is the function that raises
+            term_put_tuple_element(frame_info, 2, TRUE_ATOM);
+        }
 
         raw_stacktrace = term_list_prepend(frame_info, raw_stacktrace, &ctx->heap);
     }
@@ -511,11 +532,12 @@ term stacktrace_build(Context *ctx, term *stack_info, uint32_t live)
     term stacktrace = term_nil();
     term el = raw_stacktrace;
     int module_path_idx = 0;
+    bool after_catch_frame = false;
     while (!term_is_nil(el)) {
         term mod_index_tuple = term_get_list_head(el);
 
         size_t mod_index_tuple_arity = term_get_tuple_arity(mod_index_tuple);
-        assert((mod_index_tuple_arity == 2) || (mod_index_tuple_arity == 5));
+        assert((mod_index_tuple_arity == 2) || (mod_index_tuple_arity == 3) || (mod_index_tuple_arity == 5));
 
         cp_t cp = make_cp_from_index(
             term_to_int(term_get_tuple_element(mod_index_tuple, 0)),
@@ -571,6 +593,7 @@ term stacktrace_build(Context *ctx, term *stack_info, uint32_t live)
         }
 
         term frame_i = term_alloc_tuple(4, &ctx->heap);
+        avm_int_t frame_arity;
         if (mod_index_tuple_arity == 5) {
             term raw_module = term_get_tuple_element(mod_index_tuple, 2);
             term raw_function = term_get_tuple_element(mod_index_tuple, 3);
@@ -589,6 +612,7 @@ term stacktrace_build(Context *ctx, term *stack_info, uint32_t live)
             } else {
                 AVM_ABORT();
             }
+            frame_arity = arity;
 
             if ((module_name == raw_module) && !is_bif_or_nif(raw_module, raw_function, arity, glb)) {
                 term_put_tuple_element(frame_i, 3, aux_data);
@@ -609,7 +633,18 @@ term stacktrace_build(Context *ctx, term *stack_info, uint32_t live)
                 term_put_tuple_element(frame_i, 2, term_from_int(0));
             }
             term_put_tuple_element(frame_i, 3, aux_data);
+            frame_arity = arity;
         }
+        if (after_catch_frame) {
+            // This is the function that raises
+            term catch_frame = term_get_list_head(stacktrace);
+            if (term_get_tuple_element(catch_frame, 0) == term_get_tuple_element(frame_i, 0)
+                && term_get_tuple_element(catch_frame, 1) == term_get_tuple_element(frame_i, 1)
+                && term_get_tuple_element(catch_frame, 2) == term_from_int(frame_arity)) {
+                stacktrace = term_get_list_tail(stacktrace);
+            }
+        }
+        after_catch_frame = mod_index_tuple_arity == 3;
         stacktrace = term_list_prepend(frame_i, stacktrace, &ctx->heap);
 
         el = term_get_list_tail(el);

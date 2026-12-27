@@ -19,7 +19,8 @@
 %
 -module(test_stacktrace).
 
--export([start/0, maybe_crash/1, consecutive_calls/2, crash/0, crash/1, id/1]).
+-export([start/0, maybe_crash/1, maybe_badmatch/1, call_nif/1, call_call_nif/1]).
+-export([consecutive_calls/2, crash/0, crash/1, id/1]).
 -export([
     throw_with_file_and_line/0,
     throw_with_other_file_and_line/0,
@@ -39,6 +40,12 @@ start() ->
     ok = test_body_recursive_throw(),
     ok = test_spawned_throw(),
     ok = test_catch(),
+    ok = test_nif(),
+    ok = test_nif_in_try(),
+    ok = test_nif_in_callee_of_callee(),
+    ok = test_nif_in_nested_try(),
+    ok = test_error_in_try(),
+    ok = test_error_in_callee(),
     ok = maybe_test_filelineno(),
     ok = maybe_test_filelineno_other_file(),
     ok = maybe_test_filelineno_large(),
@@ -240,6 +247,106 @@ test_catch() ->
     do_some_stuff(Result),
     Result.
 
+%% A NIF is followed by the function that called it, and each function is there once,
+%% also those that catch exceptions.
+test_nif() ->
+    Stacktrace =
+        try
+            ?MODULE:call_nif(not_a_binary),
+            fail
+        catch
+            error:badarg:S -> S
+        end,
+    expect_start_of_stacktrace(Stacktrace, [
+        {erlang, binary_to_list, 1},
+        {?MODULE, call_nif, 1},
+        {?MODULE, test_nif, 0},
+        {?MODULE, start, 0}
+    ]).
+
+test_nif_in_try() ->
+    NotABinary = ?MODULE:maybe_crash(ok),
+    Stacktrace =
+        try
+            [binary_to_list(NotABinary) | fail]
+        catch
+            error:badarg:S -> S
+        end,
+    expect_start_of_stacktrace(Stacktrace, [
+        {erlang, binary_to_list, 1},
+        {?MODULE, test_nif_in_try, 0},
+        {?MODULE, start, 0}
+    ]).
+
+test_nif_in_callee_of_callee() ->
+    Stacktrace =
+        try
+            ?MODULE:call_call_nif(not_a_binary),
+            fail
+        catch
+            error:badarg:S -> S
+        end,
+    expect_start_of_stacktrace(Stacktrace, [
+        {erlang, binary_to_list, 1},
+        {?MODULE, call_nif, 1},
+        {?MODULE, call_call_nif, 1},
+        {?MODULE, test_nif_in_callee_of_callee, 0},
+        {?MODULE, start, 0}
+    ]).
+
+test_nif_in_nested_try() ->
+    Stacktrace =
+        try
+            try
+                ?MODULE:call_nif(not_a_binary),
+                fail
+            catch
+                throw:_ -> fail
+            end
+        catch
+            error:badarg:S -> S
+        end,
+    expect_start_of_stacktrace(Stacktrace, [
+        {erlang, binary_to_list, 1},
+        {?MODULE, call_nif, 1},
+        {?MODULE, test_nif_in_nested_try, 0},
+        {?MODULE, start, 0}
+    ]).
+
+test_error_in_try() ->
+    Stacktrace =
+        try
+            crash_me = ?MODULE:maybe_crash(ok),
+            fail
+        catch
+            error:{badmatch, ok}:S -> S
+        end,
+    expect_start_of_stacktrace(Stacktrace, [
+        {?MODULE, test_error_in_try, 0},
+        {?MODULE, start, 0}
+    ]).
+
+%% The function that raises has no stack frame
+test_error_in_callee() ->
+    Stacktrace =
+        try
+            ?MODULE:maybe_badmatch(crash_me),
+            fail
+        catch
+            error:{badmatch, crash_me}:S -> S
+        end,
+    expect_start_of_stacktrace(Stacktrace, [
+        {?MODULE, maybe_badmatch, 1},
+        {?MODULE, test_error_in_callee, 0},
+        {?MODULE, start, 0}
+    ]).
+
+call_nif(Term) ->
+    [binary_to_list(Term) | Term].
+
+call_call_nif(Term) ->
+    [?MODULE:call_nif(Term) | Term].
+
 maybe_test_filelineno(Fun) ->
     ok =
         try
@@ -404,6 +511,17 @@ expect_stacktrace(Stacktrace, Expect) ->
         _ ->
             error(shit)
     end.
+
+%% Unlike expect_stacktrace/2, there cannot be other functions. BEAM has the functions
+%% that called start/0 at the end.
+expect_start_of_stacktrace([{M, F, Args, _} | T], Expect) when is_list(Args) ->
+    expect_start_of_stacktrace([{M, F, length(Args), []} | T], Expect);
+expect_start_of_stacktrace([{M, F, A, _} | T], [{M, F, A} | Expect]) ->
+    expect_start_of_stacktrace(T, Expect);
+expect_start_of_stacktrace(_, []) ->
+    ok;
+expect_start_of_stacktrace(Stacktrace, Expect) ->
+    {unexpected_stacktrace, Stacktrace, Expect}.
 
 remove_duplicates([], Accum) ->
     reverse(Accum, []);

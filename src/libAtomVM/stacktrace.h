@@ -40,7 +40,7 @@ term stacktrace_create_raw_mfa(Context *ctx, Module *mod, size_t current_offset,
 enum StacktraceFrame
 {
     /** ctx->cp can be anything, and the function that called this one may be
-     * missing from the stack */
+     * missing from the stack. If it catches exceptions, this tells that it is there */
     StacktraceFrameUnknown,
     /** The stack starts with the frame, ctx->cp can be anything */
     StacktraceFramePresent,
@@ -49,19 +49,17 @@ enum StacktraceFrame
 };
 
 /**
- * @brief Create the raw stack trace of an exception raised by native code
+ * @brief Create the raw stack trace of an exception
  *
  * @param ctx               context
  * @param mod               module of the function that raises
  * @param current_offset    offset of the function that raises in the code of mod
- * @param frame             stack frame of the function that raises. If it is
- *                          known, the stack trace has the functions that
- *                          continuation pointers resume. Otherwise, it also has
- *                          the ones that catch exceptions, as this may be the
- *                          only thing that tells that they are there.
+ * @param frame             stack frame of the function at \c current_offset
  * @param in_callee         \c true if the exception is raised by a function that
- *                          the one at \c current_offset calls, such as a NIF.
- *                          Both are in the stack trace, if \c frame is known.
+ *                          the one at \c current_offset calls, such as a NIF, and
+ *                          that has no stack frame. Both are in the stack trace.
+ *                          This is not for tail calls: \c frame has to be
+ *                          \c StacktraceFramePresent.
  * @param module_atom       module that raises, or \c UNDEFINED_ATOM
  *                          to find module, function and arity from the offset
  * @param function_atom     function that raises
