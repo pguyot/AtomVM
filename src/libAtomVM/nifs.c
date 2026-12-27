@@ -7798,7 +7798,7 @@ static term nif_code_server_resume(Context *ctx, int argc, term argv[])
 {
     UNUSED(argc);
     term process_pid = argv[0];
-    if (UNLIKELY(!term_is_pid(process_pid))) {
+    if (UNLIKELY(!term_is_local_pid(process_pid))) {
         RAISE_ERROR(BADARG_ATOM);
     }
     term module_name = argv[1];
@@ -7809,7 +7809,9 @@ static term nif_code_server_resume(Context *ctx, int argc, term argv[])
 
     Context *target = globalcontext_get_process_lock(ctx->global, term_to_local_process_id(process_pid));
     if (IS_NULL_PTR(target)) {
-        RAISE_ERROR(BADARG_ATOM);
+        // The process was killed while it waited. As when a message is sent to
+        // a process that has exited, this is not an error of the caller.
+        return TRUE_ATOM;
     }
 
     if (load_result == OK_ATOM) {

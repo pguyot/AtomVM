@@ -28,6 +28,7 @@ set(ERLANG_MODULES
     test_binary
     test_calendar
     test_code_server
+    test_code_server_callee
     test_epmd
     test_gen_event
     test_gen_server
