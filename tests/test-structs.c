@@ -947,6 +947,45 @@ static void test_native_modules(void)
 }
 #endif
 
+#ifndef AVM_NO_JIT
+static void test_aarch64_follow_branch(void)
+{
+    const uintptr_t address = 0x10000000;
+
+    // b
+    assert(jit_aarch64_follow_branch(0x14000000, address) == address);
+    assert(jit_aarch64_follow_branch(0x14000001, address) == address + 4);
+    assert(jit_aarch64_follow_branch(0x14000123, address) == address + 0x48C);
+    assert(jit_aarch64_follow_branch(0x17FFFFFF, address) == address - 4);
+    assert(jit_aarch64_follow_branch(0x17FFFEDD, address) == address - 0x48C);
+    // The furthest ones: 128 MiB, less one instruction forward
+    assert(jit_aarch64_follow_branch(0x15FFFFFF, address) == address + 0x7FFFFFC);
+    assert(jit_aarch64_follow_branch(0x16000000, address) == address - 0x8000000);
+
+    // Other instructions, with the same distance
+    const uint32_t others[] = {
+        0x94000123, // bl
+        0x97FFFEDD, // bl, backward
+        0x54002460, // b.eq
+        0x5400246E, // b.al
+        0x54002470, // bc.eq
+        0xB4002460, // cbz x0
+        0x36002460, // tbz w0, #0
+        0xD61F0200, // br x16
+        0xD65F03C0, // ret
+        0xD503201F, // nop
+        0x10000123, // adr x3
+        0x18000123, // ldr w3, literal
+        0x34000123, // cbz w3
+        0x00000000, // udf #0
+        0xFFFFFFFF // not allocated, what erased flash has
+    };
+    for (size_t i = 0; i < sizeof(others) / sizeof(others[0]); i++) {
+        assert(jit_aarch64_follow_branch(others[i], address) == address);
+    }
+}
+#endif
+
 int main(int argc, char **argv)
 {
     UNUSED(argc);
@@ -965,6 +1004,9 @@ int main(int argc, char **argv)
     test_catch_encoding();
 #ifdef JIT_NATIVE_CP
     test_native_modules();
+#endif
+#ifndef AVM_NO_JIT
+    test_aarch64_follow_branch();
 #endif
 
     return EXIT_SUCCESS;

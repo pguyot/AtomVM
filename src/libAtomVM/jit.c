@@ -2548,11 +2548,17 @@ __attribute__((destructor)) static void jit_print_half_updated_slots(void)
 }
 #endif
 
-// Address that a slot has for a function with native code
+// Address that a slot has for a function with native code: the one of the function
+// itself. That of its entry in the jump table, that branches there, is also right,
+// with one more instruction for each call.
 static inline uintptr_t jit_slot_entry_point(const struct ModuleFunction *jump)
 {
     uintptr_t entry_point = (uintptr_t) jump->entry_point;
-#if JIT_ARCH_TARGET == JIT_ARCH_X86_64
+#if JIT_ARCH_TARGET == JIT_ARCH_AARCH64
+    uint32_t instruction;
+    memcpy(&instruction, (const void *) entry_point, sizeof(instruction));
+    entry_point = jit_aarch64_follow_branch(instruction, entry_point);
+#elif JIT_ARCH_TARGET == JIT_ARCH_X86_64
     // This is a jump of the jump table: go where it goes, which is relative to the
     // next instruction
     const uint8_t *instruction = (const uint8_t *) entry_point;
@@ -2561,6 +2567,7 @@ static inline uintptr_t jit_slot_entry_point(const struct ModuleFunction *jump)
     memcpy(&distance, instruction + 1, sizeof(distance));
     entry_point += JIT_JUMPTABLE_ENTRY_SIZE + (intptr_t) distance;
 #endif
+    assert(module_contains_native_cp(jump->target, entry_point));
     return entry_point;
 }
 
