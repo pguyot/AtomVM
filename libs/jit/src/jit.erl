@@ -6423,9 +6423,7 @@ op_allocate_frame(MMod, MSt0, StackNeed, Live, WithContinuation) ->
 
 op_allocate_room(MMod, MSt0, StackNeed, HeapNeed, Live, WithContinuation) ->
     WordSize = MMod:word_size(),
-    %% cp_t is 8 bytes on every target, so it spans two slots on 32-bit
-    %% (CP_SIZE_IN_TERMS); the frame the callee pops must match.
-    NeedBytes = (StackNeed + (8 div WordSize) + HeapNeed) * WordSize,
+    NeedBytes = (StackNeed + cp_size_in_terms(MMod) + HeapNeed) * WordSize,
     outlined_cold_arm(
         MMod,
         MSt0,
@@ -6458,8 +6456,15 @@ pop_frame(MMod, MSt0, NWords, State0) ->
             {MMod:pop_frame(MSt0, NWords), State0};
         false ->
             {MSt1, State1} = pop_continuation(MMod, MSt0, NWords, State0),
-            % The saved cp occupies one stack slot on 64-bit, two on 32-bit.
-            {MMod:increment_sp(MSt1, NWords + (8 div MMod:word_size())), State1}
+            {MMod:increment_sp(MSt1, NWords + cp_size_in_terms(MMod)), State1}
+    end.
+
+%% Stack slots of a continuation pointer, CP_SIZE_IN_TERMS in module.h. It has 64 bits,
+%% unless the backend gives another size.
+cp_size_in_terms(MMod) ->
+    case erlang:function_exported(MMod, cp_size_in_terms, 0) of
+        true -> MMod:cp_size_in_terms();
+        false -> 8 div MMod:word_size()
     end.
 
 op_allocate_call(MMod, MSt0, StackNeed, HeapNeed, Live, SiteOffset) ->

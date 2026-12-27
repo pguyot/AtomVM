@@ -28,6 +28,7 @@
 
 -export([
     word_size/0,
+    cp_size_in_terms/0,
     pending_flush_mask/2,
     new/3,
     set_live_masks/2,
@@ -390,6 +391,10 @@
 %%-----------------------------------------------------------------------------
 -spec word_size() -> 4 | 8.
 word_size() -> 4.
+
+%% @doc Stack slots of a continuation pointer
+-spec cp_size_in_terms() -> 1 | 2.
+cp_size_in_terms() -> ?CP_SIZE_IN_TERMS.
 
 %%-----------------------------------------------------------------------------
 %% @doc Create a new backend state for provided variant, module and stream.
