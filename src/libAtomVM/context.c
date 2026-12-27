@@ -726,8 +726,8 @@ bool context_process_code_server_resume_signal(Context *ctx, term module_name)
     ctx->saved_function_ptr = module_get_native_entry_point(module, label);
 #endif
 #endif
-    // Fix CP to OP_INT_CALL_END
-    if (ctx->cp == make_cp(module, 0)) {
+    // Fix CP to OP_INT_CALL_END if the process was spawned in this module
+    if (ctx->cp == make_cp_before_compile(module)) {
         ctx->cp = make_cp(module, module->end_instruction_ii);
     }
 #else

@@ -1989,11 +1989,16 @@ static term nif_erlang_spawn_fun_opt(Context *ctx, int argc, term argv[])
 #else
         new_ctx->saved_function_ptr = module_get_native_entry_point(fun_module, label);
 #endif
+        new_ctx->cp = make_cp(fun_module, fun_module->end_instruction_ii);
     } else {
 #endif
 #ifndef AVM_NO_EMU
         new_ctx->saved_ip = fun_module->labels[label];
+        new_ctx->cp = make_cp(fun_module, fun_module->end_instruction_ii);
 #else
+    // Set before the request is sent, as the module can then be compiled at any
+    // time by other threads
+    new_ctx->cp = make_cp_before_compile(fun_module);
     if (UNLIKELY(jit_trap_and_load(new_ctx, fun_module, label) != TRAP_AND_LOAD_OK)) {
         mailbox_send_term_signal(new_ctx, KillSignal, UNDEF_ATOM);
     }
@@ -2001,7 +2006,6 @@ static term nif_erlang_spawn_fun_opt(Context *ctx, int argc, term argv[])
 #ifndef AVM_NO_JIT
     }
 #endif
-    new_ctx->cp = make_cp(fun_module, fun_module->end_instruction_ii);
 
     return do_spawn(ctx, new_ctx, arity, n_freeze, opts_term);
 }
@@ -2052,11 +2056,16 @@ term nif_erlang_spawn_opt(Context *ctx, int argc, term argv[])
 #else
         new_ctx->saved_function_ptr = module_get_native_entry_point(found_module, label);
 #endif
+        new_ctx->cp = make_cp(found_module, found_module->end_instruction_ii);
     } else {
 #endif
 #ifndef AVM_NO_EMU
         new_ctx->saved_ip = found_module->labels[label];
+        new_ctx->cp = make_cp(found_module, found_module->end_instruction_ii);
 #else
+    // Set before the request is sent, as the module can then be compiled at any
+    // time by other threads
+    new_ctx->cp = make_cp_before_compile(found_module);
     if (UNLIKELY(jit_trap_and_load(new_ctx, found_module, label) != TRAP_AND_LOAD_OK)) {
         return UNDEFINED_ATOM;
     }
@@ -2064,7 +2073,6 @@ term nif_erlang_spawn_opt(Context *ctx, int argc, term argv[])
 #ifndef AVM_NO_JIT
     }
 #endif
-    new_ctx->cp = make_cp(found_module, found_module->end_instruction_ii);
 
     // TODO: check available registers count
     int reg_index = 0;

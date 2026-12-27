@@ -73,6 +73,8 @@ set(ERLANG_MODULES
     test_udp_socket
     notify_init_server
     ping_pong_server
+    spawn_target
+    spawn_target_callee
 )
 
 # The Erlang TLS regression must know whether TLS 1.3 was compiled in. The

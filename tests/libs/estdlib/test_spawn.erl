@@ -27,6 +27,7 @@
 test() ->
     ok = test_spawn(),
     ok = test_spawn_link(),
+    ok = test_spawn_before_compile(),
     ok.
 
 %% spawn/1, spawn/3, spawn_link/1, spawn_link/3 are not nifs but implemented
@@ -62,6 +63,25 @@ test_spawn_link() ->
             {Pid2, {links, [Parent]}} -> ok
         after 500 -> timeout
         end,
+    ok.
+
+%% If the VM compiles modules when they are first used, these processes are created
+%% before spawn_target is compiled, and two of them call spawn_target_callee before
+%% it is. All of them end by returning from the function they were spawned with.
+test_spawn_before_compile() ->
+    Functions = [return, call, return, tail_call, return],
+    Processes = [{F, spawn_monitor(spawn_target, F, [])} || F <- Functions],
+    lists:foreach(
+        fun({Function, {Pid, Ref}}) ->
+            Result =
+                receive
+                    {'DOWN', Ref, process, Pid, Reason} -> Reason
+                after 60000 -> timeout
+                end,
+            {Function, normal} = {Function, Result}
+        end,
+        Processes
+    ),
     ok.
 
 f(Parent) ->

@@ -657,6 +657,24 @@ static inline cp_t make_cp(const Module *mod, unsigned int instruction_index)
 }
 
 /*
+ * @brief Builds the continuation pointer of a process that is spawned in a module
+ * whose native code is not compiled yet.
+ *
+ * @details The address of the end of the process is only known once the module is
+ * compiled: context_process_code_server_resume_signal() then replaces this
+ * continuation pointer. It has to recognize it, so this does not depend on whether
+ * the module has native code, unlike make_cp().
+ */
+static inline cp_t make_cp_before_compile(const Module *mod)
+{
+#if TERM_BITS == 64
+    return make_cp(mod, 0);
+#else
+    return (cp_t) (uintptr_t) mod << 32;
+#endif
+}
+
+/*
  * @brief Builds a continuation pointer from a module index and instruction index.
  *
  * @details Cold-path counterpart of make_cp() for callers that only have a module

@@ -571,6 +571,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after unrelated changes or with another version of the toolchain
 - Fixed emulated code of modules with more than 2047 atoms, that raised `vm_abort` in instructions with
   one of the atoms after them
+- Fixed a crash on 32-bit ARM Linux when code is compiled at run time: a process that is spawned with
+  the name of a function of a module that is not compiled yet, and returns from this function, jumped
+  to address 0
 
 ## [0.7.0-beta.0] - 2026-09-28
 
