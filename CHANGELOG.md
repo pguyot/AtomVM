@@ -276,6 +276,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it was a tail call, and functions that catch exceptions could be there twice
 - Fixed the lines of calls in stacktraces with modules compiled to native code when they are called,
   or precompiled with DWARF: it could be the one of the next line
+- Fixed a crash of `code_server:code_chunk/1` with a precompiled module: it now raises `badarg`
 
 ## [0.7.0-beta.0] - 2026-09-28
 
