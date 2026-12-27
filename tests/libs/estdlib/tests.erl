@@ -85,6 +85,7 @@ get_non_networking_tests(_OTPVersion) ->
         test_file,
         test_init,
         test_filename,
+        test_first_calls,
         test_serial_dist,
         test_uart,
         test_gpio,
