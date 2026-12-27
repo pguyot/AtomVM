@@ -213,6 +213,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every backend
 - Improved performance of garbage collections, that copy terms with fewer instructions: `erlc` executes
   4.7% less of them on aarch64 when it compiles the compiler
+- Improved performance of updates of small maps, that no longer call `memcpy` for a few words
 - `ets:info/2` now raises `badarg` for an item it does not know, as OTP does, instead of
   answering `undefined`: that answer is reserved for a table that does not exist, and
   overloading it made a missing item indistinguishable from a missing table

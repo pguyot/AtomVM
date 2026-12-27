@@ -90,7 +90,7 @@ static inline term *champ_body_mut(term node)
 
 static inline void champ_move(term *dst, const term *src, size_t words)
 {
-    memcpy(dst, src, words * sizeof(term));
+    memory_copy_words(dst, src, words);
 }
 
 static inline bool champ_is_collision(term node)

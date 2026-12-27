@@ -3589,7 +3589,7 @@ static term jit_put_map_assoc(Context *ctx, JITState *jit_state, term src, size_
             term map = term_alloc_map_maybe_shared(src_size, term_get_map_keys(src), &ctx->heap);
             term *dst_vals = term_to_term_ptr(map) + term_get_map_value_offset();
             const term *src_vals = term_to_const_term_ptr(src) + term_get_map_value_offset();
-            memcpy(dst_vals, src_vals, src_size * sizeof(term));
+            memory_copy_words(dst_vals, src_vals, src_size);
             if (LIKELY(found >= 0)) {
                 dst_vals[found] = new_value;
             }
@@ -3604,12 +3604,12 @@ static term jit_put_map_assoc(Context *ctx, JITState *jit_state, term src, size_
         term *dst_vals = term_to_term_ptr(map) + term_get_map_value_offset();
         const term *src_vals = term_to_const_term_ptr(src) + term_get_map_value_offset();
         // tuple elements start at offset 1 (after the arity header)
-        memcpy(&dst_keys[1], &src_keys[1], at * sizeof(term));
-        memcpy(dst_vals, src_vals, at * sizeof(term));
+        memory_copy_words(&dst_keys[1], &src_keys[1], at);
+        memory_copy_words(dst_vals, src_vals, at);
         dst_keys[1 + at] = new_key;
         dst_vals[at] = new_value;
-        memcpy(&dst_keys[1 + at + 1], &src_keys[1 + at], (src_size - at) * sizeof(term));
-        memcpy(&dst_vals[at + 1], &src_vals[at], (src_size - at) * sizeof(term));
+        memory_copy_words(&dst_keys[1 + at + 1], &src_keys[1 + at], src_size - at);
+        memory_copy_words(&dst_vals[at + 1], &src_vals[at], src_size - at);
         return map;
     }
     //
@@ -3721,7 +3721,7 @@ static term jit_put_map_exact_one(Context *ctx, JITState *jit_state, term src, i
     term map = term_alloc_map_maybe_shared(src_size, term_get_map_keys(src), &ctx->heap);
     term *dst_vals = term_to_term_ptr(map) + term_get_map_value_offset();
     const term *src_vals = term_to_const_term_ptr(src) + term_get_map_value_offset();
-    memcpy(dst_vals, src_vals, src_size * sizeof(term));
+    memory_copy_words(dst_vals, src_vals, src_size);
     dst_vals[pos] = value;
     return map;
 }
@@ -3753,7 +3753,7 @@ static term jit_put_map_assoc_one(Context *ctx, JITState *jit_state, term src, t
         term map = term_alloc_map_maybe_shared(src_size, term_get_map_keys(src), &ctx->heap);
         term *dst_vals = term_to_term_ptr(map) + term_get_map_value_offset();
         const term *src_vals = term_to_const_term_ptr(src) + term_get_map_value_offset();
-        memcpy(dst_vals, src_vals, src_size * sizeof(term));
+        memory_copy_words(dst_vals, src_vals, src_size);
         dst_vals[found] = value;
         return map;
     }
@@ -3770,12 +3770,12 @@ static term jit_put_map_assoc_one(Context *ctx, JITState *jit_state, term src, t
     term *dst_vals = term_to_term_ptr(map) + term_get_map_value_offset();
     const term *src_vals = term_to_const_term_ptr(src) + term_get_map_value_offset();
     // tuple elements start at offset 1 (after the arity header)
-    memcpy(&dst_keys[1], &src_keys[1], at * sizeof(term));
-    memcpy(dst_vals, src_vals, at * sizeof(term));
+    memory_copy_words(&dst_keys[1], &src_keys[1], at);
+    memory_copy_words(dst_vals, src_vals, at);
     dst_keys[1 + at] = key;
     dst_vals[at] = value;
-    memcpy(&dst_keys[1 + at + 1], &src_keys[1 + at], (src_size - at) * sizeof(term));
-    memcpy(&dst_vals[at + 1], &src_vals[at], (src_size - at) * sizeof(term));
+    memory_copy_words(&dst_keys[1 + at + 1], &src_keys[1 + at], src_size - at);
+    memory_copy_words(&dst_vals[at + 1], &src_vals[at], src_size - at);
     return map;
 }
 

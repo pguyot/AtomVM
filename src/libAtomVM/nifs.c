@@ -8915,10 +8915,10 @@ static term nif_maps_remove(Context *ctx, int argc, term argv[])
         size_t at = (size_t) found;
         size_t tail = (size_t) (n - 1) - at;
         // tuple elements start at offset 1 (after the arity header)
-        memcpy(&dst_keys[1], &src_keys[1], at * sizeof(term));
-        memcpy(dst_vals, src_vals, at * sizeof(term));
-        memcpy(&dst_keys[1 + at], &src_keys[1 + at + 1], tail * sizeof(term));
-        memcpy(&dst_vals[at], &src_vals[at + 1], tail * sizeof(term));
+        memory_copy_words(&dst_keys[1], &src_keys[1], at);
+        memory_copy_words(dst_vals, src_vals, at);
+        memory_copy_words(&dst_keys[1 + at], &src_keys[1 + at + 1], tail);
+        memory_copy_words(&dst_vals[at], &src_vals[at + 1], tail);
         return result;
     }
 
