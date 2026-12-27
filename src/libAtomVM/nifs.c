@@ -7817,7 +7817,8 @@ static term nif_code_server_code_chunk(Context *ctx, int argc, term argv[])
 
     term module_name = argv[0];
     Module *mod = globalcontext_get_module(ctx->global, term_to_atom_index(module_name));
-    if (IS_NULL_PTR(mod)) {
+    // Precompiled modules have no bytecode
+    if (IS_NULL_PTR(mod) || IS_NULL_PTR(mod->code)) {
         RAISE_ERROR(BADARG_ATOM);
     }
     size_t code_size = ENDIAN_SWAP_32(mod->code->size);
