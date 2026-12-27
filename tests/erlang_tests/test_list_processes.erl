@@ -23,6 +23,7 @@
 -export([start/0, loop/1]).
 
 start() ->
+    ok = test_concurrent_spawns(),
     Self = self(),
     IdList = [1, 2, 3],
     Pids = [spawn_opt(?MODULE, loop, [Self], [monitor]) || _ <- IdList],
@@ -64,3 +65,60 @@ contains([_ | T], E) ->
     contains(T, E).
 
 assert(true) -> ok.
+
+% Processes are spawned by other schedulers, if any, while processes/0 makes its list.
+% They were written over the variables of the caller if they had no room: with the
+% minimum strategy, the heap of the caller has no more than what was asked for.
+test_concurrent_spawns() ->
+    Idle = spawn_idle(30),
+    Spawners = [spawn_opt(fun spawner/0, [monitor]) || _ <- [1, 2]],
+    Options =
+        case erlang:system_info(machine) of
+            "BEAM" -> [];
+            _ -> [{atomvm_heap_growth, minimum}]
+        end,
+    {Pid, Ref} = spawn_opt(
+        fun() -> exit(list_processes(300, make_ref(), self())) end, [monitor | Options]
+    ),
+    ok =
+        receive
+            {'DOWN', Ref, process, Pid, Result} -> Result
+        end,
+    [
+        begin
+            exit(P, kill),
+            receive
+                {'DOWN', R, process, P, killed} -> ok
+            end
+        end
+     || {P, R} <- Idle ++ Spawners
+    ],
+    ok.
+
+list_processes(0, _Ref, _Self) ->
+    ok;
+list_processes(N, Ref, Self) ->
+    Copy = {N, Ref, Self},
+    List = erlang:processes(),
+    assert({N, Ref, Self} =:= Copy),
+    assert(are_pids(List)),
+    assert(contains(List, Self)),
+    list_processes(N - 1, Ref, Self).
+
+are_pids([]) -> true;
+are_pids([Pid | T]) when is_pid(Pid) -> are_pids(T);
+are_pids(_) -> false.
+
+spawn_idle(0) -> [];
+spawn_idle(N) -> [spawn_opt(fun idle/0, [monitor]) | spawn_idle(N - 1)].
+
+idle() ->
+    receive
+        stop -> ok
+    end.
+
+spawner() ->
+    {Pid, Ref} = spawn_opt(fun() -> ok end, [monitor]),
+    receive
+        {'DOWN', Ref, process, Pid, normal} -> spawner()
+    end.
