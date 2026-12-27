@@ -31,7 +31,8 @@ test() ->
             ok = test_code_chunk(Flavor),
             ok = test_resume(),
             ok = test_killed_compiler(Flavor),
-            ok = test_load_for_dead_process()
+            ok = test_load_for_dead_process(),
+            ok = test_simultaneous_first_calls()
     end.
 
 test_code_chunk(emu) ->
@@ -110,6 +111,52 @@ test_load_for_dead_process() ->
     true = demonitor(ServerMonitor, [flush]),
     Server = whereis(code_server),
     ok.
+
+% The first native call of a function whose module was compiled after the import was
+% resolved changes the import. Several schedulers can do it at the same time: this
+% crashed the VM. With a single scheduler, or if the modules are emulated or were
+% precompiled, nothing is changed at the same time and this only tests the results.
+test_simultaneous_first_calls() ->
+    Imports = lists:seq(1, test_code_server_imports:count()),
+    % Resolve the imports: the module of the functions has no native code yet
+    ok = run_together([
+        fun() -> {N, first} = test_code_server_imports:call(N, first) end
+     || N <- Imports
+    ]),
+    % A process that is late finds imports that were changed, which takes less time,
+    % so that these processes get to the same import together
+    ok = run_together([
+        fun() -> [{N, P} = test_code_server_imports:call(N, P) || N <- Imports] end
+     || P <- lists:seq(1, 8)
+    ]).
+
+% Run each function in its process. They wait for a time and not for a message, as
+% the first process could be done before the message to the last one is sent.
+run_together(Funs) ->
+    Start = erlang:monotonic_time(millisecond) + 10,
+    Processes = [
+        spawn_opt(
+            fun() ->
+                ok = wait_until(Start),
+                Fun()
+            end,
+            [monitor]
+        )
+     || Fun <- Funs
+    ],
+    [
+        receive
+            {'DOWN', Monitor, process, Pid, Reason} -> normal = Reason
+        end
+     || {Pid, Monitor} <- Processes
+    ],
+    ok.
+
+wait_until(Time) ->
+    case erlang:monotonic_time(millisecond) < Time of
+        true -> wait_until(Time);
+        false -> ok
+    end.
 
 dead_process() ->
     {Pid, Monitor} = spawn_opt(fun() -> ok end, [monitor]),

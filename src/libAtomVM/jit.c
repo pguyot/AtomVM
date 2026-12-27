@@ -1303,42 +1303,38 @@ static Context *jit_call_ext0(Context *ctx, JITState *jit_state JIT_MODULE_PARAM
             return jit_return(ctx, jit_state);
         }
         case ModuleFunction: {
-            // In the non-nif case, we can deallocate before
-            // (and it doesn't matter as the code below does
-            // not access ctx->e or ctx->cp)
-
-            if (n_words >= 0) {
-                ctx->cp = load_cp(ctx->e + n_words);
-                ctx->e += (n_words + CP_SIZE_IN_TERMS);
-            }
-            // Native case
-            // return to emulated
-            // jit_state->module = jump->target;
-            // jit_state->continuation = jit_state->module->labels[jump->label];
-
-            // JIT case
-            SMP_MODULE_LOCK(JIT_CURRENT_MODULE);
             const struct ModuleFunction *jump = EXPORTED_FUNCTION_TO_MODULE_FUNCTION(func);
-            if (jump->target->native_code == NULL) {
-                SMP_MODULE_UNLOCK(JIT_CURRENT_MODULE);
-                jit_encode_cp(ctx);
-#ifndef AVM_NO_EMU
-                return jit_enter_emulated_module(ctx, jit_state, jump->target, jump->label);
-#else
-                if (UNLIKELY(jit_trap_and_load(ctx, jump->target, jump->label) != TRAP_AND_LOAD_OK)) {
-                    set_error(ctx, jit_state, 0, UNDEF_ATOM);
-                    return jit_handle_error(ctx, jit_state, jit_site_module_only(site));
-                }
-                // scheduler_wait can return this same context right away (a
-                // message made it Ready during this slice); zeroed reductions
-                // keep the dispatcher from resuming at the stale continuation
-                // while the process is trapped for the code server.
-                jit_state->remaining_reductions = 0; // force schedule_in
-                return scheduler_wait(ctx);
-#endif
-            } else {
+            SMP_MODULE_LOCK(JIT_CURRENT_MODULE);
+            // The type was read without the lock: another scheduler may have changed
+            // the entry since, and label is then no longer there.
+            if (func->type == ModuleFunction) {
                 int target_label = jump->label;
-                // Fix exported function for next call, if any
+                if (jump->target->native_code == NULL) {
+                    SMP_MODULE_UNLOCK(JIT_CURRENT_MODULE);
+                    // In the non-nif case, we can deallocate before
+                    // (and it doesn't matter as the code below does
+                    // not access ctx->e or ctx->cp)
+                    if (n_words >= 0) {
+                        ctx->cp = load_cp(ctx->e + n_words);
+                        ctx->e += (n_words + CP_SIZE_IN_TERMS);
+                    }
+                    jit_encode_cp(ctx);
+#ifndef AVM_NO_EMU
+                    return jit_enter_emulated_module(ctx, jit_state, jump->target, target_label);
+#else
+                    if (UNLIKELY(jit_trap_and_load(ctx, jump->target, target_label) != TRAP_AND_LOAD_OK)) {
+                        set_error(ctx, jit_state, 0, UNDEF_ATOM);
+                        return jit_handle_error(ctx, jit_state, jit_site_module_only(site));
+                    }
+                    // scheduler_wait can return this same context right away (a
+                    // message made it Ready during this slice); zeroed reductions
+                    // keep the dispatcher from resuming at the stale continuation
+                    // while the process is trapped for the code server.
+                    jit_state->remaining_reductions = 0; // force schedule_in
+                    return scheduler_wait(ctx);
+#endif
+                }
+                // Fix exported function for this call and the next ones
 #ifndef JIT_JUMPTABLE_IS_DATA
                 // label and entry_point are union, wasm uses label
                 ((struct ModuleFunction *) jump)->entry_point = module_get_native_entry_point(jump->target, target_label);
@@ -1350,15 +1346,18 @@ static Context *jit_call_ext0(Context *ctx, JITState *jit_state JIT_MODULE_PARAM
                     (_Atomic enum FunctionType *) &((struct ModuleFunction *) jump)->base.type,
                     ModuleNativeFunction, memory_order_release);
 #else
+                // The compiler has to take this for a read of all the memory, so it cannot
+                // write the type before entry_point
+                __asm__ volatile(""
+                                 :
+                                 :
+                                 : "memory");
                 ((struct ModuleFunction *) jump)->base.type = ModuleNativeFunction;
 #endif
-                SMP_MODULE_UNLOCK(JIT_CURRENT_MODULE);
-
-                jit_state_set_module(jit_state, jump->target);
-                jit_state->continuation = JIT_CONTINUATION_FOR_LABEL(jump->target, target_label);
             }
-            break;
+            SMP_MODULE_UNLOCK(JIT_CURRENT_MODULE);
         }
+        // fall through
         case ModuleNativeFunction: {
             if (n_words >= 0) {
                 ctx->cp = load_cp(ctx->e + n_words);
@@ -2593,7 +2592,8 @@ static inline uintptr_t jit_slot_entry_point(const struct ModuleFunction *jump)
 }
 
 // Once an imported function is known to have native code, make the next calls
-// branch to it. Several threads may do it at the same time: they write the same.
+// branch to it. Several threads may do it at the same time: they write the same, as
+// an entry with this type does not change any more, see struct ModuleFunction.
 static inline void jit_update_import_slot(Module *mod, struct ImportSlot *slot, int index)
 {
     enum FunctionType type;

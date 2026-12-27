@@ -432,6 +432,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed a bug where AtomVM could only have 256 loaded modules
 - Fixed JIT code writing to a wrong address, or crashing, when `swap` or `bs_get_tail` had an operand
   in an x register from x16 on, as can happen in functions with 16 or more variables
+- Fixed a crash of native code when several schedulers made the first call of a function of another
+  module at the same time, if this module was compiled at run time after the import was resolved
 - Fixed the JIT direct-dispatch tail following a stale continuation when a load-trapped
   process was returned unsuspended by the scheduler (a message made it ready during the
   call), re-executing caller code while the process was trapped

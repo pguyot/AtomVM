@@ -120,6 +120,31 @@ struct UnresolvedFunctionCall
     struct UnresolvedFunctionCall *next_resolved;
 };
 
+// Import of a function of another module. The type tells which member of the union is
+// there. It changes once at most, from ModuleFunction to ModuleNativeFunction, when
+// native code calls a function whose module got its native code after the import was
+// resolved. Only jit_call_ext0 does it, with the lock of the module that imports:
+// - to write the entry, take this lock and read the type again: if it is
+//   ModuleNativeFunction, another scheduler did it. Taking entry_point for a label
+//   gives a wrong address, for this call and for all the next ones.
+// - a reader that finds ModuleNativeFunction without the lock can use entry_point,
+//   which is final. As the type is written last, it has to be read first: with an
+//   acquire load in C, with an address that depends on it in the code that the arm32
+//   and riscv backends generate for call_ext. Without HAVE_ATOMIC, the type is read
+//   with a plain load, and written with a plain store that the compiler cannot move
+//   before the one of entry_point. This is for the RP2040, which has two cores that
+//   do not reorder their accesses to memory.
+// - a reader that finds ModuleFunction without the lock knows nothing about the
+//   union: it has to take the lock and read the type again before it reads label.
+// A plain load of the type without the lock is right where this change makes no
+// difference:
+// - if it only looks for types that are not these two, as in module_resolve_function
+//   and in module_init_import_slots, which also is before the module runs.
+// - in the emulator, that only reads the imports of modules that are emulated, while
+//   native code only changes those of its own module. If one is ModuleNativeFunction
+//   there, it was created so, and published with the pointer to it.
+// target never changes. With JIT_JUMPTABLE_IS_DATA (wasm), label is there with both
+// types.
 struct ModuleFunction
 {
     struct ExportedFunction base;
