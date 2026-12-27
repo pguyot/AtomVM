@@ -59,6 +59,11 @@ test_error(Function) ->
         Result -> {unexpected, Result}
     catch
         error:vm_abort:Stacktrace ->
-            [{?PEER, Function, 17, _} | _] = Stacktrace,
-            ok
+            check_stacktrace(Function, Stacktrace)
     end.
+
+check_stacktrace(_Function, undefined) ->
+    % AVM_CREATE_STACKTRACES is off
+    ok;
+check_stacktrace(Function, [{?PEER, Function, 17, _} | _]) ->
+    ok.
