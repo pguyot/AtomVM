@@ -315,10 +315,13 @@ jobs:
           library-arch: arm-linux-gnueabihf
           jit_target_arch: "armv6m+thumb2"
 
-        # JIT ARM32 (ARM mode) build
+        # JIT ARM32 build. Generated code is always ARM. The C code is compiled for
+        # the default instruction set of the compiler, that is Thumb: neither -marm
+        # nor -mthumb here. The JIT + DWARF build of arm32 below has -marm, so that
+        # both are tested.
         - cc: "arm-linux-gnueabihf-gcc"
           cxx: "arm-linux-gnueabihf-g++"
-          cflags: "-mcpu=cortex-a7 -mfloat-abi=hard -O3 -marm -D_FILE_OFFSET_BITS=64"
+          cflags: "-mcpu=cortex-a7 -mfloat-abi=hard -O3 -D_FILE_OFFSET_BITS=64"
           cmake_opts_other: "-DAVM_DISABLE_JIT=OFF -DAVM_JIT_TARGET_ARCH=arm32 -DCMAKE_TOOLCHAIN_FILE=${RUNNER_TEMP}/armhf_toolchain.cmake"
           compiler_pkgs: "crossbuild-essential-armhf libc6-dbg:armhf zlib1g-dev:armhf libmbedtls-dev:armhf qemu-user qemu-user-binfmt binfmt-support"
           arch: "armhf"

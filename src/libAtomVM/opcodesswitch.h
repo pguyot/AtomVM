@@ -1982,7 +1982,7 @@ schedule_in:
             }
 #elif JIT_ARCH_TARGET == JIT_ARCH_ARM32
             // arm32 pinned-register convention: generated code reads ctx
-            // from r7, jit_state from r10, the primitives table from r9,
+            // from r9, jit_state from r10, the primitives table from r7,
             // keeps ctx->e in r8 and the remaining reduction count in r11
             // (all callee-saved, preserved by C primitives). The boundary
             // also owns saving r4-r6 and r11: generated code uses them
@@ -1994,15 +1994,15 @@ schedule_in:
             // decrement -- that is the point of pinning it -- so generated
             // code flushes it explicitly at the few points where C can
             // observe it (call_primitive_last and the *_direct wrappers).
-            // The entry pointer rides in r4 (a clobbered-by-variable
-            // callee-saved register).
+            // The entry pointer rides in r4 and the table in r5 (clobbered-
+            // by-variable callee-saved registers).
             Context *new_ctx;
             {
-                register Context *pin_ctx __asm__("r7") = ctx;
+                register Context *pin_ctx __asm__("r9") = ctx;
                 register JITState *pin_js __asm__("r10") = &jit_state;
-                register const ModuleNativeInterface *pin_p __asm__("r9") = &module_native_interface;
                 register term *pin_e __asm__("r8") = ctx->e;
                 register ModuleNativeEntryPoint entry_reg __asm__("r4") = native_pc;
+                register const ModuleNativeInterface *table_reg __asm__("r5") = &module_native_interface;
                 register Context *result_reg __asm__("r0");
 // Soft-float arm32 builds have no d registers to clobber.
 #if defined(__ARM_FP)
@@ -2018,19 +2018,17 @@ schedule_in:
                     // Seed the pinned remaining-reductions register (r11,
                     // jit_state offset 0x8, asserted in jit.c).
                     "ldr r11, [r10, #8]\n\t"
+                    "mov r7, r5\n\t"
                     "blx r4"
-                    : "=r"(result_reg), "+r"(pin_ctx), "+r"(pin_js), "+r"(pin_p),
-                      "+r"(pin_e), "+r"(entry_reg)
+                    : "=r"(result_reg), "+r"(pin_ctx), "+r"(pin_js), "+r"(pin_e),
+                      "+r"(entry_reg), "+r"(table_reg)
                     :
-                    // r11 is the ARM frame pointer when one is in use. It is
-                    // listed as a clobber, never bound to a register variable:
-                    // a variable would make the compiler materialize its value
-                    // into r11 around the asm, which is the undefined-behaviour
-                    // shape that once cost us a dropped heap-pointer bump. A
-                    // clobber is honoured or rejected at compile time, so a
-                    // -fno-omit-frame-pointer build fails loudly rather than
-                    // miscompiling.
-                    : "r1", "r2", "r3", "r5", "r6", "r11", "r12", "lr",
+                    // r7 and r11 are the frame pointers of Thumb and ARM, when
+                    // one is in use. They are listed as clobbers, never bound
+                    // to register variables: jit.h has the reason. GCC honours
+                    // a clobber or rejects it, so a -fno-omit-frame-pointer
+                    // build fails loudly rather than miscompiling.
+                    : "r1", "r2", "r3", "r6", "r7", "r11", "r12", "lr",
                       AVM_JIT_ARM32_FP_CLOBBERS "memory", "cc");
                 new_ctx = result_reg;
             }

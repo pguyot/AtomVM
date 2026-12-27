@@ -59,8 +59,8 @@ add_overflow_test() ->
     Stream = ?BACKEND:stream(State3),
     Dump =
         <<
-            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-            "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
+            "   4:	e5995030 	ldr	r5, [r9, #48]	@ 0x30\n"
             "   8:	e0966005 	adds	r6, r6, r5"
         >>,
     ?assertStream(arm32, Dump, Stream).
@@ -72,30 +72,30 @@ test_heap_test() ->
     Code = jit_tests_common:compile_opcodes(?BACKEND, ?TEST_HEAP_OPCODES),
     Dump =
         <<
-            "   0:\te597600c \tldr\tr6, [r7, #12]\n"
+            "   0:\te599600c \tldr\tr6, [r9, #12]\n"
             "   4:\te0486006 \tsub\tr6, r8, r6\n"
             "   8:\te2466008 \tsub\tr6, r6, #8\n"
-            "   c:\te597c0dc \tldr\tip, [r7, #220]\t@ 0xdc\n"
+            "   c:\te599c0dc \tldr\tip, [r9, #220]\t@ 0xdc\n"
             "  10:\te156000c \tcmp\tr6, ip\n"
             "  14:\t2a000003 \tbcs\t0x28\n"
-            "  18:\te5996028 \tldr\tr6, [r9, #40]\t@ 0x28\n"
-            "  1c:\te5878028 \tstr\tr8, [r7, #40]\t@ 0x28\n"
+            "  18:\te5976028 \tldr\tr6, [r7, #40]\t@ 0x28\n"
+            "  1c:\te5898028 \tstr\tr8, [r9, #40]\t@ 0x28\n"
             "  20:\te58ab008 \tstr\tfp, [sl, #8]\n"
             "  24:\te12fff16 \tbx\tr6\n"
-            "  28:\te5996030 \tldr\tr6, [r9, #48]\t@ 0x30\n"
+            "  28:\te5976030 \tldr\tr6, [r7, #48]\t@ 0x30\n"
             "  2c:\te92d4040 \tpush\t{r6, lr}\n"
             "  30:\te3a00002 \tmov\tr0, #2\n"
             "  34:\te3a01001 \tmov\tr1, #1\n"
-            "  38:\te5878028 \tstr\tr8, [r7, #40]\t@ 0x28\n"
+            "  38:\te5898028 \tstr\tr8, [r9, #40]\t@ 0x28\n"
             "  3c:\te12fff36 \tblx\tr6\n"
             "  40:\te1a05000 \tmov\tr5, r0\n"
             "  44:\te8bd4040 \tpop\t{r6, lr}\n"
-            "  48:\te5978028 \tldr\tr8, [r7, #40]\t@ 0x28\n"
+            "  48:\te5998028 \tldr\tr8, [r9, #40]\t@ 0x28\n"
             "  4c:\te3150001 \ttst\tr5, #1\n"
             "  50:\t1a000004 \tbne\t0x68\n"
-            "  54:\te5996018 \tldr\tr6, [r9, #24]\n"
+            "  54:\te5976018 \tldr\tr6, [r7, #24]\n"
             "  58:\te3a0000c \tmov\tr0, #12\n"
-            "  5c:\te5878028 \tstr\tr8, [r7, #40]\t@ 0x28\n"
+            "  5c:\te5898028 \tstr\tr8, [r9, #40]\t@ 0x28\n"
             "  60:\te58ab008 \tstr\tfp, [sl, #8]\n"
             "  64:\te12fff16 \tbx\tr6\n"
             "  68:\teaffffea \tb\t0x18"
@@ -110,8 +110,8 @@ sub_overflow_test() ->
     Stream = ?BACKEND:stream(State3),
     Dump =
         <<
-            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-            "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
+            "   4:	e5995030 	ldr	r5, [r9, #48]	@ 0x30\n"
             "   8:	e0566005 	subs	r6, r6, r5"
         >>,
     ?assertStream(arm32, Dump, Stream).
@@ -124,8 +124,8 @@ mul_overflow_test() ->
     Stream = ?BACKEND:stream(State3),
     Dump =
         <<
-            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-            "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
+            "   4:	e5995030 	ldr	r5, [r9, #48]	@ 0x30\n"
             "   8:	e3c6600f 	bic	r6, r6, #15\n"
             "   c:	e1a05245 	asr	r5, r5, #4\n"
             "  10:	e0c43596 	smull	r3, r4, r6, r5\n"
@@ -146,11 +146,11 @@ if_block_overflow_set_test() ->
     Stream = ?BACKEND:stream(State4),
     Dump =
         <<
-            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-            "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
+            "   4:	e5995030 	ldr	r5, [r9, #48]	@ 0x30\n"
             "   8:	e0966005 	adds	r6, r6, r5\n"
             "   c:	7a000000 	bvc	0x14\n"
-            "  10:	e5876034 	str	r6, [r7, #52]	@ 0x34"
+            "  10:	e5896034 	str	r6, [r9, #52]	@ 0x34"
         >>,
     ?assertStream(arm32, Dump, Stream).
 
@@ -161,13 +161,13 @@ call_primitive_0_test() ->
     Stream = ?BACKEND:stream(State1),
     Dump =
         <<
-            "   0:	e5996000 	ldr	r6, [r9]\n"
+            "   0:	e5976000 	ldr	r6, [r7]\n"
             "   4:	e92d4040 	push	{r6, lr}\n"
-            "   8:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "   8:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
             "   c:	e12fff36 	blx	r6\n"
             "  10:	e1a05000 	mov	r5, r0\n"
             "  14:	e8bd4040 	pop	{r6, lr}\n"
-            "  18:	e5978028 	ldr	r8, [r7, #40]	@ 0x28"
+            "  18:	e5998028 	ldr	r8, [r9, #40]	@ 0x28"
         >>,
     ?assertStream(arm32, Dump, Stream).
 
@@ -178,13 +178,13 @@ call_primitive_1_test() ->
     Stream = ?BACKEND:stream(State1),
     Dump =
         <<
-            "   0:	e5996004 	ldr	r6, [r9, #4]\n"
+            "   0:	e5976004 	ldr	r6, [r7, #4]\n"
             "   4:	e92d4040 	push	{r6, lr}\n"
-            "   8:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "   8:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
             "   c:	e12fff36 	blx	r6\n"
             "  10:	e1a05000 	mov	r5, r0\n"
             "  14:	e8bd4040 	pop	{r6, lr}\n"
-            "  18:	e5978028 	ldr	r8, [r7, #40]	@ 0x28"
+            "  18:	e5998028 	ldr	r8, [r9, #40]	@ 0x28"
         >>,
     ?assertStream(arm32, Dump, Stream).
 
@@ -194,11 +194,11 @@ call_primitive_5_args_test() ->
     Stream = ?BACKEND:stream(State1),
     Dump =
         <<
-            "   0:	e5996014 	ldr	r6, [r9, #20]\n"
+            "   0:	e5976014 	ldr	r6, [r7, #20]\n"
             "   4:	e3a00010 	mov	r0, #16\n"
             "   8:	e3a01020 	mov	r1, #32\n"
             "   c:	e3a02002 	mov	r2, #2\n"
-            "  10:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "  10:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
             "  14:	e58ab008 	str	fp, [sl, #8]\n"
             "  18:	e12fff16 	bx	r6"
         >>,
@@ -215,20 +215,20 @@ call_primitive_6_args_test() ->
     Stream = ?BACKEND:stream(State4),
     Dump =
         <<
-            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
             "   4:	e3c66003 	bic	r6, r6, #3\n"
-            "   8:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
-            "   c:	e59940b8 	ldr	r4, [r9, #184]	@ 0xb8\n"
+            "   8:	e5995030 	ldr	r5, [r9, #48]	@ 0x30\n"
+            "   c:	e59740b8 	ldr	r4, [r7, #184]	@ 0xb8\n"
             "  10:	e92d4010 	push	{r4, lr}\n"
             "  14:	e1a00006 	mov	r0, r6\n"
             "  18:	e3a01040 	mov	r1, #64	@ 0x40\n"
             "  1c:	e3a02008 	mov	r2, #8\n"
             "  20:	e1a03005 	mov	r3, r5\n"
-            "  24:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "  24:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
             "  28:	e12fff34 	blx	r4\n"
             "  2c:	e1a06000 	mov	r6, r0\n"
             "  30:	e8bd4010 	pop	{r4, lr}\n"
-            "  34:	e5978028 	ldr	r8, [r7, #40]	@ 0x28"
+            "  34:	e5998028 	ldr	r8, [r9, #40]	@ 0x28"
         >>,
     ?assertStream(arm32, Dump, Stream).
 
@@ -241,8 +241,8 @@ move_to_vm_register_x_test() ->
     Stream = ?BACKEND:stream(State3),
     Dump =
         <<
-            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-            "   4:	e5876030 	str	r6, [r7, #48]	@ 0x30"
+            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
+            "   4:	e5896030 	str	r6, [r9, #48]	@ 0x30"
         >>,
     ?assertStream(arm32, Dump, Stream).
 
@@ -255,7 +255,7 @@ move_to_vm_register_y_test() ->
     Stream = ?BACKEND:stream(State3),
     Dump =
         <<
-            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
             "   4:	e5886000 	str	r6, [r8]"
         >>,
     ?assertStream(arm32, Dump, Stream).
@@ -281,7 +281,7 @@ and_test() ->
     Stream = ?BACKEND:stream(State2),
     Dump =
         <<
-            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
             "   4:	e20660fc 	and	r6, r6, #252	@ 0xfc"
         >>,
     ?assertStream(arm32, Dump, Stream).
@@ -293,7 +293,7 @@ or_test() ->
     Stream = ?BACKEND:stream(State2),
     Dump =
         <<
-            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
             "   4:	e386600f 	orr	r6, r6, #15"
         >>,
     ?assertStream(arm32, Dump, Stream).
@@ -305,7 +305,7 @@ shift_left_test() ->
     Stream = ?BACKEND:stream(State2),
     Dump =
         <<
-            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
             "   4:	e1a06106 	lsl	r6, r6, #2"
         >>,
     ?assertStream(arm32, Dump, Stream).
@@ -319,7 +319,7 @@ shift_right_test_() ->
             Stream = ?BACKEND:stream(State2),
             Dump =
                 <<
-                    "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                    "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                     "   4:	e1a06226 	lsr	r6, r6, #4"
                 >>,
             ?assertStream(arm32, Dump, Stream)
@@ -332,7 +332,7 @@ shift_right_test_() ->
             Stream = ?BACKEND:stream(State2),
             Dump =
                 <<
-                    "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                    "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                     "   4:	e1a05226 	lsr	r5, r6, #4"
                 >>,
             ?assertStream(arm32, Dump, Stream)
@@ -346,7 +346,7 @@ add_immediate_test() ->
     Stream = ?BACKEND:stream(State2),
     Dump =
         <<
-            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
             "   4:	e286602a 	add	r6, r6, #42	@ 0x2a"
         >>,
     ?assertStream(arm32, Dump, Stream).
@@ -358,7 +358,7 @@ sub_immediate_test() ->
     Stream = ?BACKEND:stream(State2),
     Dump =
         <<
-            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
             "   4:	e246602a 	sub	r6, r6, #42	@ 0x2a"
         >>,
     ?assertStream(arm32, Dump, Stream).
@@ -378,9 +378,9 @@ decrement_reductions_test() ->
             "  10:	1a000006 	bne	0x30\n"
             "  14:	e28f6014 	add	r6, pc, #20\n"
             "  18:	e58a6004 	str	r6, [sl, #4]\n"
-            "  1c:	e5996008 	ldr	r6, [r9, #8]\n"
+            "  1c:	e5976008 	ldr	r6, [r7, #8]\n"
             "  20:	e3a00001 	mov	r0, #1\n"
-            "  24:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "  24:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
             "  28:	e58ab008 	str	fp, [sl, #8]\n"
             "  2c:	e12fff16 	bx	r6"
         >>,
@@ -406,7 +406,7 @@ xor_test() ->
     Stream = ?BACKEND:stream(State2),
     Dump =
         <<
-            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
             "   4:	e22660ff 	eor	r6, r6, #255	@ 0xff"
         >>,
     ?assertStream(arm32, Dump, Stream).
@@ -418,7 +418,7 @@ mul_test() ->
     Stream = ?BACKEND:stream(State2),
     Dump =
         <<
-            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
             "   4:	e1a06106 	lsl	r6, r6, #2"
         >>,
     ?assertStream(arm32, Dump, Stream).
@@ -438,14 +438,14 @@ return_if_not_equal_to_ctx_test_() ->
                     Stream = ?BACKEND:stream(State2),
                     Dump =
                         <<
-                            "   0:	e5996054 	ldr	r6, [r9, #84]	@ 0x54\n"
+                            "   0:	e5976054 	ldr	r6, [r7, #84]	@ 0x54\n"
                             "   4:	e92d4040 	push	{r6, lr}\n"
-                            "   8:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                            "   8:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
                             "   c:	e12fff36 	blx	r6\n"
                             "  10:	e1a05000 	mov	r5, r0\n"
                             "  14:	e8bd4040 	pop	{r6, lr}\n"
-                            "  18:	e5978028 	ldr	r8, [r7, #40]	@ 0x28\n"
-                            "  1c:	e1550007 	cmp	r5, r7\n"
+                            "  18:	e5998028 	ldr	r8, [r9, #40]	@ 0x28\n"
+                            "  1c:	e1550009 	cmp	r5, r9\n"
                             "  20:	0a000001 	beq	0x2c\n"
                             "  24:	e1a00005 	mov	r0, r5\n"
                             "  28:	e12fff1e 	bx	lr"
@@ -461,15 +461,15 @@ return_if_not_equal_to_ctx_test_() ->
                     Stream = ?BACKEND:stream(State3),
                     Dump =
                         <<
-                            "   0:	e5996054 	ldr	r6, [r9, #84]	@ 0x54\n"
+                            "   0:	e5976054 	ldr	r6, [r7, #84]	@ 0x54\n"
                             "   4:	e92d4040 	push	{r6, lr}\n"
-                            "   8:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                            "   8:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
                             "   c:	e12fff36 	blx	r6\n"
                             "  10:	e1a05000 	mov	r5, r0\n"
                             "  14:	e8bd4040 	pop	{r6, lr}\n"
-                            "  18:	e5978028 	ldr	r8, [r7, #40]	@ 0x28\n"
+                            "  18:	e5998028 	ldr	r8, [r9, #40]	@ 0x28\n"
                             "  1c:	e1a06005 	mov	r6, r5\n"
-                            "  20:	e1560007 	cmp	r6, r7\n"
+                            "  20:	e1560009 	cmp	r6, r9\n"
                             "  24:	0a000001 	beq	0x30\n"
                             "  28:	e1a00006 	mov	r0, r6\n"
                             "  2c:	e12fff1e 	bx	lr"
@@ -506,35 +506,35 @@ frame_test_() ->
      || {Function, NWords, Used, Dump} <- [
             {pop_frame, 0, 0, <<
                 "   0:	e8b80003 	ldm	r8!, {r0, r1}\n"
-                "   4:	e1c707f0 	strd	r0, [r7, #112]	@ 0x70"
+                "   4:	e1c907f0 	strd	r0, [r9, #112]	@ 0x70"
             >>},
             {pop_frame, 3, 0, <<
                 "   0:	e288800c 	add	r8, r8, #12\n"
                 "   4:	e8b80003 	ldm	r8!, {r0, r1}\n"
-                "   8:	e1c707f0 	strd	r0, [r7, #112]	@ 0x70"
+                "   8:	e1c907f0 	strd	r0, [r9, #112]	@ 0x70"
             >>},
             {pop_frame, 3, 5, <<
                 "   0:	e288800c 	add	r8, r8, #12\n"
                 "   4:	e8b80003 	ldm	r8!, {r0, r1}\n"
-                "   8:	e1c707f0 	strd	r0, [r7, #112]	@ 0x70"
+                "   8:	e1c907f0 	strd	r0, [r9, #112]	@ 0x70"
             >>},
             {pop_frame, 257, 0, <<
                 "   0:	e2888004 	add	r8, r8, #4\n"
                 "   4:	e2888b01 	add	r8, r8, #1024	@ 0x400\n"
                 "   8:	e8b80003 	ldm	r8!, {r0, r1}\n"
-                "   c:	e1c707f0 	strd	r0, [r7, #112]	@ 0x70"
+                "   c:	e1c907f0 	strd	r0, [r9, #112]	@ 0x70"
             >>},
             {allocate_frame_fast, 0, 0, <<
-                "   0:	e1c707d0 	ldrd	r0, [r7, #112]	@ 0x70\n"
+                "   0:	e1c907d0 	ldrd	r0, [r9, #112]	@ 0x70\n"
                 "   4:	e9280003 	stmdb	r8!, {r0, r1}"
             >>},
             {allocate_frame_fast, 3, 0, <<
-                "   0:	e1c707d0 	ldrd	r0, [r7, #112]	@ 0x70\n"
+                "   0:	e1c907d0 	ldrd	r0, [r9, #112]	@ 0x70\n"
                 "   4:	e9280003 	stmdb	r8!, {r0, r1}\n"
                 "   8:	e248800c 	sub	r8, r8, #12"
             >>},
             {allocate_frame_fast, 257, 0, <<
-                "   0:	e1c707d0 	ldrd	r0, [r7, #112]	@ 0x70\n"
+                "   0:	e1c907d0 	ldrd	r0, [r9, #112]	@ 0x70\n"
                 "   4:	e9280003 	stmdb	r8!, {r0, r1}\n"
                 "   8:	e2488004 	sub	r8, r8, #4\n"
                 "   c:	e2488b01 	sub	r8, r8, #1024	@ 0x400"
@@ -568,8 +568,8 @@ frame_without_pair_test_() ->
                     Dump = <<
                         "   0:	e2888004 	add	r8, r8, #4\n"
                         "   4:	e8b80012 	ldm	r8!, {r1, r4}\n"
-                        "   8:	e5871070 	str	r1, [r7, #112]	@ 0x70\n"
-                        "   c:	e5874074 	str	r4, [r7, #116]	@ 0x74"
+                        "   8:	e5891070 	str	r1, [r9, #112]	@ 0x70\n"
+                        "   c:	e5894074 	str	r4, [r9, #116]	@ 0x74"
                     >>,
                     ?assertStream(arm32, Dump, Code)
                 end),
@@ -577,8 +577,8 @@ frame_without_pair_test_() ->
                     State1 = ?BACKEND:allocate_frame_fast(State, 1),
                     <<_:LoadsSize/binary, Code/binary>> = ?BACKEND:stream(State1),
                     Dump = <<
-                        "   0:	e5971070 	ldr	r1, [r7, #112]	@ 0x70\n"
-                        "   4:	e5974074 	ldr	r4, [r7, #116]	@ 0x74\n"
+                        "   0:	e5991070 	ldr	r1, [r9, #112]	@ 0x70\n"
+                        "   4:	e5994074 	ldr	r4, [r9, #116]	@ 0x74\n"
                         "   8:	e9280012 	stmdb	r8!, {r1, r4}\n"
                         "   c:	e2488004 	sub	r8, r8, #4"
                     >>,
@@ -614,7 +614,7 @@ return_to_cp_address_test() ->
     Stream = ?BACKEND:stream(State1),
     Dump =
         <<
-            "   0:	e1c707d0 	ldrd	r0, [r7, #112]	@ 0x70\n"
+            "   0:	e1c907d0 	ldrd	r0, [r9, #112]	@ 0x70\n"
             "   4:	e5916040 	ldr	r6, [r1, #64]	@ 0x40\n"
             "   8:	e3560000 	cmp	r6, #0\n"
             "   c:	0a000001 	beq	0x18\n"
@@ -709,8 +709,8 @@ if_block_test_() ->
                     Stream = ?BACKEND:stream(State1),
                     Dump =
                         <<
-                            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-                            "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+                            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
+                            "   4:	e5995030 	ldr	r5, [r9, #48]	@ 0x30\n"
                             "   8:	e3560000 	cmp	r6, #0\n"
                             "   c:	5a000000 	bpl	0x14\n"
                             "  10:	e2855002 	add	r5, r5, #2"
@@ -727,8 +727,8 @@ if_block_test_() ->
                     Stream = ?BACKEND:stream(State1),
                     Dump =
                         <<
-                            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-                            "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+                            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
+                            "   4:	e5995030 	ldr	r5, [r9, #48]	@ 0x30\n"
                             "   8:	e1560005 	cmp	r6, r5\n"
                             "   c:	aa000000 	bge	0x14\n"
                             "  10:	e2855002 	add	r5, r5, #2"
@@ -745,8 +745,8 @@ if_block_test_() ->
                     Stream = ?BACKEND:stream(State1),
                     Dump =
                         <<
-                            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-                            "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+                            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
+                            "   4:	e5995030 	ldr	r5, [r9, #48]	@ 0x30\n"
                             "   8:	e356002a 	cmp	r6, #42	@ 0x2a\n"
                             "   c:	aa000000 	bge	0x14\n"
                             "  10:	e2855002 	add	r5, r5, #2"
@@ -763,8 +763,8 @@ if_block_test_() ->
                     Stream = ?BACKEND:stream(State1),
                     Dump =
                         <<
-                            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-                            "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+                            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
+                            "   4:	e5995030 	ldr	r5, [r9, #48]	@ 0x30\n"
                             "   8:	e3560b01 	cmp	r6, #1024	@ 0x400\n"
                             "   c:	aa000000 	bge	0x14\n"
                             "  10:	e2855002 	add	r5, r5, #2"
@@ -781,8 +781,8 @@ if_block_test_() ->
                     Stream = ?BACKEND:stream(State1),
                     Dump =
                         <<
-                            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-                            "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+                            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
+                            "   4:	e5995030 	ldr	r5, [r9, #48]	@ 0x30\n"
                             "   8:	e3560000 	cmp	r6, #0\n"
                             "   c:	1a000000 	bne	0x14\n"
                             "  10:	e2855002 	add	r5, r5, #2"
@@ -799,8 +799,8 @@ if_block_test_() ->
                     Stream = ?BACKEND:stream(State1),
                     Dump =
                         <<
-                            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-                            "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+                            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
+                            "   4:	e5995030 	ldr	r5, [r9, #48]	@ 0x30\n"
                             "   8:	e3560000 	cmp	r6, #0\n"
                             "   c:	1a000000 	bne	0x14\n"
                             "  10:	e2855002 	add	r5, r5, #2"
@@ -817,8 +817,8 @@ if_block_test_() ->
                     Stream = ?BACKEND:stream(State1),
                     Dump =
                         <<
-                            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-                            "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+                            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
+                            "   4:	e5995030 	ldr	r5, [r9, #48]	@ 0x30\n"
                             "   8:	e3560000 	cmp	r6, #0\n"
                             "   c:	1a000000 	bne	0x14\n"
                             "  10:	e2855002 	add	r5, r5, #2"
@@ -835,8 +835,8 @@ if_block_test_() ->
                     Stream = ?BACKEND:stream(State1),
                     Dump =
                         <<
-                            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-                            "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+                            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
+                            "   4:	e5995030 	ldr	r5, [r9, #48]	@ 0x30\n"
                             "   8:	e356003b 	cmp	r6, #59	@ 0x3b\n"
                             "   c:	0a000000 	beq	0x14\n"
                             "  10:	e2855002 	add	r5, r5, #2"
@@ -853,8 +853,8 @@ if_block_test_() ->
                     Stream = ?BACKEND:stream(State1),
                     Dump =
                         <<
-                            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-                            "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+                            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
+                            "   4:	e5995030 	ldr	r5, [r9, #48]	@ 0x30\n"
                             "   8:	e3160001 	tst	r6, #1\n"
                             "   c:	1a000000 	bne	0x14\n"
                             "  10:	e2855002 	add	r5, r5, #2"
@@ -871,8 +871,8 @@ if_block_test_() ->
                     Stream = ?BACKEND:stream(State1),
                     Dump =
                         <<
-                            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-                            "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+                            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
+                            "   4:	e5995030 	ldr	r5, [r9, #48]	@ 0x30\n"
                             "   8:	e3160001 	tst	r6, #1\n"
                             "   c:	0a000000 	beq	0x14\n"
                             "  10:	e2855002 	add	r5, r5, #2"
@@ -889,8 +889,8 @@ if_block_test_() ->
                     Stream = ?BACKEND:stream(State1),
                     Dump =
                         <<
-                            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-                            "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+                            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
+                            "   4:	e5995030 	ldr	r5, [r9, #48]	@ 0x30\n"
                             "   8:	e316000f 	tst	r6, #15\n"
                             "   c:	0a000000 	beq	0x14\n"
                             "  10:	e2855002 	add	r5, r5, #2"
@@ -907,8 +907,8 @@ if_block_test_() ->
                     Stream = ?BACKEND:stream(State1),
                     Dump =
                         <<
-                            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-                            "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+                            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
+                            "   4:	e5995030 	ldr	r5, [r9, #48]	@ 0x30\n"
                             "   8:	e3560000 	cmp	r6, #0\n"
                             "   c:	5a000002 	bpl	0x1c\n"
                             "  10:	e3550000 	cmp	r5, #0\n"
@@ -1029,8 +1029,8 @@ if_block_large_constants_test_() ->
         }
      || {Cond, Dump} <- [
             {{r6, '==', 16#12345}, <<
-                "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-                "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+                "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
+                "   4:	e5995030 	ldr	r5, [r9, #48]	@ 0x30\n"
                 "   8:	e59fc008 	ldr	ip, [pc, #8]	@ 0x18\n"
                 "   c:	e156000c 	cmp	r6, ip\n"
                 "  10:	1a000000 	bne	0x18\n"
@@ -1038,8 +1038,8 @@ if_block_large_constants_test_() ->
                 "  18:	00012345 	andeq	r2, r1, r5, asr #6"
             >>},
             {{r6, '(uint)>', 16#12345}, <<
-                "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-                "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+                "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
+                "   4:	e5995030 	ldr	r5, [r9, #48]	@ 0x30\n"
                 "   8:	e59fc008 	ldr	ip, [pc, #8]	@ 0x18\n"
                 "   c:	e156000c 	cmp	r6, ip\n"
                 "  10:	9a000000 	bls	0x18\n"
@@ -1047,8 +1047,8 @@ if_block_large_constants_test_() ->
                 "  18:	00012345 	andeq	r2, r1, r5, asr #6"
             >>},
             {{r6, '&', 16#12345, '!=', 0}, <<
-                "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-                "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+                "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
+                "   4:	e5995030 	ldr	r5, [r9, #48]	@ 0x30\n"
                 "   8:	e59fc008 	ldr	ip, [pc, #8]	@ 0x18\n"
                 "   c:	e116000c 	tst	r6, ip\n"
                 "  10:	0a000000 	beq	0x18\n"
@@ -1056,8 +1056,8 @@ if_block_large_constants_test_() ->
                 "  18:	00012345 	andeq	r2, r1, r5, asr #6"
             >>},
             {{r6, '&', 16#12345, '!=', 5}, <<
-                "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-                "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+                "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
+                "   4:	e5995030 	ldr	r5, [r9, #48]	@ 0x30\n"
                 "   8:	e59fc00c 	ldr	ip, [pc, #12]	@ 0x1c\n"
                 "   c:	e006c00c 	and	ip, r6, ip\n"
                 "  10:	e35c0005 	cmp	ip, #5\n"
@@ -1101,7 +1101,7 @@ tagged_base_test_() ->
             {{boxed, r6}, 1023, new, <<"   0:	e5964ffa 	ldr	r4, [r6, #4090]	@ 0xffa">>},
             {{boxed, r6}, 2, {x_reg, 2}, <<
                 "   0:	e5964006 	ldr	r4, [r6, #6]\n"
-                "   4:	e5874034 	str	r4, [r7, #52]	@ 0x34"
+                "   4:	e5894034 	str	r4, [r9, #52]	@ 0x34"
             >>},
             {{boxed, r6}, 2, {y_reg, 3}, <<
                 "   0:	e5963006 	ldr	r3, [r6, #6]\n"
@@ -1114,11 +1114,11 @@ tagged_base_test_() ->
             {{boxed, r6}, 2, r5, <<"   0:	e5965006 	ldr	r5, [r6, #6]">>},
             {{list, r6}, 0, {x_reg, 2}, <<
                 "   0:	e5164001 	ldr	r4, [r6, #-1]\n"
-                "   4:	e5874034 	str	r4, [r7, #52]	@ 0x34"
+                "   4:	e5894034 	str	r4, [r9, #52]	@ 0x34"
             >>},
             {{list, r6}, 1, {x_reg, 2}, <<
                 "   0:	e5964003 	ldr	r4, [r6, #3]\n"
-                "   4:	e5874034 	str	r4, [r7, #52]	@ 0x34"
+                "   4:	e5894034 	str	r4, [r9, #52]	@ 0x34"
             >>}
         ]
     ].
@@ -1146,7 +1146,7 @@ free_tagged_base_test_() ->
                     ?assertEqual([r5], ?BACKEND:used_regs(State2)),
                     {State3, r6} = ?BACKEND:move_to_native_register(State2, {x_reg, 0}),
                     Dump = <<
-                        "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                        "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                         "   4:	e5965002 	ldr	r5, [r6, #2]"
                     >>,
                     ?assertStream(arm32, Dump, ?BACKEND:stream(State3))
@@ -1160,10 +1160,10 @@ free_tagged_base_test_() ->
                     {State4, r1} = ?BACKEND:move_to_native_register(State3, {x_reg, 1}),
                     {State5, r0} = ?BACKEND:move_to_native_register(State4, {x_reg, 2}),
                     Dump = <<
-                        "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                        "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                         "   4:	e14600d1 	ldrd	r0, [r6, #-1]\n"
-                        "   8:	e5871030 	str	r1, [r7, #48]	@ 0x30\n"
-                        "   c:	e5870034 	str	r0, [r7, #52]	@ 0x34"
+                        "   8:	e5891030 	str	r1, [r9, #48]	@ 0x30\n"
+                        "   c:	e5890034 	str	r0, [r9, #52]	@ 0x34"
                     >>,
                     ?assertStream(arm32, Dump, ?BACKEND:stream(State5))
                 end),
@@ -1177,11 +1177,11 @@ free_tagged_base_test_() ->
                     ?assertNotEqual(r6, Tail),
                     ?assertEqual(?BACKEND:stream(State2), ?BACKEND:stream(State3)),
                     Dump = <<
-                        "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                        "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                         "   4:	e5964003 	ldr	r4, [r6, #3]\n"
                         "   8:	e5884004 	str	r4, [r8, #4]\n"
                         "   c:	e5165001 	ldr	r5, [r6, #-1]\n"
-                        "  10:	e587502c 	str	r5, [r7, #44]	@ 0x2c"
+                        "  10:	e589502c 	str	r5, [r9, #44]	@ 0x2c"
                     >>,
                     ?assertStream(arm32, Dump, ?BACKEND:stream(State3))
                 end)
@@ -1198,7 +1198,7 @@ and_to_native_register_test() ->
     %% A native register is masked in place
     {State3, r4} = ?BACKEND:and_to_native_register(State2, r4, ?TERM_PRIMARY_CLEAR_MASK),
     Dump = <<
-        "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+        "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
         "   4:	e3c65003 	bic	r5, r6, #3\n"
         "   8:	e206403f 	and	r4, r6, #63	@ 0x3f\n"
         "   c:	e3c44003 	bic	r4, r4, #3"
@@ -1218,8 +1218,8 @@ if_else_block_test() ->
     Stream = ?BACKEND:stream(State3),
     Dump =
         <<
-            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-            "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
+            "   4:	e5995030 	ldr	r5, [r9, #48]	@ 0x30\n"
             "   8:	e356003b 	cmp	r6, #59	@ 0x3b\n"
             "   c:	1a000001 	bne	0x18\n"
             "  10:	e2855002 	add	r5, r5, #2\n"
@@ -1239,17 +1239,17 @@ call_ext_only_test() ->
             "   4:	1a000006 	bne	0x24\n"
             "   8:	e28f6014 	add	r6, pc, #20\n"
             "   c:	e58a6004 	str	r6, [sl, #4]\n"
-            "  10:	e5996008 	ldr	r6, [r9, #8]\n"
+            "  10:	e5976008 	ldr	r6, [r7, #8]\n"
             "  14:	e3a00001 	mov	r0, #1\n"
-            "  18:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "  18:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
             "  1c:	e58ab008 	str	fp, [sl, #8]\n"
             "  20:	e12fff16 	bx	r6\n"
-            "  24:	e5996010 	ldr	r6, [r9, #16]\n"
+            "  24:	e5976010 	ldr	r6, [r7, #16]\n"
             "  28:	e3a00028 	mov	r0, #40	@ 0x28\n"
             "  2c:	e3a01002 	mov	r1, #2\n"
             "  30:	e3a02002 	mov	r2, #2\n"
             "  34:	e3e03000 	mvn	r3, #0\n"
-            "  38:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "  38:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
             "  3c:	e58ab008 	str	fp, [sl, #8]\n"
             "  40:	e12fff16 	bx	r6"
         >>,
@@ -1263,17 +1263,17 @@ decrement_reductions_invalidates_cache_test() ->
     {State4, Reg} = ?BACKEND:move_to_native_register(State3, {x_reg, 0}),
     Stream = ?BACKEND:stream(State4),
     Dump = <<
-        "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+        "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
         "   4:	e25bb001 	subs	fp, fp, #1\n"
         "   8:	1a000006 	bne	0x28\n"
         "   c:	e28f6014 	add	r6, pc, #20\n"
         "  10:	e58a6004 	str	r6, [sl, #4]\n"
-        "  14:	e5996008 	ldr	r6, [r9, #8]\n"
+        "  14:	e5976008 	ldr	r6, [r7, #8]\n"
         "  18:	e3a00001 	mov	r0, #1\n"
-        "  1c:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+        "  1c:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
         "  20:	e58ab008 	str	fp, [sl, #8]\n"
         "  24:	e12fff16 	bx	r6\n"
-        "  28:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c"
+        "  28:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c"
     >>,
     ?assertStream(arm32, Dump, Stream).
 
@@ -1297,17 +1297,17 @@ call_only_or_schedule_next_and_label_relocation_test() ->
             "  10:	1a000006 	bne	0x30\n"
             "  14:	e24f5014 	sub	r5, pc, #20\n"
             "  18:	e58a5004 	str	r5, [sl, #4]\n"
-            "  1c:	e5996008 	ldr	r6, [r9, #8]\n"
+            "  1c:	e5976008 	ldr	r6, [r7, #8]\n"
             "  20:	e3a00001 	mov	r0, #1\n"
-            "  24:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "  24:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
             "  28:	e58ab008 	str	fp, [sl, #8]\n"
             "  2c:	e12fff16 	bx	r6\n"
-            "  30:	e5996000 	ldr	r6, [r9]\n"
-            "  34:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "  30:	e5976000 	ldr	r6, [r7]\n"
+            "  34:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
             "  38:	e58ab008 	str	fp, [sl, #8]\n"
             "  3c:	e12fff16 	bx	r6\n"
-            "  40:	e5996004 	ldr	r6, [r9, #4]\n"
-            "  44:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "  40:	e5976004 	ldr	r6, [r7, #4]\n"
+            "  44:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
             "  48:	e58ab008 	str	fp, [sl, #8]\n"
             "  4c:	e12fff16 	bx	r6"
         >>,
@@ -1332,13 +1332,13 @@ call_only_or_schedule_next_known_label_test() ->
             "  10:	1afffffd 	bne	0xc\n"
             "  14:	e24f5014 	sub	r5, pc, #20\n"
             "  18:	e58a5004 	str	r5, [sl, #4]\n"
-            "  1c:	e5996008 	ldr	r6, [r9, #8]\n"
+            "  1c:	e5976008 	ldr	r6, [r7, #8]\n"
             "  20:	e3a00001 	mov	r0, #1\n"
-            "  24:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "  24:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
             "  28:	e58ab008 	str	fp, [sl, #8]\n"
             "  2c:	e12fff16 	bx	r6\n"
-            "  30:	e5996004 	ldr	r6, [r9, #4]\n"
-            "  34:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "  30:	e5976004 	ldr	r6, [r7, #4]\n"
+            "  34:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
             "  38:	e58ab008 	str	fp, [sl, #8]\n"
             "  3c:	e12fff16 	bx	r6"
         >>,
@@ -1392,10 +1392,10 @@ set_bs_test() ->
     Stream = ?BACKEND:stream(State3),
     Dump =
         <<
-            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-            "   4:	e5876078 	str	r6, [r7, #120]	@ 0x78\n"
+            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
+            "   4:	e5896078 	str	r6, [r9, #120]	@ 0x78\n"
             "   8:	e3a05000 	mov	r5, #0\n"
-            "   c:	e587507c 	str	r5, [r7, #124]	@ 0x7c"
+            "   c:	e589507c 	str	r5, [r9, #124]	@ 0x7c"
         >>,
     ?assertStream(arm32, Dump, Stream).
 
@@ -1421,26 +1421,26 @@ call_or_schedule_next_test() ->
             "  10:	e28f002c 	add	r0, pc, #44	@ 0x2c\n"
             "  14:	e320f000 	nop	{0}\n"
             "  18:	e59a1000 	ldr	r1, [sl]\n"
-            "  1c:	e1c707f0 	strd	r0, [r7, #112]	@ 0x70\n"
+            "  1c:	e1c907f0 	strd	r0, [r9, #112]	@ 0x70\n"
             "  20:	e25bb001 	subs	fp, fp, #1\n"
             "  24:	1a000006 	bne	0x44\n"
             "  28:	e24f5028 	sub	r5, pc, #40	@ 0x28\n"
             "  2c:	e58a5004 	str	r5, [sl, #4]\n"
-            "  30:	e5996008 	ldr	r6, [r9, #8]\n"
+            "  30:	e5976008 	ldr	r6, [r7, #8]\n"
             "  34:	e3a00001 	mov	r0, #1\n"
-            "  38:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "  38:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
             "  3c:	e58ab008 	str	fp, [sl, #8]\n"
             "  40:	e12fff16 	bx	r6\n"
-            "  44:	e5996000 	ldr	r6, [r9]\n"
-            "  48:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "  44:	e5976000 	ldr	r6, [r7]\n"
+            "  48:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
             "  4c:	e58ab008 	str	fp, [sl, #8]\n"
             "  50:	e12fff16 	bx	r6\n"
-            "  54:	e5996004 	ldr	r6, [r9, #4]\n"
-            "  58:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "  54:	e5976004 	ldr	r6, [r7, #4]\n"
+            "  58:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
             "  5c:	e58ab008 	str	fp, [sl, #8]\n"
             "  60:	e12fff16 	bx	r6\n"
-            "  64:	e5996004 	ldr	r6, [r9, #4]\n"
-            "  68:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+            "  64:	e5976004 	ldr	r6, [r7, #4]\n"
+            "  68:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
             "  6c:	e58ab008 	str	fp, [sl, #8]\n"
             "  70:	e12fff16 	bx	r6"
         >>,
@@ -1462,7 +1462,7 @@ move_array_element_test_() ->
                 ?_test(begin
                     move_array_element_test0(State0, r3, 2, {x_reg, 0}, <<
                         "   0:	e5936008 	ldr	r6, [r3, #8]\n"
-                        "   4:	e587602c 	str	r6, [r7, #44]	@ 0x2c"
+                        "   4:	e589602c 	str	r6, [r9, #44]	@ 0x2c"
                     >>)
                 end),
                 %% move_array_element: reg[3] to ptr
@@ -1492,7 +1492,7 @@ move_array_element_test_() ->
                         "   0:	e5936010 	ldr	r6, [r3, #16]\n"
                         "   4:	e1a06106 	lsl	r6, r6, #2\n"
                         "   8:	e7936006 	ldr	r6, [r3, r6]\n"
-                        "   c:	e5876034 	str	r6, [r7, #52]	@ 0x34"
+                        "   c:	e5896034 	str	r6, [r9, #52]	@ 0x34"
                     >>)
                 end),
                 %% move_array_element: reg_x[reg_y] to ptr
@@ -1560,7 +1560,7 @@ move_to_array_element_test_() ->
                     State1 = ?BACKEND:move_to_array_element(State0, {x_reg, 0}, r3, 2),
                     Stream = ?BACKEND:stream(State1),
                     Dump = <<
-                        "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                        "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                         "   4:	e5836008 	str	r6, [r3, #8]"
                     >>,
                     ?assertStream(arm32, Dump, Stream)
@@ -1570,7 +1570,7 @@ move_to_array_element_test_() ->
                     State1 = ?BACKEND:move_to_array_element(State0, {x_reg, 0}, r3, r4),
                     Stream = ?BACKEND:stream(State1),
                     Dump = <<
-                        "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                        "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                         "   4:	e1a05004 	mov	r5, r4\n"
                         "   8:	e1a05105 	lsl	r5, r5, #2\n"
                         "   c:	e7836005 	str	r6, [r3, r5]"
@@ -1582,7 +1582,7 @@ move_to_array_element_test_() ->
                     State1 = ?BACKEND:move_to_array_element(State0, {x_reg, 0}, r3, 2, 1),
                     Stream = ?BACKEND:stream(State1),
                     Dump = <<
-                        "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                        "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                         "   4:	e583600c 	str	r6, [r3, #12]"
                     >>,
                     ?assertStream(arm32, Dump, Stream)
@@ -1594,7 +1594,7 @@ move_to_array_element_test_() ->
                     Stream = ?BACKEND:stream(State1),
                     Dump =
                         <<
-                            "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                            "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                             "   4:	e3a05004 	mov	r5, #4\n"
                             "   8:	e0855003 	add	r5, r5, r3\n"
                             "   c:	e5856ffc 	str	r6, [r5, #4092]	@ 0xffc"
@@ -1660,7 +1660,7 @@ large_array_offset_test_() ->
                         "   0:	e3a06004 	mov	r6, #4\n"
                         "   4:	e0866003 	add	r6, r6, r3\n"
                         "   8:	e5965ffc 	ldr	r5, [r6, #4092]	@ 0xffc\n"
-                        "   c:	e587502c 	str	r5, [r7, #44]	@ 0x2c"
+                        "   c:	e589502c 	str	r5, [r9, #44]	@ 0x2c"
                     >>)
                 end),
                 %% move_array_element: reg[1024] to ptr
@@ -1744,7 +1744,7 @@ move_to_native_register_test_() ->
                     Stream = ?BACKEND:stream(State1),
                     ?assertEqual(r6, Reg),
                     Dump = <<
-                        "   0:	e5976038 	ldr	r6, [r7, #56]	@ 0x38"
+                        "   0:	e5996038 	ldr	r6, [r9, #56]	@ 0x38"
                     >>,
                     ?assertStream(arm32, Dump, Stream)
                 end),
@@ -1790,7 +1790,7 @@ move_to_native_register_test_() ->
                     State1 = ?BACKEND:move_to_native_register(State0, {x_reg, 2}, r3),
                     Stream = ?BACKEND:stream(State1),
                     Dump = <<
-                        "   0:	e5973034 	ldr	r3, [r7, #52]	@ 0x34"
+                        "   0:	e5993034 	ldr	r3, [r9, #52]	@ 0x34"
                     >>,
                     ?assertStream(arm32, Dump, Stream)
                 end),
@@ -1826,7 +1826,7 @@ large_y_reg_write_test() ->
     State2 = ?BACKEND:move_to_vm_register(State1, SrcReg, {y_reg, 1024}),
     Stream = ?BACKEND:stream(State2),
     Dump = <<
-        "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+        "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
         "   4:	e2885eff 	add	r5, r8, #4080	@ 0xff0\n"
         "   8:	e5856010 	str	r6, [r5, #16]"
     >>,
@@ -1856,12 +1856,12 @@ y_reg_load_last_available_register_test() ->
     {State10, r0} = ?BACKEND:move_to_native_register(State6, {y_reg, 0}),
     Stream = ?BACKEND:stream(State10),
     Dump = <<
-        "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-        "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
-        "   8:	e5974034 	ldr	r4, [r7, #52]	@ 0x34\n"
-        "   c:	e5973038 	ldr	r3, [r7, #56]	@ 0x38\n"
-        "  10:	e597203c 	ldr	r2, [r7, #60]	@ 0x3c\n"
-        "  14:	e5971040 	ldr	r1, [r7, #64]	@ 0x40\n"
+        "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
+        "   4:	e5995030 	ldr	r5, [r9, #48]	@ 0x30\n"
+        "   8:	e5994034 	ldr	r4, [r9, #52]	@ 0x34\n"
+        "   c:	e5993038 	ldr	r3, [r9, #56]	@ 0x38\n"
+        "  10:	e599203c 	ldr	r2, [r9, #60]	@ 0x3c\n"
+        "  14:	e5991040 	ldr	r1, [r9, #64]	@ 0x40\n"
         "  18:	e5980000 	ldr	r0, [r8]"
     >>,
     ?assertStream(arm32, Dump, Stream).
@@ -1874,7 +1874,7 @@ cached_load_after_free_test() ->
     {State3, r6} = ?BACKEND:move_to_native_register(State2, {x_reg, 0}),
     Stream = ?BACKEND:stream(State3),
     Dump = <<
-        "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c"
+        "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c"
     >>,
     ?assertStream(arm32, Dump, Stream).
 
@@ -1887,7 +1887,7 @@ fixed_dst_x_reg_load_preserves_cache_test() ->
     ?assertEqual(Offset1, ?BACKEND:offset(State2)),
     Stream = ?BACKEND:stream(State2),
     Dump = <<
-        "   0:	e5973034 	ldr	r3, [r7, #52]	@ 0x34"
+        "   0:	e5993034 	ldr	r3, [r9, #52]	@ 0x34"
     >>,
     ?assertStream(arm32, Dump, Stream).
 
@@ -1915,8 +1915,8 @@ and_negative_imm_invalidates_temp_cache_test() ->
     {State5, r5} = ?BACKEND:move_to_native_register(State4, {x_reg, 1}),
     Stream = ?BACKEND:stream(State5),
     Dump = <<
-        "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-        "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+        "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
+        "   4:	e5995030 	ldr	r5, [r9, #48]	@ 0x30\n"
         "   8:	ffffffff 			@ <UNDEFINED> instruction: 0xffffffff\n"
         "   c:	e0066004 	and	r6, r6, r4"
     >>,
@@ -1933,8 +1933,8 @@ and_positive_imm_invalidates_temp_cache_test() ->
     {State5, r5} = ?BACKEND:move_to_native_register(State4, {x_reg, 1}),
     Stream = ?BACKEND:stream(State5),
     Dump = <<
-        "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-        "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
+        "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
+        "   4:	e5995030 	ldr	r5, [r9, #48]	@ 0x30\n"
         "   8:	ffffffff 			@ <UNDEFINED> instruction: 0xffffffff\n"
         "   c:	e0066004 	and	r6, r6, r4"
     >>,
@@ -1949,9 +1949,9 @@ jump_to_label_invalidates_cache_test() ->
     {State4, r6} = ?BACKEND:move_to_native_register(State3, {x_reg, 0}),
     Stream = ?BACKEND:stream(State4),
     Dump = <<
-        "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+        "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
         "   4:	ffffffff 			@ <UNDEFINED> instruction: 0xffffffff\n"
-        "   8:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c"
+        "   8:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c"
     >>,
     ?assertStream(arm32, Dump, Stream).
 
@@ -1982,11 +1982,11 @@ call_primitive_last_if_block_preserves_cache_test() ->
     Stream = ?BACKEND:stream(State0),
     Dump = <<
         "   0:	e3a06001 	mov	r6, #1\n"
-        "   4:	e597502c 	ldr	r5, [r7, #44]	@ 0x2c\n"
+        "   4:	e599502c 	ldr	r5, [r9, #44]	@ 0x2c\n"
         "   8:	e3560000 	cmp	r6, #0\n"
         "   c:	1a000003 	bne	0x20\n"
-        "  10:	e5996000 	ldr	r6, [r9]\n"
-        "  14:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+        "  10:	e5976000 	ldr	r6, [r7]\n"
+        "  14:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
         "  18:	e58ab008 	str	fp, [sl, #8]\n"
         "  1c:	e12fff16 	bx	r6"
     >>,
@@ -1999,7 +1999,7 @@ jump_to_label_if_block_preserves_cache_test() ->
     Stream = ?BACKEND:stream(State0),
     Dump = <<
         "   0:	e3a06001 	mov	r6, #1\n"
-        "   4:	e597502c 	ldr	r5, [r7, #44]	@ 0x2c\n"
+        "   4:	e599502c 	ldr	r5, [r9, #44]	@ 0x2c\n"
         "   8:	e3560000 	cmp	r6, #0\n"
         "   c:	1a000000 	bne	0x14\n"
         "  10:	ffffffff 			@ <UNDEFINED> instruction: 0xffffffff"
@@ -2013,7 +2013,7 @@ jump_to_offset_if_block_preserves_cache_test() ->
     Stream = ?BACKEND:stream(State0),
     Dump = <<
         "   0:	e3a06001 	mov	r6, #1\n"
-        "   4:	e597502c 	ldr	r5, [r7, #44]	@ 0x2c\n"
+        "   4:	e599502c 	ldr	r5, [r9, #44]	@ 0x2c\n"
         "   8:	e3560000 	cmp	r6, #0\n"
         "   c:	1a000000 	bne	0x14\n"
         "  10:	ea00003a 	b	0x100"
@@ -2035,7 +2035,7 @@ jump_to_continuation_if_block_preserves_cache_test() ->
     Dump = <<
         "   0:	e3a06c01 	mov	r6, #256	@ 0x100\n"
         "   4:	e3a05001 	mov	r5, #1\n"
-        "   8:	e597402c 	ldr	r4, [r7, #44]	@ 0x2c\n"
+        "   8:	e599402c 	ldr	r4, [r9, #44]	@ 0x2c\n"
         "   c:	e3550000 	cmp	r5, #0\n"
         "  10:	1a000004 	bne	0x28\n"
         "  14:	e1a0500f 	mov	r5, pc\n"
@@ -2058,10 +2058,10 @@ move_array_element_x_reg_invalidates_vm_loc_cache_test() ->
     {S4, r4} = ?BACKEND:move_to_native_register(S3, {x_reg, 5}),
     Stream = ?BACKEND:stream(S4),
     Dump = <<
-        "   0:	e5976040 	ldr	r6, [r7, #64]	@ 0x40\n"
-        "   4:	e597502c 	ldr	r5, [r7, #44]	@ 0x2c\n"
+        "   0:	e5996040 	ldr	r6, [r9, #64]	@ 0x40\n"
+        "   4:	e599502c 	ldr	r5, [r9, #44]	@ 0x2c\n"
         "   8:	e59a4000 	ldr	r4, [sl]\n"
-        "   c:	e5874040 	str	r4, [r7, #64]	@ 0x40"
+        "   c:	e5894040 	str	r4, [r9, #64]	@ 0x40"
     >>,
     ?assertStream(arm32, Dump, Stream).
 
@@ -2078,9 +2078,9 @@ ldr_y_reg_invalidates_hidden_temp_cache_test() ->
     {State6, r4} = ?BACKEND:move_to_native_register(State5, {x_reg, 2}),
     Stream = ?BACKEND:stream(State6),
     Dump = <<
-        "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
-        "   4:	e5975030 	ldr	r5, [r7, #48]	@ 0x30\n"
-        "   8:	e5974034 	ldr	r4, [r7, #52]	@ 0x34\n"
+        "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
+        "   4:	e5995030 	ldr	r5, [r9, #48]	@ 0x30\n"
+        "   8:	e5994034 	ldr	r4, [r9, #52]	@ 0x34\n"
         "   c:	e5986000 	ldr	r6, [r8]"
     >>,
     ?assertStream(arm32, Dump, Stream).
@@ -2090,7 +2090,7 @@ call_fun_with_cp_direct_test() ->
     {State1, Reg} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
     State2 = ?BACKEND:call_fun_with_cp_direct(State1, 7, [ctx, jit_state, 0, {free, Reg}, 1]),
     Dump =
-        <<"   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n   4:	e28f0048 	add	r0, pc, #72	@ 0x48\n   8:	e320f000 	nop	{0}\n   c:	e59a1000 	ldr	r1, [sl]\n  10:	e1c707f0 	strd	r0, [r7, #112]	@ 0x70\n  14:	e58ab008 	str	fp, [sl, #8]\n  18:	e599501c 	ldr	r5, [r9, #28]\n  1c:	e92d4020 	push	{r5, lr}\n  20:	e3a00000 	mov	r0, #0\n  24:	e1a01006 	mov	r1, r6\n  28:	e3a02001 	mov	r2, #1\n  2c:	e12fff35 	blx	r5\n  30:	e1a06000 	mov	r6, r0\n  34:	e8bd4020 	pop	{r5, lr}\n  38:	e3160001 	tst	r6, #1\n  3c:	1a000001 	bne	0x48\n  40:	e1a00006 	mov	r0, r6\n  44:	e12fff1e 	bx	lr\n  48:	e5978028 	ldr	r8, [r7, #40]	@ 0x28\n  4c:	e3c66003 	bic	r6, r6, #3\n  50:	e12fff16 	bx	r6">>,
+        <<"   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n   4:	e28f0048 	add	r0, pc, #72	@ 0x48\n   8:	e320f000 	nop	{0}\n   c:	e59a1000 	ldr	r1, [sl]\n  10:	e1c907f0 	strd	r0, [r9, #112]	@ 0x70\n  14:	e58ab008 	str	fp, [sl, #8]\n  18:	e597501c 	ldr	r5, [r7, #28]\n  1c:	e92d4020 	push	{r5, lr}\n  20:	e3a00000 	mov	r0, #0\n  24:	e1a01006 	mov	r1, r6\n  28:	e3a02001 	mov	r2, #1\n  2c:	e12fff35 	blx	r5\n  30:	e1a06000 	mov	r6, r0\n  34:	e8bd4020 	pop	{r5, lr}\n  38:	e3160001 	tst	r6, #1\n  3c:	1a000001 	bne	0x48\n  40:	e1a00006 	mov	r0, r6\n  44:	e12fff1e 	bx	lr\n  48:	e5998028 	ldr	r8, [r9, #40]	@ 0x28\n  4c:	e3c66003 	bic	r6, r6, #3\n  50:	e12fff16 	bx	r6">>,
     ?assertStream(arm32, Dump, ?BACKEND:stream(State2)).
 
 % A primitive called with fewer arguments than there are parameter registers
@@ -2101,7 +2101,7 @@ call_primitive_short_arg_list_resolves_offset_test() ->
     State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
     {State1, _Reg} = ?BACKEND:call_primitive(State0, 7, [ctx, jit_state, offset]),
     Dump =
-        <<"   0:	e599601c 	ldr	r6, [r9, #28]\n   4:	e92d4040 	push	{r6, lr}\n   8:	e3a00008 	mov	r0, #8\n   c:	e12fff36 	blx	r6\n  10:	e1a05000 	mov	r5, r0\n  14:	e8bd4040 	pop	{r6, lr}">>,
+        <<"   0:	e597601c 	ldr	r6, [r7, #28]\n   4:	e92d4040 	push	{r6, lr}\n   8:	e3a00008 	mov	r0, #8\n   c:	e12fff36 	blx	r6\n  10:	e1a05000 	mov	r5, r0\n  14:	e8bd4040 	pop	{r6, lr}">>,
     ?assertStream(arm32, Dump, ?BACKEND:stream(State1)).
 
 %% Test shift_right_arith
@@ -2111,7 +2111,7 @@ shift_right_arith_test() ->
     {State2, Reg} = ?BACKEND:shift_right_arith(State1, {free, Reg}, 4),
     Stream = ?BACKEND:stream(State2),
     Dump = <<
-        "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+        "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
         "   4:	e1a06246 	asr	r6, r6, #4"
     >>,
     ?assertStream(arm32, Dump, Stream).
@@ -2133,7 +2133,7 @@ mul_constants_test_() ->
             {State1, Reg} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
             State2x = ?BACKEND:mul(State1, Reg, 1),
             State2 = ?BACKEND:flush(State2x),
-            Dump = <<"   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c">>,
+            Dump = <<"   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c">>,
             ?assertStream(arm32, Dump, ?BACKEND:stream(State2))
         end},
         {"mul by 2", fun() ->
@@ -2142,7 +2142,7 @@ mul_constants_test_() ->
             State2x = ?BACKEND:mul(State1, Reg, 2),
             State2 = ?BACKEND:flush(State2x),
             Dump = <<
-                "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                 "   4:	e1a06086 	lsl	r6, r6, #1"
             >>,
             ?assertStream(arm32, Dump, ?BACKEND:stream(State2))
@@ -2154,7 +2154,7 @@ mul_constants_test_() ->
             State2 = ?BACKEND:flush(State2x),
             Dump =
                 <<
-                    "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                    "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                     "   4:	e1a05086 	lsl	r5, r6, #1\n"
                     "   8:	e0856006 	add	r6, r5, r6"
                 >>,
@@ -2166,7 +2166,7 @@ mul_constants_test_() ->
             State2x = ?BACKEND:mul(State1, Reg, 4),
             State2 = ?BACKEND:flush(State2x),
             Dump = <<
-                "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                 "   4:	e1a06106 	lsl	r6, r6, #2"
             >>,
             ?assertStream(arm32, Dump, ?BACKEND:stream(State2))
@@ -2178,7 +2178,7 @@ mul_constants_test_() ->
             State2 = ?BACKEND:flush(State2x),
             Dump =
                 <<
-                    "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                    "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                     "   4:	e1a05106 	lsl	r5, r6, #2\n"
                     "   8:	e0856006 	add	r6, r5, r6"
                 >>,
@@ -2191,7 +2191,7 @@ mul_constants_test_() ->
             State2 = ?BACKEND:flush(State2x),
             Dump =
                 <<
-                    "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                    "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                     "   4:	e1a05086 	lsl	r5, r6, #1\n"
                     "   8:	e0856006 	add	r6, r5, r6\n"
                     "   c:	e1a06086 	lsl	r6, r6, #1"
@@ -2205,7 +2205,7 @@ mul_constants_test_() ->
             State2 = ?BACKEND:flush(State2x),
             Dump =
                 <<
-                    "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                    "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                     "   4:	e1a05186 	lsl	r5, r6, #3\n"
                     "   8:	e0456006 	sub	r6, r5, r6"
                 >>,
@@ -2217,7 +2217,7 @@ mul_constants_test_() ->
             State2x = ?BACKEND:mul(State1, Reg, 8),
             State2 = ?BACKEND:flush(State2x),
             Dump = <<
-                "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                 "   4:	e1a06186 	lsl	r6, r6, #3"
             >>,
             ?assertStream(arm32, Dump, ?BACKEND:stream(State2))
@@ -2229,7 +2229,7 @@ mul_constants_test_() ->
             State2 = ?BACKEND:flush(State2x),
             Dump =
                 <<
-                    "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                    "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                     "   4:	e1a05186 	lsl	r5, r6, #3\n"
                     "   8:	e0856006 	add	r6, r5, r6"
                 >>,
@@ -2242,7 +2242,7 @@ mul_constants_test_() ->
             State2 = ?BACKEND:flush(State2x),
             Dump =
                 <<
-                    "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                    "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                     "   4:	e1a05106 	lsl	r5, r6, #2\n"
                     "   8:	e0856006 	add	r6, r5, r6\n"
                     "   c:	e1a06086 	lsl	r6, r6, #1"
@@ -2256,7 +2256,7 @@ mul_constants_test_() ->
             State2 = ?BACKEND:flush(State2x),
             Dump =
                 <<
-                    "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                    "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                     "   4:	e1a05206 	lsl	r5, r6, #4\n"
                     "   8:	e0456006 	sub	r6, r5, r6"
                 >>,
@@ -2268,7 +2268,7 @@ mul_constants_test_() ->
             State2x = ?BACKEND:mul(State1, Reg, 16),
             State2 = ?BACKEND:flush(State2x),
             Dump = <<
-                "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                 "   4:	e1a06206 	lsl	r6, r6, #4"
             >>,
             ?assertStream(arm32, Dump, ?BACKEND:stream(State2))
@@ -2279,7 +2279,7 @@ mul_constants_test_() ->
             State2x = ?BACKEND:mul(State1, Reg, 32),
             State2 = ?BACKEND:flush(State2x),
             Dump = <<
-                "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                 "   4:	e1a06286 	lsl	r6, r6, #5"
             >>,
             ?assertStream(arm32, Dump, ?BACKEND:stream(State2))
@@ -2290,7 +2290,7 @@ mul_constants_test_() ->
             State2x = ?BACKEND:mul(State1, Reg, 64),
             State2 = ?BACKEND:flush(State2x),
             Dump = <<
-                "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                 "   4:	e1a06306 	lsl	r6, r6, #6"
             >>,
             ?assertStream(arm32, Dump, ?BACKEND:stream(State2))
@@ -2302,7 +2302,7 @@ mul_constants_test_() ->
             State2 = ?BACKEND:flush(State2x),
             Dump =
                 <<
-                    "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                    "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                     "   4:	e3a05064 	mov	r5, #100	@ 0x64\n"
                     "   8:	e0060596 	mul	r6, r6, r5"
                 >>,
@@ -2315,7 +2315,7 @@ mul_constants_test_() ->
             State2 = ?BACKEND:flush(State2x),
             Dump =
                 <<
-                    "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                    "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                     "   4:	e59f5000 	ldr	r5, [pc]	@ 0xc\n"
                     "   8:	e0060596 	mul	r6, r6, r5\n"
                     "   c:	00003039 	andeq	r3, r0, r9, lsr r0"
@@ -2336,7 +2336,7 @@ and_large_immediate_test_() ->
             State2 = ?BACKEND:flush(State2x),
             Dump =
                 <<
-                    "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                    "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                     "   4:	e3c664ff 	bic	r6, r6, #-16777216	@ 0xff000000"
                 >>,
             ?assertStream(arm32, Dump, ?BACKEND:stream(State2))
@@ -2348,7 +2348,7 @@ and_large_immediate_test_() ->
             State2 = ?BACKEND:flush(State2x),
             Dump =
                 <<
-                    "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                    "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                     "   4:	e3c6600f 	bic	r6, r6, #15"
                 >>,
             ?assertStream(arm32, Dump, ?BACKEND:stream(State2))
@@ -2360,7 +2360,7 @@ and_large_immediate_test_() ->
             State2 = ?BACKEND:flush(State2x),
             Dump =
                 <<
-                    "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                    "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                     "   4:	e3c660ff 	bic	r6, r6, #255	@ 0xff"
                 >>,
             ?assertStream(arm32, Dump, ?BACKEND:stream(State2))
@@ -2372,7 +2372,7 @@ and_large_immediate_test_() ->
             State2 = ?BACKEND:flush(State2x),
             Dump =
                 <<
-                    "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                    "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                     "   4:	e59f5000 	ldr	r5, [pc]	@ 0xc\n"
                     "   8:	e0066005 	and	r6, r6, r5\n"
                     "   c:	00012345 	andeq	r2, r1, r5, asr #6"
@@ -2386,7 +2386,7 @@ and_large_immediate_test_() ->
             State2 = ?BACKEND:flush(State2x),
             Dump =
                 <<
-                    "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                    "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                     "   4:	e3c66102 	bic	r6, r6, #-2147483648	@ 0x80000000"
                 >>,
             ?assertStream(arm32, Dump, ?BACKEND:stream(State2))
@@ -2406,7 +2406,7 @@ large_operand_extra_test_() ->
             large_operand_dump(
                 State2,
                 <<
-                    "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                    "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                     "   4:	e3a05004 	mov	r5, #4\n"
                     "   8:	e0866005 	add	r6, r6, r5\n"
                     "   c:	e5966ffc 	ldr	r6, [r6, #4092]	@ 0xffc"
@@ -2420,7 +2420,7 @@ large_operand_extra_test_() ->
             large_operand_dump(
                 State2,
                 <<
-                    "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+                    "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
                     "   4:	e3a0502a 	mov	r5, #42	@ 0x2a\n"
                     "   8:	e3a04004 	mov	r4, #4\n"
                     "   c:	e0844006 	add	r4, r4, r6\n"
@@ -2488,27 +2488,27 @@ put_map_one_test_() ->
         {"M#{K => V}", fun() ->
             Stream = jit_tests_common:compile_opcodes(?BACKEND, ?PUT_MAP_ASSOC_ONE_OPCODES),
             Dump = <<
-                "   0:	e59961b8 	ldr	r6, [r9, #440]	@ 0x1b8\n"
+                "   0:	e59761b8 	ldr	r6, [r7, #440]	@ 0x1b8\n"
                 "   4:	e92d4040 	push	{r6, lr}\n"
-                "   8:	e597002c 	ldr	r0, [r7, #44]	@ 0x2c\n"
-                "   c:	e5971030 	ldr	r1, [r7, #48]	@ 0x30\n"
-                "  10:	e5972034 	ldr	r2, [r7, #52]	@ 0x34\n"
+                "   8:	e599002c 	ldr	r0, [r9, #44]	@ 0x2c\n"
+                "   c:	e5991030 	ldr	r1, [r9, #48]	@ 0x30\n"
+                "  10:	e5992034 	ldr	r2, [r9, #52]	@ 0x34\n"
                 "  14:	e3a03003 	mov	r3, #3\n"
-                "  18:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  18:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
                 "  1c:	e12fff36 	blx	r6\n"
                 "  20:	e1a05000 	mov	r5, r0\n"
                 "  24:	e8bd4040 	pop	{r6, lr}\n"
-                "  28:	e5978028 	ldr	r8, [r7, #40]	@ 0x28\n"
+                "  28:	e5998028 	ldr	r8, [r9, #40]	@ 0x28\n"
                 "  2c:	e3550000 	cmp	r5, #0\n"
                 "  30:	1a000004 	bne	0x48\n"
-                "  34:	e5996018 	ldr	r6, [r9, #24]\n"
+                "  34:	e5976018 	ldr	r6, [r7, #24]\n"
                 "  38:	e3a00044 	mov	r0, #68	@ 0x44\n"
-                "  3c:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  3c:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
                 "  40:	e58ab008 	str	fp, [sl, #8]\n"
                 "  44:	e12fff16 	bx	r6\n"
                 "  48:	e5885000 	str	r5, [r8]\n"
-                "  4c:	e5996028 	ldr	r6, [r9, #40]	@ 0x28\n"
-                "  50:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  4c:	e5976028 	ldr	r6, [r7, #40]	@ 0x28\n"
+                "  50:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
                 "  54:	e58ab008 	str	fp, [sl, #8]\n"
                 "  58:	e12fff16 	bx	r6"
             >>,
@@ -2517,36 +2517,36 @@ put_map_one_test_() ->
         {"M#{K := V}", fun() ->
             Stream = jit_tests_common:compile_opcodes(?BACKEND, ?PUT_MAP_EXACT_ONE_OPCODES),
             Dump = <<
-                "   0:	e59961bc 	ldr	r6, [r9, #444]	@ 0x1bc\n"
+                "   0:	e59761bc 	ldr	r6, [r7, #444]	@ 0x1bc\n"
                 "   4:	e92d4040 	push	{r6, lr}\n"
-                "   8:	e597002c 	ldr	r0, [r7, #44]	@ 0x2c\n"
-                "   c:	e5971030 	ldr	r1, [r7, #48]	@ 0x30\n"
-                "  10:	e5972034 	ldr	r2, [r7, #52]	@ 0x34\n"
+                "   8:	e599002c 	ldr	r0, [r9, #44]	@ 0x2c\n"
+                "   c:	e5991030 	ldr	r1, [r9, #48]	@ 0x30\n"
+                "  10:	e5992034 	ldr	r2, [r9, #52]	@ 0x34\n"
                 "  14:	e3a03003 	mov	r3, #3\n"
-                "  18:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  18:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
                 "  1c:	e12fff36 	blx	r6\n"
                 "  20:	e1a05000 	mov	r5, r0\n"
                 "  24:	e8bd4040 	pop	{r6, lr}\n"
-                "  28:	e5978028 	ldr	r8, [r7, #40]	@ 0x28\n"
+                "  28:	e5998028 	ldr	r8, [r9, #40]	@ 0x28\n"
                 "  2c:	e3150001 	tst	r5, #1\n"
                 "  30:	0a00000d 	beq	0x6c\n"
                 "  34:	e3550003 	cmp	r5, #3\n"
                 "  38:	1a000006 	bne	0x58\n"
-                "  3c:	e5996000 	ldr	r6, [r9]\n"
+                "  3c:	e5976000 	ldr	r6, [r7]\n"
                 "  40:	e3a0004c 	mov	r0, #76	@ 0x4c\n"
                 "  44:	e59f1008 	ldr	r1, [pc, #8]	@ 0x54\n"
-                "  48:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  48:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
                 "  4c:	e58ab008 	str	fp, [sl, #8]\n"
                 "  50:	e12fff16 	bx	r6\n"
                 "  54:	0000010b 	andeq	r0, r0, fp, lsl #2\n"
-                "  58:	e5996018 	ldr	r6, [r9, #24]\n"
+                "  58:	e5976018 	ldr	r6, [r7, #24]\n"
                 "  5c:	e3a00068 	mov	r0, #104	@ 0x68\n"
-                "  60:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  60:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
                 "  64:	e58ab008 	str	fp, [sl, #8]\n"
                 "  68:	e12fff16 	bx	r6\n"
                 "  6c:	e5885000 	str	r5, [r8]\n"
-                "  70:	e5996028 	ldr	r6, [r9, #40]	@ 0x28\n"
-                "  74:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  70:	e5976028 	ldr	r6, [r7, #40]	@ 0x28\n"
+                "  74:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
                 "  78:	e58ab008 	str	fp, [sl, #8]\n"
                 "  7c:	e12fff16 	bx	r6"
             >>,
@@ -2557,29 +2557,29 @@ put_map_one_test_() ->
                 ?BACKEND, ?PUT_MAP_EXACT_ONE_GUARD_OPCODES
             ),
             Dump = <<
-                "   0:	e59961bc 	ldr	r6, [r9, #444]	@ 0x1bc\n"
+                "   0:	e59761bc 	ldr	r6, [r7, #444]	@ 0x1bc\n"
                 "   4:	e92d4040 	push	{r6, lr}\n"
-                "   8:	e597002c 	ldr	r0, [r7, #44]	@ 0x2c\n"
-                "   c:	e5971030 	ldr	r1, [r7, #48]	@ 0x30\n"
-                "  10:	e5972034 	ldr	r2, [r7, #52]	@ 0x34\n"
+                "   8:	e599002c 	ldr	r0, [r9, #44]	@ 0x2c\n"
+                "   c:	e5991030 	ldr	r1, [r9, #48]	@ 0x30\n"
+                "  10:	e5992034 	ldr	r2, [r9, #52]	@ 0x34\n"
                 "  14:	e3a03003 	mov	r3, #3\n"
-                "  18:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  18:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
                 "  1c:	e12fff36 	blx	r6\n"
                 "  20:	e1a05000 	mov	r5, r0\n"
                 "  24:	e8bd4040 	pop	{r6, lr}\n"
-                "  28:	e5978028 	ldr	r8, [r7, #40]	@ 0x28\n"
+                "  28:	e5998028 	ldr	r8, [r9, #40]	@ 0x28\n"
                 "  2c:	e3150001 	tst	r5, #1\n"
                 "  30:	0a000006 	beq	0x50\n"
                 "  34:	e3550003 	cmp	r5, #3\n"
                 "  38:	0afffff0 	beq	0x0\n"
-                "  3c:	e5996018 	ldr	r6, [r9, #24]\n"
+                "  3c:	e5976018 	ldr	r6, [r7, #24]\n"
                 "  40:	e3a0004c 	mov	r0, #76	@ 0x4c\n"
-                "  44:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  44:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
                 "  48:	e58ab008 	str	fp, [sl, #8]\n"
                 "  4c:	e12fff16 	bx	r6\n"
                 "  50:	e5885000 	str	r5, [r8]\n"
-                "  54:	e5996028 	ldr	r6, [r9, #40]	@ 0x28\n"
-                "  58:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  54:	e5976028 	ldr	r6, [r7, #40]	@ 0x28\n"
+                "  58:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
                 "  5c:	e58ab008 	str	fp, [sl, #8]\n"
                 "  60:	e12fff16 	bx	r6"
             >>,
@@ -2602,18 +2602,18 @@ load_literal_test_() ->
                 "  1c:	e3560000 	cmp	r6, #0\n"
                 "  20:	0a000012 	beq	0x70\n"
                 "  24:	e5886004 	str	r6, [r8, #4]\n"
-                "  28:	e5996028 	ldr	r6, [r9, #40]	@ 0x28\n"
-                "  2c:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  28:	e5976028 	ldr	r6, [r7, #40]	@ 0x28\n"
+                "  2c:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
                 "  30:	e58ab008 	str	fp, [sl, #8]\n"
                 "  34:	e12fff16 	bx	r6\n"
                 "  38:	e92d407f 	push	{r0, r1, r2, r3, r4, r5, r6, lr}\n"
-                "  3c:	e5995038 	ldr	r5, [r9, #56]	@ 0x38\n"
+                "  3c:	e5975038 	ldr	r5, [r7, #56]	@ 0x38\n"
                 "  40:	e1a00006 	mov	r0, r6\n"
-                "  44:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  44:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
                 "  48:	e12fff35 	blx	r5\n"
                 "  4c:	e58d0018 	str	r0, [sp, #24]\n"
                 "  50:	e8bd407f 	pop	{r0, r1, r2, r3, r4, r5, r6, lr}\n"
-                "  54:	e5978028 	ldr	r8, [r7, #40]	@ 0x28\n"
+                "  54:	e5998028 	ldr	r8, [r9, #40]	@ 0x28\n"
                 "  58:	e12fff1e 	bx	lr\n"
                 "  5c:	e92d5000 	push	{ip, lr}\n"
                 "  60:	e3a06001 	mov	r6, #1\n"
@@ -2643,7 +2643,7 @@ load_literal_test_() ->
                 "  24:	e5144dfc 	ldr	r4, [r4, #-3580]	@ 0xfffff204\n"
                 "  28:	e3540000 	cmp	r4, #0\n"
                 "  2c:	0a00003d 	beq	0x128\n"
-                "  30:	e59931b8 	ldr	r3, [r9, #440]	@ 0x1b8\n"
+                "  30:	e59731b8 	ldr	r3, [r7, #440]	@ 0x1b8\n"
                 "  34:	e92d4008 	push	{r3, lr}\n"
                 "  38:	e1a02006 	mov	r2, r6\n"
                 "  3c:	e1a06003 	mov	r6, r3\n"
@@ -2651,31 +2651,31 @@ load_literal_test_() ->
                 "  44:	e1a01005 	mov	r1, r5\n"
                 "  48:	e1a02004 	mov	r2, r4\n"
                 "  4c:	e3a03000 	mov	r3, #0\n"
-                "  50:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  50:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
                 "  54:	e12fff36 	blx	r6\n"
                 "  58:	e1a06000 	mov	r6, r0\n"
                 "  5c:	e8bd4008 	pop	{r3, lr}\n"
-                "  60:	e5978028 	ldr	r8, [r7, #40]	@ 0x28\n"
+                "  60:	e5998028 	ldr	r8, [r9, #40]	@ 0x28\n"
                 "  64:	e3560000 	cmp	r6, #0\n"
                 "  68:	1a000004 	bne	0x80\n"
-                "  6c:	e5996018 	ldr	r6, [r9, #24]\n"
+                "  6c:	e5976018 	ldr	r6, [r7, #24]\n"
                 "  70:	e3a0007c 	mov	r0, #124	@ 0x7c\n"
-                "  74:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  74:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
                 "  78:	e58ab008 	str	fp, [sl, #8]\n"
                 "  7c:	e12fff16 	bx	r6\n"
                 "  80:	e5886000 	str	r6, [r8]\n"
-                "  84:	e5996028 	ldr	r6, [r9, #40]	@ 0x28\n"
-                "  88:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  84:	e5976028 	ldr	r6, [r7, #40]	@ 0x28\n"
+                "  88:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
                 "  8c:	e58ab008 	str	fp, [sl, #8]\n"
                 "  90:	e12fff16 	bx	r6\n"
                 "  94:	e92d407f 	push	{r0, r1, r2, r3, r4, r5, r6, lr}\n"
-                "  98:	e5995038 	ldr	r5, [r9, #56]	@ 0x38\n"
+                "  98:	e5975038 	ldr	r5, [r7, #56]	@ 0x38\n"
                 "  9c:	e1a00006 	mov	r0, r6\n"
-                "  a0:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  a0:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
                 "  a4:	e12fff35 	blx	r5\n"
                 "  a8:	e58d0018 	str	r0, [sp, #24]\n"
                 "  ac:	e8bd407f 	pop	{r0, r1, r2, r3, r4, r5, r6, lr}\n"
-                "  b0:	e5978028 	ldr	r8, [r7, #40]	@ 0x28\n"
+                "  b0:	e5998028 	ldr	r8, [r9, #40]	@ 0x28\n"
                 "  b4:	e12fff1e 	bx	lr\n"
                 "  b8:	e92d5000 	push	{ip, lr}\n"
                 "  bc:	e3a06001 	mov	r6, #1\n"
@@ -2683,13 +2683,13 @@ load_literal_test_() ->
                 "  c4:	e8bd5000 	pop	{ip, lr}\n"
                 "  c8:	eaffffd0 	b	0x10\n"
                 "  cc:	e92d407f 	push	{r0, r1, r2, r3, r4, r5, r6, lr}\n"
-                "  d0:	e5996038 	ldr	r6, [r9, #56]	@ 0x38\n"
+                "  d0:	e5976038 	ldr	r6, [r7, #56]	@ 0x38\n"
                 "  d4:	e1a00005 	mov	r0, r5\n"
-                "  d8:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  d8:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
                 "  dc:	e12fff36 	blx	r6\n"
                 "  e0:	e58d0014 	str	r0, [sp, #20]\n"
                 "  e4:	e8bd407f 	pop	{r0, r1, r2, r3, r4, r5, r6, lr}\n"
-                "  e8:	e5978028 	ldr	r8, [r7, #40]	@ 0x28\n"
+                "  e8:	e5998028 	ldr	r8, [r9, #40]	@ 0x28\n"
                 "  ec:	e12fff1e 	bx	lr\n"
                 "  f0:	e92d5000 	push	{ip, lr}\n"
                 "  f4:	e3a05002 	mov	r5, #2\n"
@@ -2697,13 +2697,13 @@ load_literal_test_() ->
                 "  fc:	e8bd5000 	pop	{ip, lr}\n"
                 " 100:	eaffffc6 	b	0x20\n"
                 " 104:	e92d407f 	push	{r0, r1, r2, r3, r4, r5, r6, lr}\n"
-                " 108:	e5996038 	ldr	r6, [r9, #56]	@ 0x38\n"
+                " 108:	e5976038 	ldr	r6, [r7, #56]	@ 0x38\n"
                 " 10c:	e1a00004 	mov	r0, r4\n"
-                " 110:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                " 110:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
                 " 114:	e12fff36 	blx	r6\n"
                 " 118:	e58d0010 	str	r0, [sp, #16]\n"
                 " 11c:	e8bd407f 	pop	{r0, r1, r2, r3, r4, r5, r6, lr}\n"
-                " 120:	e5978028 	ldr	r8, [r7, #40]	@ 0x28\n"
+                " 120:	e5998028 	ldr	r8, [r9, #40]	@ 0x28\n"
                 " 124:	e12fff1e 	bx	lr\n"
                 " 128:	e92d5000 	push	{ip, lr}\n"
                 " 12c:	e3a04003 	mov	r4, #3\n"
@@ -2720,18 +2720,18 @@ load_literal_test_() ->
                 "   4:	e3560000 	cmp	r6, #0\n"
                 "   8:	0a00000d 	beq	0x44\n"
                 "   c:	e5886000 	str	r6, [r8]\n"
-                "  10:	e5996028 	ldr	r6, [r9, #40]	@ 0x28\n"
-                "  14:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  10:	e5976028 	ldr	r6, [r7, #40]	@ 0x28\n"
+                "  14:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
                 "  18:	e58ab008 	str	fp, [sl, #8]\n"
                 "  1c:	e12fff16 	bx	r6\n"
                 "  20:	e92d407f 	push	{r0, r1, r2, r3, r4, r5, r6, lr}\n"
-                "  24:	e5995038 	ldr	r5, [r9, #56]	@ 0x38\n"
+                "  24:	e5975038 	ldr	r5, [r7, #56]	@ 0x38\n"
                 "  28:	e1a00006 	mov	r0, r6\n"
-                "  2c:	e5878028 	str	r8, [r7, #40]	@ 0x28\n"
+                "  2c:	e5898028 	str	r8, [r9, #40]	@ 0x28\n"
                 "  30:	e12fff35 	blx	r5\n"
                 "  34:	e58d0018 	str	r0, [sp, #24]\n"
                 "  38:	e8bd407f 	pop	{r0, r1, r2, r3, r4, r5, r6, lr}\n"
-                "  3c:	e5978028 	ldr	r8, [r7, #40]	@ 0x28\n"
+                "  3c:	e5998028 	ldr	r8, [r9, #40]	@ 0x28\n"
                 "  40:	e12fff1e 	bx	lr\n"
                 "  44:	e92d5000 	push	{ip, lr}\n"
                 "  48:	e59f6008 	ldr	r6, [pc, #8]	@ 0x58\n"

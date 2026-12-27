@@ -308,6 +308,41 @@ x_reg_locations_test() ->
             ?assertEqual([{0, CodeEnd, X4}], InX4)
     end.
 
+% A debugger finds ctx in its register, and the x registers from there: both follow the
+% register that native code has ctx in, which is r9 on arm32.
+arm32_ctx_register_test() ->
+    State0 = jit_dwarf:new(jit_arm32, test_module, jit_stream_binary, 1024),
+    State1 = jit_dwarf:function(State0, test_func, 1),
+    % x0 is in memory for the first opcode, and in r6 for the second one
+    State2 = jit_dwarf:append(jit_dwarf:opcode(State1, ?OP_MOVE, []), <<0:32>>),
+    State3 = jit_dwarf:append(jit_dwarf:opcode(State2, ?OP_MOVE, [{0, 6}]), <<0:32>>),
+    State4 = jit_dwarf:opcode(State3, ?OP_RETURN, []),
+    case jit_dwarf:elf(State4, jit_dwarf:stream(State4)) of
+        false ->
+            ok;
+        {ok, _TextSectionOffset, ELF} ->
+            [_, <<_CtxType:32/little, ExprSize, CtxExpr:ExprSize/binary, _/binary>> | _] =
+                binary:split(find_section_32(<<".debug_info">>, ELF), <<"ctx", 0>>, []),
+            % DW_OP_reg9
+            ?assertEqual(<<(16#50 + 9)>>, CtxExpr),
+            % DW_OP_breg9 and the offset of x0 in ctx as a SLEB128, then DW_OP_reg6
+            <<0:32, 4:32/little, 2:16/little, X0First:2/binary, 4:32/little, 8:32/little,
+                1:16/little, X0Then:1/binary, _/binary>> = find_section_32(<<".debug_loc">>, ELF),
+            ?assertEqual(<<(16#70 + 9), 16#2C>>, X0First),
+            ?assertEqual(<<(16#50 + 6)>>, X0Then)
+    end.
+
+find_section_32(Name, ELF) ->
+    <<_:32/binary, SHOff:32/little, _:12/binary, SHNum:16/little, SHStrNdx:16/little, _/binary>> =
+        ELF,
+    Section = fun(Index) ->
+        Skip = SHOff + Index * 40,
+        <<_:Skip/binary, NameOffset:32/little, _:12/binary, Offset:32/little, Size:32/little,
+            _/binary>> = ELF,
+        {NameOffset, binary:part(ELF, Offset, Size)}
+    end,
+    find_section(Name, Section, SHNum, SHStrNdx).
+
 find_section_64(Name, ELF) ->
     <<_:40/binary, SHOff:64/little, _:12/binary, SHNum:16/little, SHStrNdx:16/little, _/binary>> =
         ELF,
@@ -317,6 +352,9 @@ find_section_64(Name, ELF) ->
             _/binary>> = ELF,
         {NameOffset, binary:part(ELF, Offset, Size)}
     end,
+    find_section(Name, Section, SHNum, SHStrNdx).
+
+find_section(Name, Section, SHNum, SHStrNdx) ->
     {_, Names} = Section(SHStrNdx),
     [Content] = [
         Content

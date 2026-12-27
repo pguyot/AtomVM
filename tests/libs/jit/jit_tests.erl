@@ -3048,16 +3048,16 @@ stack_frame_hot_path_aarch64() ->
 
 stack_frame_hot_path_arm32() ->
     <<
-        "   0:	e597600c 	ldr	r6, [r7, #12]\n"
+        "   0:	e599600c 	ldr	r6, [r9, #12]\n"
         "   4:	e0486006 	sub	r6, r8, r6\n"
         "   8:	e356000c 	cmp	r6, #12\n"
         "   c:	ba00001d 	blt	0x88\n"
-        "  10:	e1c707d0 	ldrd	r0, [r7, #112]	@ 0x70\n"
+        "  10:	e1c907d0 	ldrd	r0, [r9, #112]	@ 0x70\n"
         "  14:	e9280003 	stmdb	r8!, {r0, r1}\n"
         "  18:	e2488004 	sub	r8, r8, #4\n"
         "  1c:	e2888004 	add	r8, r8, #4\n"
         "  20:	e8b80003 	ldm	r8!, {r0, r1}\n"
-        "  24:	e1c707f0 	strd	r0, [r7, #112]	@ 0x70"
+        "  24:	e1c907f0 	strd	r0, [r9, #112]	@ 0x70"
     >>.
 
 stack_frame_hot_path_x86_64() ->
@@ -3418,18 +3418,18 @@ update_record_copy_aarch64() ->
 
 update_record_reuse_arm32() ->
     <<
-        "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+        "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
         "   4:	e3c65003 	bic	r5, r6, #3\n"
-        "   8:	e5976034 	ldr	r6, [r7, #52]	@ 0x34\n"
+        "   8:	e5996034 	ldr	r6, [r9, #52]	@ 0x34\n"
         "   c:	e5954008 	ldr	r4, [r5, #8]\n"
         "  10:	e1540006 	cmp	r4, r6\n"
         "  14:	1a000002 	bne	0x24\n"
         "  18:	e3855002 	orr	r5, r5, #2\n"
-        "  1c:	e5875030 	str	r5, [r7, #48]	@ 0x30\n"
+        "  1c:	e5895030 	str	r5, [r9, #48]	@ 0x30\n"
         "  20:	ea00000d 	b	0x5c\n"
-        "  24:	e597400c 	ldr	r4, [r7, #12]\n"
+        "  24:	e599400c 	ldr	r4, [r9, #12]\n"
         "  28:	e284c010 	add	ip, r4, #16\n"
-        "  2c:	e587c00c 	str	ip, [r7, #12]\n"
+        "  2c:	e589c00c 	str	ip, [r9, #12]\n"
         "  30:	e3a030c0 	mov	r3, #192	@ 0xc0\n"
         "  34:	e5843000 	str	r3, [r4]\n"
         "  38:	e2853004 	add	r3, r5, #4\n"
@@ -3440,23 +3440,23 @@ update_record_reuse_arm32() ->
         "  4c:	e5821000 	str	r1, [r2]\n"
         "  50:	e5846008 	str	r6, [r4, #8]\n"
         "  54:	e3844002 	orr	r4, r4, #2\n"
-        "  58:	e5874030 	str	r4, [r7, #48]	@ 0x30"
+        "  58:	e5894030 	str	r4, [r9, #48]	@ 0x30"
     >>.
 
 update_record_copy_arm32() ->
     <<
-        "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+        "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
         "   4:	e3c65003 	bic	r5, r6, #3\n"
-        "   8:	e597600c 	ldr	r6, [r7, #12]\n"
+        "   8:	e599600c 	ldr	r6, [r9, #12]\n"
         "   c:	e286c010 	add	ip, r6, #16\n"
-        "  10:	e587c00c 	str	ip, [r7, #12]\n"
+        "  10:	e589c00c 	str	ip, [r9, #12]\n"
         "  14:	e3a040c0 	mov	r4, #192	@ 0xc0\n"
         "  18:	e5864000 	str	r4, [r6]\n"
         "  1c:	e2854004 	add	r4, r5, #4\n"
         "  20:	e2863004 	add	r3, r6, #4\n"
         "  24:	e8b40007 	ldm	r4!, {r0, r1, r2}\n"
         "  28:	e8a30007 	stmia	r3!, {r0, r1, r2}\n"
-        "  2c:	e5974034 	ldr	r4, [r7, #52]	@ 0x34\n"
+        "  2c:	e5994034 	ldr	r4, [r9, #52]	@ 0x34\n"
         "  30:	e5864008 	str	r4, [r6, #8]\n"
         "  34:	e3866002 	orr	r6, r6, #2\n"
         "  38:	e320f000 	nop	{0}"
@@ -3717,12 +3717,12 @@ exact_compare_atom_arm32() ->
     <<
         "   0:	e24f6a05 	sub	r6, pc, #20480	@ 0x5000\n"
         "   4:	e5166edc 	ldr	r6, [r6, #-3804]	@ 0xfffff124\n"
-        "   8:	e597502c 	ldr	r5, [r7, #44]	@ 0x2c\n"
+        "   8:	e599502c 	ldr	r5, [r9, #44]	@ 0x2c\n"
         "   c:	e1550006 	cmp	r5, r6\n"
         "  10:	1afffff0 	bne	0xffffffd8\n"
         "  14:	e24f6a05 	sub	r6, pc, #20480	@ 0x5000\n"
         "  18:	e5166ef0 	ldr	r6, [r6, #-3824]	@ 0xfffff110\n"
-        "  1c:	e5975030 	ldr	r5, [r7, #48]	@ 0x30"
+        "  1c:	e5995030 	ldr	r5, [r9, #48]	@ 0x30"
     >>.
 
 exact_compare_atom_x86_64() ->
@@ -3780,7 +3780,7 @@ tuple_header_aarch64() ->
 
 tuple_header_arm32() ->
     <<
-        "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+        "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
         "   4:	e3160001 	tst	r6, #1\n"
         "   8:	1afffff2 	bne	0xffffffd8\n"
         "   c:	e5165002 	ldr	r5, [r6, #-2]\n"
@@ -3791,7 +3791,7 @@ tuple_header_arm32() ->
         "  20:	e5166ef8 	ldr	r6, [r6, #-3832]	@ 0xfffff108\n"
         "  24:	e1550006 	cmp	r5, r6\n"
         "  28:	1affffea 	bne	0xffffffd8\n"
-        "  2c:	e5976030 	ldr	r6, [r7, #48]	@ 0x30\n"
+        "  2c:	e5996030 	ldr	r6, [r9, #48]	@ 0x30\n"
         "  30:	e5165002 	ldr	r5, [r6, #-2]\n"
         "  34:	e3550080 	cmp	r5, #128	@ 0x80\n"
         "  38:	0affffe6 	beq	0xffffffd8\n"
@@ -3871,7 +3871,7 @@ integer_and_literal_aarch64() ->
 
 integer_and_literal_arm32() ->
     <<
-        "   0:	e597602c 	ldr	r6, [r7, #44]	@ 0x2c\n"
+        "   0:	e599602c 	ldr	r6, [r9, #44]	@ 0x2c\n"
         "   4:	e206c00f 	and	ip, r6, #15\n"
         "   8:	e35c000f 	cmp	ip, #15\n"
         "   c:	0a000005 	beq	0x28\n"
@@ -3883,7 +3883,7 @@ integer_and_literal_arm32() ->
         "  24:	ea000001 	b	0x30\n"
         "  28:	e356003f 	cmp	r6, #63	@ 0x3f\n"
         "  2c:	baffffe9 	blt	0xffffffd8\n"
-        "  30:	e5976030 	ldr	r6, [r7, #48]	@ 0x30\n"
+        "  30:	e5996030 	ldr	r6, [r9, #48]	@ 0x30\n"
         "  34:	e206c00f 	and	ip, r6, #15\n"
         "  38:	e35c000f 	cmp	ip, #15\n"
         "  3c:	0a000005 	beq	0x58\n"

@@ -159,17 +159,32 @@ typedef struct Module Module;
 #define JIT_JUMPTABLE_ENTRY_SIZE 4
 #define JIT_JUMPTABLE_OFFSET 0
 // Pinned-register convention (see the aarch64 block for the general
-// contract): ctx in r7, jit_state in r10, the primitives table in r9 and
-// ctx->e in r8. r11 is deliberately avoided: it is the ARM frame pointer,
-// and a register variable bound to it in the jit.c entry shims is undefined
-// behaviour. The dispatch loop also takes ownership of saving r4-r6
-// (declared as clobbers at the boundary), so generated code has no entry
-// prologue frame. There are no inline heap operations on arm32, so hp is
-// not pinned and only e follows the write-back/reload protocol.
+// contract): ctx in r9, jit_state in r10, the primitives table in r7, ctx->e
+// in r8 and the remaining reductions in r11. The dispatch loop also takes
+// ownership of saving r4-r6 (declared as clobbers at the boundary), so
+// generated code has no entry prologue frame. There are no inline heap
+// operations on arm32, so hp is not pinned and only e follows the
+// write-back/reload protocol.
+//
+// A register that C binds to a variable, as JS_READ and CTX_READ do in jit.c
+// with the two registers below, must not be the frame pointer of either
+// instruction set: r7 in Thumb, r11 in ARM. Generated code is always ARM, but
+// the C code can be compiled to either. GCC takes stores through the frame
+// pointer for stores to the frame of the function, and deletes those that the
+// function does not read back. Both registers had ctx, and in both cases
+// primitives lost updates of the heap pointer: first r11, then r7, once the C
+// code was compiled to Thumb, the default of arm-linux-gnueabihf-gcc.
+// A value that C never reads through a register can be there: this is the case
+// of the table and of the reductions, that the asm statement of the dispatch
+// loop sets and lists as clobbers. GCC rejects jit_check_pinned_registers, in
+// jit.c, if a register below breaks this rule.
+//
+// r9 is also the static base of FDPIC and of -msingle-pic-base, that this
+// backend does not support.
 #define JIT_PINNED_JIT_STATE 1
 #define JIT_PINNED_JIT_STATE_REG "r10"
 #define JIT_PINNED_CTX 1
-#define JIT_PINNED_CTX_REG "r7"
+#define JIT_PINNED_CTX_REG "r9"
 #elif defined(__arm__)
 #define JIT_ARCH_TARGET JIT_ARCH_ARMV6M
 #ifdef AVM_JIT_THUMB2
@@ -597,7 +612,7 @@ enum TrapAndLoadResult
 #define JIT_PUT_MAP_EXACT_ERROR ((term) 1)
 #define JIT_PUT_MAP_EXACT_KEY_NOT_FOUND ((term) 3)
 
-#define JIT_FORMAT_VERSION 21
+#define JIT_FORMAT_VERSION 22
 
 #define JIT_VARIANT_PIC 1
 #define JIT_VARIANT_FLOAT32 2

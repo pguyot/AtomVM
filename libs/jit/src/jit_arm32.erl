@@ -243,18 +243,18 @@
 
 % ctx->e is 0x28
 % ctx->x is 0x2C
-%% Pinned-register convention: ctx (r7), jit_state (r10), the primitives
-%% table (r9) and ctx->e (r8) live in callee-saved registers, seeded once
+%% Pinned-register convention: ctx (r9), jit_state (r10), the primitives
+%% table (r7) and ctx->e (r8) live in callee-saved registers, seeded once
 %% per C->native crossing by the dispatch loop (opcodesswitch.h), which also
-%% takes ownership of saving r4-r10 — so generated code has NO entry
+%% takes ownership of saving r4-r11 — so generated code has NO entry
 %% prologue/epilogue frame any more. C primitives preserve the pinned
-%% registers per the AAPCS. r11 is deliberately NOT pinned: it is the ARM
-%% frame pointer, and binding a register variable to it in the jit.c entry
-%% shims is undefined behaviour (GCC drops surrounding memory updates).
+%% registers per the AAPCS. ctx and jit_state, that the entry shims of jit.c
+%% read from their registers, must stay out of r7 and r11: they are the frame
+%% pointers of Thumb and ARM, see jit.h.
 %% hp is not pinned: inline heap allocation bumps ctx->heap.heap_ptr in
 %% place, which needs no register of its own.
--define(CTX_REG, r7).
--define(NATIVE_INTERFACE_REG, r9).
+-define(CTX_REG, r9).
+-define(NATIVE_INTERFACE_REG, r7).
 %% ctx->e mutates (allocate/deallocate, GC): written back to ctx before
 %% every C call and reloaded after calls that return, except around
 %% primitives listed in jit_prim_pure.hrl.
@@ -524,7 +524,7 @@ debugger(#state{stream_module = StreamModule, stream = Stream0} = State) ->
 
 %% ldrd/strd move a doubleword through an even register and its successor, so
 %% the pair has to be allocated together. Only r0/r2/r4 can start one here
-%% (r6's successor r7 is ctx). Returns `none' when no pair is free, in which
+%% (r6's successor r7 has the table). Returns `none' when no pair is free, in which
 %% case the caller emits the two-instruction-per-word form instead.
 -define(REG_PAIRS, [{r0, r1}, {r2, r3}, {r4, r5}]).
 -define(MASK_TO_LIST_REGS, ?FIRST_AVAIL_REGS).
@@ -1816,7 +1816,7 @@ call_func_ptr0(
         [FuncPtrTuple | Args]
     ),
     UsedRegs1 = UsedRegs0 -- FreeRegs,
-    %% ctx (r11), jit_state (r10), the table (r9) and e (r8) are
+    %% ctx (r9), jit_state (r10), the table (r7) and e (r8) are
     %% callee-saved: the callee preserves them, so only lr and live scratch
     %% regs need saving around the call.
     SavedRegsBase = [lr | UsedRegs1],
@@ -5218,8 +5218,8 @@ dwarf_x_reg_offset() ->
 
 -ifdef(JIT_DWARF).
 %%-----------------------------------------------------------------------------
-%% @doc Return the DWARF register number for the ctx parameter
-%% @return The DWARF register number where ctx is passed (r0 in ARM)
+%% @doc Return the DWARF register number for ctx
+%% @return The DWARF number of the register that has ctx in native code
 %% @end
 %%-----------------------------------------------------------------------------
 -spec dwarf_ctx_register() -> non_neg_integer().

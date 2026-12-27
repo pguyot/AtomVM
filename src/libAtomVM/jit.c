@@ -4058,6 +4058,37 @@ static void jit_set_tuple_element(Context *ctx, term tuple, uint32_t position, t
     __asm__ volatile(""                                \
                      : "=r"(ctx))
 
+#if defined(__GNUC__) && !defined(__clang__)
+// Nothing calls this function: GCC only has to compile it, and rejects it if a
+// pinned register that C reads is the frame pointer, with this error, that
+// names the register:
+//
+//     error: r7 cannot be used in 'asm' here
+//
+// (fp instead of r7 when it is r11. With LTO, the error comes at link time.)
+// Without this function, such a register compiles without a warning, and the
+// entry shims lose stores to ctx or jit_state: see jit.h, at the registers of
+// arm32. Another register has to be chosen, or the value given to the
+// primitives in another way.
+//
+// GCC only rejects the frame pointer in a function that needs one, hence the
+// call to alloca. Compiling with -fno-omit-frame-pointer would not be enough:
+// with it, GCC still accepts the frame pointer of aarch64. clang rejects such
+// a variable by itself ("write to reserved register") when the frame pointer
+// is in use, and keeps the stores when it is not.
+__attribute__((used)) static void jit_check_pinned_registers(size_t size)
+{
+    void *block = __builtin_alloca(size);
+    __asm__ volatile(""
+                     :
+                     : "r"(block));
+    CTX_READ();
+    JS_READ();
+    UNUSED(ctx);
+    UNUSED(jit_state);
+}
+#endif
+
 static JIT_ENTRY_SHIM Context *jit_raise_error_pin(jit_site_t a1, term a2)
 {
     CTX_READ();

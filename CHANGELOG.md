@@ -599,6 +599,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   application was not started, and each of them was a request to the code server otherwise
 - Fixed `erlang:system_info(refc_binary_info)` blocking for ever if some binaries were garbage when it
   was called
+- Fixed wrong results and crashes of the arm32 JIT when the C code of the VM is compiled to Thumb,
+  the default of `arm-linux-gnueabihf-gcc`: GCC deleted changes that primitives make to the process,
+  such as the ones of its heap pointer
 
 ## [0.7.0-beta.0] - 2026-09-28
 
