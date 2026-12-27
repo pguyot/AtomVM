@@ -25,6 +25,7 @@
 start() ->
     ok = test_same_fun(),
     ok = test_other_free_variables(),
+    ok = test_round_trip(),
     0.
 
 % One argument and two free variables
@@ -62,22 +63,45 @@ test_unknown_fun(Arity, FreeVariables) ->
         end,
     ok.
 
+% A node that does not know a fun can send it to one that does
+test_round_trip() ->
+    ok = test_round_trip(encode_fun(1, [aaa, {bbb}]), 1),
+    ok = test_round_trip(encode_fun(2, [aaa]), 2),
+    ok = test_round_trip(encode_fun(0, [aaa, bbb, ccc]), 0),
+    ok = test_round_trip(encode_fun(test_binary_to_term_no_module, 1, [aaa, {bbb}]), 1),
+    ok = test_round_trip(encode_fun(test_binary_to_term_no_module, 3, [aaa]), 3),
+    ok = test_round_trip(encode_fun(test_binary_to_term_no_module, 2, []), 2).
+
+test_round_trip(Bin, Arity) ->
+    Fun1 = binary_to_term(Bin),
+    true = is_function(Fun1, Arity),
+    % The arity, the free variables and all the rest
+    Bin = term_to_binary(Fun1),
+    Fun2 = binary_to_term(Bin),
+    true = is_function(Fun2, Arity),
+    true = Fun1 =:= Fun2,
+    ok.
+
 call(Fun, 0) -> Fun();
 call(Fun, 2) -> Fun(x, x);
 call(Fun, 3) -> Fun(x, x, x).
 
 % The fun of make_fun/2, with another arity and other free variables
 encode_fun(Arity, FreeVariables) ->
+    encode_fun(?MODULE, Arity, FreeVariables).
+
+encode_fun(Module, Arity, FreeVariables) ->
     A = id(aaa),
     B = id({bbb}),
     <<131, 112, _Size:32, 1, Uniq:16/binary, Index:32, 2:32, Rest/binary>> =
         term_to_binary(?MODULE:make_fun(A, B)),
-    % Module, old index, old uniq and pid
-    CommonSize = byte_size(Rest) - byte_size(encode_terms([A, B])),
-    <<Common:CommonSize/binary, _/binary>> = Rest,
+    % Old index, old uniq and pid
+    ModuleSize = byte_size(encode_terms([?MODULE])),
+    CommonSize = byte_size(Rest) - ModuleSize - byte_size(encode_terms([A, B])),
+    <<_:ModuleSize/binary, Common:CommonSize/binary, _/binary>> = Rest,
     Encoded =
-        <<Arity, Uniq/binary, Index:32, (length(FreeVariables)):32, Common/binary,
-            (encode_terms(FreeVariables))/binary>>,
+        <<Arity, Uniq/binary, Index:32, (length(FreeVariables)):32, (encode_terms([Module]))/binary,
+            Common/binary, (encode_terms(FreeVariables))/binary>>,
     <<131, 112, (byte_size(Encoded) + 4):32, Encoded/binary>>.
 
 encode_terms([]) ->

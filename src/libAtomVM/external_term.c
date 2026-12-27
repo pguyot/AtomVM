@@ -529,8 +529,11 @@ static size_t serialize_simple_term(uint8_t *buf, term t, GlobalContext *glb)
         } else {
             Module *mod = (Module *) boxed_value[1];
             module = module_get_name(mod);
-            uint32_t f_old_index, f_old_uniq;
-            module_get_fun_arity_old_index_uniq(mod, index, &arity, &f_old_index, &f_old_uniq);
+            uint32_t f_arity, f_old_index, f_old_uniq;
+            module_get_fun_arity_old_index_uniq(mod, index, &f_arity, &f_old_index, &f_old_uniq);
+            // The arity in the module includes the free variables, unlike the one in the
+            // fun when its module is not known
+            arity = f_arity - num_free;
             old_uniq = term_from_int(f_old_uniq);
             old_index = term_from_int(f_old_index);
             free_index = 3;
@@ -538,7 +541,7 @@ static size_t serialize_simple_term(uint8_t *buf, term t, GlobalContext *glb)
 
         if (!IS_NULL_PTR(buf)) {
             buf[0] = NEW_FUN_EXT;
-            buf[5] = arity - num_free;
+            buf[5] = arity;
             bzero(buf + 6, 16);
             WRITE_32_UNALIGNED(buf + 22, index);
             WRITE_32_UNALIGNED(buf + 26, num_free);
