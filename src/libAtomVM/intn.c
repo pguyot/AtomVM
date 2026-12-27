@@ -1253,13 +1253,10 @@ size_t intn_bsr(
 
 size_t intn_count_digits(const intn_digit_t *num, size_t num_len)
 {
-    int i;
-    for (i = num_len - 1; i >= 0; i--) {
-        if (num[i] != 0) {
-            break;
-        }
+    size_t count = num_len;
+    while (count > 0 && num[count - 1] == 0) {
+        count--;
     }
-    size_t count = i + 1;
 
     return count;
 }
