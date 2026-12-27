@@ -426,6 +426,7 @@ struct Test tests[] = {
     TEST_CASE_EXPECTED(test_ordering_0, 1),
     TEST_CASE_EXPECTED(test_ordering_1, 1),
     TEST_CASE(test_binary_to_term),
+    TEST_CASE(test_binary_to_term_fun),
     TEST_CASE(test_bitstring_to_list),
     TEST_CASE(test_selective_receive),
     TEST_CASE(test_timeout_not_integer),
