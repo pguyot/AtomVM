@@ -72,6 +72,7 @@ start() ->
 %% compiler does not know the terms.
 terms(One, {Ref, Fun, Port, Pid}) ->
     Large = id(<<"0123456789012345678901234567890123456789012345678901234567890123456789">>),
+    %% The empty tuples and the binaries are made at run time: literals are the same word
     <<_:1/binary, SubBinary:66/binary, _/binary>> = Large,
     [
         [-(One bsl 70)],
@@ -111,12 +112,12 @@ terms(One, {Ref, Fun, Port, Pid}) ->
         [Fun],
         [Port],
         [Pid],
-        [id({})],
+        [list_to_tuple(id([]))],
         [{One}, {1.0 * One}],
         [{2 * One}],
         [{id(a)}],
         [{Port}],
-        [{id({})}],
+        [{list_to_tuple(id([]))}],
         [{id([])}],
         [{One, 2}],
         [{5.0 * One, a}],
@@ -127,9 +128,17 @@ terms(One, {Ref, Fun, Port, Pid}) ->
         [{id(a), 2}],
         [{id(a), {One}}],
         [{id(a), {One * 2}}],
+        [{id(a), [One]}],
+        [{id(a), [One * 2]}],
+        [{id(a), <<(96 + One)>>}],
+        [{id(a), <<(97 + One)>>}],
         [{id(abcdefgh_x), 1}],
         [{id(abcdefgh_y), 0}],
         [{id(b), 1}],
+        [{{One}, 1}, {{1.0 * One}, 1}],
+        [{{One * 2}, 0}],
+        [{[One], 1}, {[1.0 * One], 1}],
+        [{[One * 2], 0}],
         [{One, 2, 3}],
         [{One, 2, 4}],
         [{One, 3, 3}],
@@ -149,11 +158,12 @@ terms(One, {Ref, Fun, Port, Pid}) ->
         [[One * 2]],
         [[id(a)]],
         [[[One]]],
-        [id(<<>>)],
-        [SubBinary],
-        [id(<<"a">>)],
-        [id(<<"ab">>)],
-        [id(<<"b">>)]
+        [list_to_binary(id([]))],
+        %% The same bytes, but not the same kind of boxed term
+        [SubBinary, list_to_binary([SubBinary])],
+        [<<(96 + One)>>],
+        [<<(96 + One), $b>>],
+        [<<(97 + One)>>]
     ].
 
 literals() ->

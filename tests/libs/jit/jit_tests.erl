@@ -3669,7 +3669,7 @@ exact_compare_atom_dump_test_() ->
      || {Backend, Arch, Range, Dump} <- [
             {jit_aarch64, aarch64, {16#174, 16#198}, exact_compare_atom_aarch64()},
             {jit_arm32, arm32, {16#38, 16#60}, exact_compare_atom_arm32()},
-            {jit_x86_64, x86_64, {16#14c, 16#17c}, exact_compare_atom_x86_64()}
+            {jit_x86_64, x86_64, {16#14c, 16#164}, exact_compare_atom_x86_64()}
         ]
     ].
 
@@ -3703,17 +3703,11 @@ exact_compare_atom_arm32() ->
 exact_compare_atom_x86_64() ->
     <<
         "   0:	8b 05 02 3e ff ff    	mov    -0xc1fe(%rip),%eax        # 0xffffffffffff3e08\n"
-        "   6:	4d 8b 5e 58          	mov    0x58(%r14),%r11\n"
-        "   a:	49 39 c3             	cmp    %rax,%r11\n"
-        "   d:	75 ca                	jne    0xffffffffffffffd9\n"
-        "   f:	8b 05 f3 3d ff ff    	mov    -0xc20d(%rip),%eax\n"
-        "  15:	4d 8b 5e 60          	mov    0x60(%r14),%r11\n"
-        "  19:	49 39 c3             	cmp    %rax,%r11\n"
-        "  1c:	74 bb                	je     0xffffffffffffffd9\n"
-        "  1e:	49 8b 86 e0 00 00 00 	mov    0xe0(%r14),%rax\n"
-        "  25:	48 85 c0             	test   %rax,%rax\n"
-        "  28:	0f 8c 0d 00 00 00    	jl     0x3b\n"
-        "  2e:	ff e0                	jmp    *%rax"
+        "   6:	49 3b 46 58          	cmp    0x58(%r14),%rax\n"
+        "   a:	75 cd                	jne    0xffffffffffffffd9\n"
+        "   c:	8b 05 f6 3d ff ff    	mov    -0xc20a(%rip),%eax        # 0xffffffffffff3e08\n"
+        "  12:	49 3b 46 60          	cmp    0x60(%r14),%rax\n"
+        "  16:	74 c1                	je     0xffffffffffffffd9"
     >>.
 
 %% is_tagged_tuple {f,1} {x,0} 3 {atom,1} and select_tuple_arity {x,1} {f,1} with the

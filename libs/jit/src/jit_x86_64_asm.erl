@@ -1009,6 +1009,15 @@ incl(Reg) when is_atom(Reg) ->
     {REX_B, MODRM_RM} = x86_64_x_reg(Reg),
     <<(rex_opt(0, 0, 0, REX_B))/binary, 16#FF, 3:2, 0:3, MODRM_RM:3>>.
 
+orl({Offset, Base}, Reg) when is_atom(Base), is_atom(Reg), ?IS_SINT32_T(Offset) ->
+    {REX_R, MODRM_REG} = x86_64_x_reg(Reg),
+    {REX_B, MODRM_RM} = x86_64_x_reg(Base),
+    % OR r32, r/m32: 0x0B /r
+    <<
+        (rex_opt(0, REX_R, 0, REX_B))/binary,
+        16#0B,
+        (modrm_mem(MODRM_REG, MODRM_RM, Offset))/binary
+    >>;
 orl(SrcReg, DestReg) when is_atom(SrcReg), is_atom(DestReg) ->
     op_l_reg_reg(16#09, SrcReg, DestReg).
 

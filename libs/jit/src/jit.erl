@@ -7383,12 +7383,7 @@ op_is_ge(
             %% Both known small integers: tagged-value comparison works because
             %% both have the same tag bits (15) in the low 4 positions, so the
             %% relative order matches the integer order.
-            {MSt1, Op1, Own1} = test_operand(MMod, MSt0, Arg1),
-            {MSt2, Op2, Own2} = test_operand(MMod, MSt1, Arg2),
-            MSt3 = cond_jump_to_label(
-                {test_operand_arg(Op1, Own1), '<', Op2}, Label, MMod, MSt2
-            ),
-            release_test_operand(MMod, MSt3, Op2, Own2);
+            jump_to_label_if_words(MMod, MSt0, Label, Arg1, '<', Arg2);
         false ->
             op_is_ge_default(MMod, MSt0, Label, Arg1, Arg2)
     end;
@@ -7458,15 +7453,7 @@ op_is_lt(
 ) ->
     case is_small_integer_range(Range1, Range2, MMod) of
         true ->
-            {MSt1, Op1, Own1} = test_operand(MMod, MSt0, Arg1),
-            {MSt2, Op2, Own2} = test_operand(MMod, MSt1, Arg2),
-            MSt3 = MMod:if_else_block(
-                MSt2,
-                {test_operand_arg(Op1, Own1), '<', Op2},
-                fun(BSt0) -> BSt0 end,
-                fun(BSt0) -> MMod:jump_to_label(BSt0, Label) end
-            ),
-            release_test_operand(MMod, MSt3, Op2, Own2);
+            jump_to_label_if_words(MMod, MSt0, Label, Arg1, '>=', Arg2);
         false ->
             op_is_lt_default(MMod, MSt0, Label, Arg1, Arg2)
     end;
@@ -7527,12 +7514,7 @@ op_is_eq_exact(
 ) ->
     case is_small_integer_range(Range1, Range2, MMod) of
         true ->
-            {MSt1, Op1, Own1} = test_operand(MMod, MSt0, Arg1),
-            {MSt2, Op2, Own2} = test_operand(MMod, MSt1, Arg2),
-            MSt3 = cond_jump_to_label(
-                {test_operand_arg(Op1, Own1), '!=', Op2}, Label, MMod, MSt2
-            ),
-            release_test_operand(MMod, MSt3, Op2, Own2);
+            jump_to_label_if_words(MMod, MSt0, Label, Arg1, '!=', Arg2);
         false ->
             op_is_eq_exact_default(MMod, MSt0, Label, Arg1, Arg2)
     end;
@@ -7566,13 +7548,35 @@ op_is_eq_exact(MMod, MSt0, Label, Arg1, Arg2) ->
 %% never collides with an immediate's word. JumpCond is '!=' for is_eq_exact
 %% (jump to Label when NOT equal) or '==' for is_ne_exact (jump when equal).
 op_is_exact_eq_immediate(MMod, MSt0, Label, Arg1, Arg2, JumpCond) ->
-    %% Both operands are only read by the compare.
-    {MSt1, Op1, Own1} = test_operand(MMod, MSt0, unwrap_typed(Arg1)),
-    {MSt2, Op2, Own2} = test_operand(MMod, MSt1, unwrap_typed(Arg2)),
-    MSt3 = cond_jump_to_label(
-        {test_operand_arg(Op1, Own1), JumpCond, Op2}, Label, MMod, MSt2
-    ),
-    release_test_operand(MMod, MSt3, Op2, Own2).
+    jump_to_label_if_words(MMod, MSt0, Label, Arg1, JumpCond, Arg2).
+
+%% Jump to Label if the comparison of the words of Arg1 and Arg2 holds, Op being '<', '>=',
+%% '==' or '!='. A backend that can compare a register with memory exports
+%% jump_to_label_if_words/3. Others have both in registers.
+jump_to_label_if_words(MMod, MSt0, Label, Arg1, Op, Arg2) ->
+    Value1 = unwrap_typed(Arg1),
+    Value2 = unwrap_typed(Arg2),
+    case erlang:function_exported(MMod, jump_to_label_if_words, 3) of
+        true ->
+            MMod:jump_to_label_if_words(MSt0, {Value1, Op, Value2}, Label);
+        false ->
+            {MSt1, Op1, Own1} = test_operand(MMod, MSt0, Value1),
+            {MSt2, Op2, Own2} = test_operand(MMod, MSt1, Value2),
+            Left = test_operand_arg(Op1, Own1),
+            MSt3 =
+                case Op of
+                    '>=' ->
+                        MMod:if_else_block(
+                            MSt2,
+                            {Left, '<', Op2},
+                            fun(BSt0) -> BSt0 end,
+                            fun(BSt0) -> MMod:jump_to_label(BSt0, Label) end
+                        );
+                    _ ->
+                        cond_jump_to_label({Left, Op, Op2}, Label, MMod, MSt2)
+                end,
+            release_test_operand(MMod, MSt3, Op2, Own2)
+    end.
 
 %% A decoded operand that is an immediate, or whose static type proves it is one.
 is_immediate_typed({typed, _Arg, Type}) -> is_immediate_type(Type);
@@ -7590,7 +7594,9 @@ is_immediate_type(_) -> false.
 
 op_is_eq_exact_default(MMod, MSt0, Label, Arg1, Arg2) ->
     %% is_eq_exact jumps to Label when the operands are NOT equal.
-    emit_exact_equality_fastpath(MMod, MSt0, Label, Arg1, Arg2, not_equal).
+    emit_term_comparison(MMod, MSt0, Label, Arg1, '=/=', Arg2, fun() ->
+        emit_exact_equality_fastpath(MMod, MSt0, Label, Arg1, Arg2, not_equal)
+    end).
 
 %% Exact (=:=) equality needs no ordering: identical terms are equal, and a
 %% term with an immediate primary tag (atom, small integer, nil, local
@@ -7753,9 +7759,10 @@ emit_tuple2_exact_eq(MMod, MSt0, Arg1Reg, Arg2Reg, Label, JumpOn, Fallback) ->
     M35 = MMod:add_label(M34, DoneRef),
     MMod:free_native_registers(M35, [Arg1Reg, Arg2Reg]).
 
-%% Jump to Label if the comparison of Arg1 with Arg2 holds, Op being '<', '>=', '==' or '!='.
-%% A backend that has jump_to_label_if_terms/3 has its own code for this, which has to give
-%% the same results as term_compare() for all terms. Others get the one that Default emits.
+%% Jump to Label if the comparison of Arg1 with Arg2 holds, Op being '<', '>=', '==', '!=',
+%% '=:=' or '=/='. A backend that has jump_to_label_if_terms/3 has its own code for this,
+%% which has to give the same results as term_compare() for all terms. Others get the one
+%% that Default emits.
 emit_term_comparison(MMod, MSt0, Label, Arg1, Op, Arg2, Default) ->
     case erlang:function_exported(MMod, jump_to_label_if_terms, 3) of
         true ->
@@ -7881,12 +7888,7 @@ op_is_not_eq_exact(
 ) ->
     case is_small_integer_range(Range1, Range2, MMod) of
         true ->
-            {MSt1, Op1, Own1} = test_operand(MMod, MSt0, Arg1),
-            {MSt2, Op2, Own2} = test_operand(MMod, MSt1, Arg2),
-            MSt3 = cond_jump_to_label(
-                {test_operand_arg(Op1, Own1), '==', Op2}, Label, MMod, MSt2
-            ),
-            release_test_operand(MMod, MSt3, Op2, Own2);
+            jump_to_label_if_words(MMod, MSt0, Label, Arg1, '==', Arg2);
         false ->
             op_is_not_eq_exact_default(MMod, MSt0, Label, Arg1, Arg2)
     end;
@@ -7907,7 +7909,9 @@ op_is_not_eq_exact(MMod, MSt0, Label, Arg1, Arg2) ->
 
 op_is_not_eq_exact_default(MMod, MSt0, Label, Arg1, Arg2) ->
     %% is_ne_exact jumps to Label when the operands ARE equal.
-    emit_exact_equality_fastpath(MMod, MSt0, Label, Arg1, Arg2, equal).
+    emit_term_comparison(MMod, MSt0, Label, Arg1, '=:=', Arg2, fun() ->
+        emit_exact_equality_fastpath(MMod, MSt0, Label, Arg1, Arg2, equal)
+    end).
 
 op_is_equal(MMod, MSt0, Label, Arg1, Arg2) ->
     %% is_equal (==) jumps to Label when the operands are NOT equal. For two

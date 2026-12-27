@@ -1084,6 +1084,147 @@ compare_terms_in_registers_test_() ->
         ]
     ].
 
+%% Exactly equal terms are the same word, or terms of the same kind that are not immediate:
+%% only these are compared by the code that is called. Nothing is called if one of them is
+%% known to be immediate
+compare_terms_exactly_test_() ->
+    [
+        {
+            Name,
+            ?_test(?assertStream(x86_64, Dump, ?BACKEND:stream(compare_terms(Comparison))))
+        }
+     || {Name, Comparison, Dump} <- [
+            {"two x registers", {{x_reg, 0}, '=:=', {x_reg, 1}}, <<
+                "   0:	49 8b 7e 58          	mov    0x58(%r14),%rdi\n"
+                "   4:	49 3b 7e 60          	cmp    0x60(%r14),%rdi\n"
+                "   8:	74 14                	je     0x1e\n"
+                "   a:	89 f9                	mov    %edi,%ecx\n"
+                "   c:	41 0b 4e 60          	or     0x60(%r14),%ecx\n"
+                "  10:	f6 c1 03             	test   $0x3,%cl\n"
+                "  13:	7a 09                	jp     0x1e\n"
+                "  15:	49 8b 76 60          	mov    0x60(%r14),%rsi\n"
+                "  19:	e8 fc ff ff ff       	call   0x1a\n"
+                "  1e:	0f 84 fc ff ff ff    	je     0x20"
+            >>},
+            {"two y registers", {{y_reg, 0}, '=/=', {y_reg, 20}}, <<
+                "   0:	49 8b 3f             	mov    (%r15),%rdi\n"
+                "   3:	49 3b bf a0 00 00 00 	cmp    0xa0(%r15),%rdi\n"
+                "   a:	74 1a                	je     0x26\n"
+                "   c:	89 f9                	mov    %edi,%ecx\n"
+                "   e:	41 0b 8f a0 00 00 00 	or     0xa0(%r15),%ecx\n"
+                "  15:	f6 c1 03             	test   $0x3,%cl\n"
+                "  18:	7a 0c                	jp     0x26\n"
+                "  1a:	49 8b b7 a0 00 00 00 	mov    0xa0(%r15),%rsi\n"
+                "  21:	e8 fc ff ff ff       	call   0x22\n"
+                "  26:	0f 85 fc ff ff ff    	jne    0x28"
+            >>},
+            {"an integer", {{x_reg, 0}, '=:=', 16#5F}, <<
+                "   0:	49 83 7e 58 5f       	cmpq   $0x5f,0x58(%r14)\n"
+                "   5:	0f 84 fc ff ff ff    	je     0x7"
+            >>},
+            {"an integer first", {?TERM_NIL, '=/=', {y_reg, 1}}, <<
+                "   0:	49 83 7f 08 3b       	cmpq   $0x3b,0x8(%r15)\n"
+                "   5:	0f 85 fc ff ff ff    	jne    0x7"
+            >>}
+        ]
+    ].
+
+%% Terms that are known to be small integers, or to be equal only if they are the same
+%% word. The second operand is in memory if it is not in a register already
+compare_words_test_() ->
+    Compare = fun(State0, Comparison) ->
+        State1 = ?BACKEND:jump_to_label_if_words(State0, Comparison, 42),
+        ?BACKEND:assert_all_native_free(State1),
+        State1
+    end,
+    Load = fun(State0, Value) ->
+        {State1, Reg} = ?BACKEND:move_to_native_register(State0, Value),
+        ?BACKEND:free_native_registers(State1, [Reg])
+    end,
+    None = fun(State) -> State end,
+    [
+        {
+            Name,
+            ?_test(begin
+                State0 = ?BACKEND:new(
+                    ?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)
+                ),
+                State1 = Before(State0),
+                Size = byte_size(?BACKEND:stream(State1)),
+                <<_:Size/binary, Code/binary>> = ?BACKEND:stream(Compare(State1, Comparison)),
+                ?assertStream(x86_64, Dump, Code)
+            end)
+        }
+     || {Name, Before, Comparison, Dump} <- [
+            {"x and y", None, {{x_reg, 0}, '<', {y_reg, 1}}, <<
+                "   0:	49 8b 46 58          	mov    0x58(%r14),%rax\n"
+                "   4:	49 3b 47 08          	cmp    0x8(%r15),%rax\n"
+                "   8:	0f 8c fc ff ff ff    	jl     0xa"
+            >>},
+            {"x and y, >=", None, {{x_reg, 0}, '>=', {y_reg, 1}}, <<
+                "   0:	49 8b 46 58          	mov    0x58(%r14),%rax\n"
+                "   4:	49 3b 47 08          	cmp    0x8(%r15),%rax\n"
+                "   8:	0f 8d fc ff ff ff    	jge    0xa"
+            >>},
+            {"second in rax", fun(State) -> Load(State, {y_reg, 1}) end,
+                {{x_reg, 0}, '<', {y_reg, 1}}, <<
+                    "   0:	49 3b 46 58          	cmp    0x58(%r14),%rax\n"
+                    "   4:	0f 8f fc ff ff ff    	jg     0x6"
+                >>},
+            {"second in rax, >=", fun(State) -> Load(State, {y_reg, 1}) end,
+                {{x_reg, 0}, '>=', {y_reg, 1}}, <<
+                    "   0:	49 3b 46 58          	cmp    0x58(%r14),%rax\n"
+                    "   4:	0f 8e fc ff ff ff    	jle    0x6"
+                >>},
+            {"both in registers",
+                fun(State0) ->
+                    {State1, rax} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
+                    {State2, r11} = ?BACKEND:move_to_native_register(State1, {y_reg, 1}),
+                    ?BACKEND:free_native_registers(State2, [rax, r11])
+                end,
+                {{x_reg, 0}, '==', {y_reg, 1}}, <<
+                    "   0:	4c 39 d8             	cmp    %r11,%rax\n"
+                    "   3:	0f 84 fc ff ff ff    	je     0x5"
+                >>},
+            {"native registers",
+                fun(State0) ->
+                    {State1, rax} = ?BACKEND:move_to_native_register(State0, 16),
+                    {State2, r11} = ?BACKEND:move_to_native_register(State1, 17),
+                    State2
+                end,
+                {{ptr, rax}, '<', r11}, <<
+                    "   0:	48 8b 00             	mov    (%rax),%rax\n"
+                    "   3:	4c 39 d8             	cmp    %r11,%rax\n"
+                    "   6:	0f 8c fc ff ff ff    	jl     0x8"
+                >>},
+            {"an integer first", None, {16#5F, '<', {x_reg, 0}}, <<
+                "   0:	49 83 7e 58 5f       	cmpq   $0x5f,0x58(%r14)\n"
+                "   5:	0f 8f fc ff ff ff    	jg     0x7"
+            >>},
+            {"a large integer", None, {{x_reg, 0}, '!=', 16#123456789ABF}, <<
+                "   0:	49 8b 46 58          	mov    0x58(%r14),%rax\n"
+                "   4:	49 bb bf 9a 78 56 34 12 00 00 	movabs $0x123456789abf,%r11\n"
+                "   e:	4c 39 d8             	cmp    %r11,%rax\n"
+                "  11:	0f 85 fc ff ff ff    	jne    0x13"
+            >>}
+        ]
+    ].
+
+%% Nothing can fail: a store that is written again is removed, unless it is compared
+compare_words_stores_test_() ->
+    [
+        ?_test(begin
+            State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+            State1 = ?BACKEND:set_live_masks(State0, {#{42 => 0}, #{}}),
+            State2 = ?BACKEND:move_to_vm_register(State1, 16#1F, {x_reg, 2}),
+            State3 = ?BACKEND:jump_to_label_if_words(State2, {{x_reg, 0}, '==', {x_reg, X}}, 42),
+            State4 = ?BACKEND:move_to_vm_register(State3, 16#2F, {x_reg, 2}),
+            <<Store:8/binary, _/binary>> = ?BACKEND:stream(State4),
+            ?assertEqual(Kept, Store =:= jit_x86_64_asm:movq(16#1F, {16#68, r14}))
+        end)
+     || {X, Kept} <- [{1, false}, {2, true}]
+    ].
+
 %% Only the registers that the call changes are forgotten, and x0 stays in rdi, where the
 %% comparison has loaded it
 compare_terms_keeps_registers_test() ->
@@ -1296,6 +1437,71 @@ term_equality_stub_test() ->
         Code
     ).
 
+%% This is called for two lists or two boxed terms that are not the same word
+term_exact_equality_stub_test() ->
+    Code = called_code(compare_terms({{x_reg, 0}, '=:=', {x_reg, 1}})),
+    ?assertEqual(Code, called_code(compare_terms({{y_reg, 0}, '=/=', {x_reg, 1}}))),
+    ?assertStream(
+        x86_64,
+        <<
+            "   0:	40 f6 c7 01          	test   $0x1,%dil\n"
+            "   4:	75 41                	jne    0x47\n"
+            "   6:	48 8b 4f fe          	mov    -0x2(%rdi),%rcx\n"
+            "   a:	f6 c1 3f             	test   $0x3f,%cl\n"
+            "   d:	75 38                	jne    0x47\n"
+            "   f:	48 3b 4e fe          	cmp    -0x2(%rsi),%rcx\n"
+            "  13:	75 1d                	jne    0x32\n"
+            "  15:	48 c1 e9 03          	shr    $0x3,%rcx\n"
+            "  19:	74 18                	je     0x33\n"
+            "  1b:	31 d2                	xor    %edx,%edx\n"
+            "  1d:	48 83 c2 08          	add    $0x8,%rdx\n"
+            "  21:	4c 8b 44 17 fe       	mov    -0x2(%rdi,%rdx,1),%r8\n"
+            "  26:	4c 3b 44 16 fe       	cmp    -0x2(%rsi,%rdx,1),%r8\n"
+            "  2b:	75 0a                	jne    0x37\n"
+            "  2d:	48 39 ca             	cmp    %rcx,%rdx\n"
+            "  30:	75 eb                	jne    0x1d\n"
+            "  32:	c3                   	ret\n"
+            "  33:	48 39 c9             	cmp    %rcx,%rcx\n"
+            "  36:	c3                   	ret\n"
+            "  37:	48 8b 4c 16 fe       	mov    -0x2(%rsi,%rdx,1),%rcx\n"
+            "  3c:	44 89 c2             	mov    %r8d,%edx\n"
+            "  3f:	09 ca                	or     %ecx,%edx\n"
+            "  41:	f6 c2 03             	test   $0x3,%dl\n"
+            "  44:	7b 01                	jnp    0x47\n"
+            "  46:	c3                   	ret\n"
+            "  47:	50                   	push   %rax\n"
+            "  48:	57                   	push   %rdi\n"
+            "  49:	56                   	push   %rsi\n"
+            "  4a:	41 51                	push   %r9\n"
+            "  4c:	41 52                	push   %r10\n"
+            "  4e:	41 53                	push   %r11\n"
+            "  50:	ba 03 00 00 00       	mov    $0x3,%edx\n"
+            "  55:	ff 53 58             	call   *0x58(%rbx)\n"
+            "  58:	85 c0                	test   %eax,%eax\n"
+            "  5a:	74 11                	je     0x6d\n"
+            "  5c:	48 83 f0 03          	xor    $0x3,%rax\n"
+            "  60:	83 f8 02             	cmp    $0x2,%eax\n"
+            "  63:	41 5b                	pop    %r11\n"
+            "  65:	41 5a                	pop    %r10\n"
+            "  67:	41 59                	pop    %r9\n"
+            "  69:	5e                   	pop    %rsi\n"
+            "  6a:	5f                   	pop    %rdi\n"
+            "  6b:	58                   	pop    %rax\n"
+            "  6c:	c3                   	ret\n"
+            "  6d:	41 5b                	pop    %r11\n"
+            "  6f:	41 5a                	pop    %r10\n"
+            "  71:	41 59                	pop    %r9\n"
+            "  73:	5e                   	pop    %rsi\n"
+            "  74:	5f                   	pop    %rdi\n"
+            "  75:	58                   	pop    %rax\n"
+            "  76:	5f                   	pop    %rdi\n"
+            "  77:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+            "  7b:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+            "  7f:	ff 63 30             	jmp    *0x30(%rbx)"
+        >>,
+        Code
+    ).
+
 %% Every ret is just after an instruction that sets all flags of the result, or after one
 %% and instructions that change no flag
 term_comparison_exits_test_() ->
@@ -1306,6 +1512,7 @@ term_comparison_exits_test_() ->
     Integers = jit_x86_64_asm:cmpq(rcx, r8),
     Less = jit_x86_64_asm:orq(-1, rdx),
     Greater = jit_x86_64_asm:testq(r14, r14),
+    OtherKind = jit_x86_64_asm:testb(?TERM_PRIMARY_MASK, rdx),
     FromC = <<(jit_x86_64_asm:cmpl(2, rax))/binary, Pops/binary>>,
     [
         ?_test(begin
@@ -1322,6 +1529,8 @@ term_comparison_exits_test_() ->
                             {integers, {Integers, 0}},
                             {less, {Less, 0}},
                             {greater, {Greater, 0}},
+                            %% jnp, 2 bytes
+                            {other_kind, {OtherKind, 2}},
                             {from_c, {FromC, 0}}
                         ],
                         ends_with(Before, End)
@@ -1333,7 +1542,8 @@ term_comparison_exits_test_() ->
         end)
      || {Op, Expected} <- [
             {'<', [[last_element], [empty_tuples], [integers], [greater], [less], [from_c]]},
-            {'==', [[last_element], [empty_tuples], [less], [from_c]]}
+            {'==', [[last_element], [empty_tuples], [less], [from_c]]},
+            {'=:=', [[last_element], [empty_tuples], [other_kind], [from_c]]}
         ]
     ].
 

@@ -29,7 +29,6 @@
     flush/1,
     set_live_masks/2,
     supports_loop_residency/0,
-    supports_inline_tuple2_eq/0,
     supports_select_val_binary_search/0,
     supports_select_val_ranges/0,
     add_deferred_raise/5,
@@ -37,6 +36,7 @@
     take_deferred_stubs/1,
     add_deferred_stub/2,
     jump_to_label_if_terms/3,
+    jump_to_label_if_words/3,
     reset_regs_fresh/1,
     debugger/1,
     used_regs/1,
@@ -361,6 +361,8 @@
 -define(CC_AE, 16#3).
 -define(CC_Z, 16#4).
 -define(CC_NZ, 16#5).
+-define(CC_P, 16#A).
+-define(CC_NP, 16#B).
 -define(CC_L, 16#C).
 -define(CC_GE, 16#D).
 -define(CC_LE, 16#E).
@@ -616,15 +618,6 @@ set_live_masks(State, {Masks, _CallTargets}) ->
 -spec supports_loop_residency() -> boolean().
 supports_loop_residency() -> false.
 
-%% Capability marker: the generic layer inlines exact 2-tuple (in)equality
-%% and the 2-tuple ordering fast path (see jit:emit_tuple2_exact_eq/7 and
-%% jit:emit_tuple2_order_fastpath/6) on backends exporting this, and also
-%% short-circuits identical operands in the ordering ops. Both helpers are
-%% written against the generic backend API, so this is a pure opt-in.
--spec supports_inline_tuple2_eq() -> true.
-supports_inline_tuple2_eq() ->
-    true.
-
 %% Capability marker: the generic layer emits OP_SELECT_VAL as a binary search
 %% over the unsigned tagged words (see jit:op_select_val_int_dispatch/5) on
 %% backends exporting this.
@@ -792,10 +785,9 @@ move_reg_if_different(From, To) -> jit_x86_64_asm:movq(From, To).
 %% @doc Compare two terms of any type, as term_compare() does, and jump to a label
 %% depending on the result.
 %%
-%% Two small integers are compared here: both have the same tag, in the lowest bits, so
-%% the order of the words is the one of the integers. One test is for both tags. For all
-%% other terms, this calls the code of term_comparison_stub/2, that gives its result in
-%% the flags as cmp does. So the same jump is after both.
+%% What is decided here only takes tests of the lowest bits of both words, see
+%% compare_words/4. For all other terms, this calls the code of term_comparison_stub/2,
+%% that gives its result in the flags as cmp does. So the same jump is after both.
 %%
 %% One operand has to be in a register, rdi for the call, and the other one is read where
 %% it is. They are exchanged when this saves a move, with the opposite order.
@@ -809,65 +801,111 @@ move_reg_if_different(From, To) -> jit_x86_64_asm:movq(From, To).
 %% @return Updated backend state, where the native registers of the operands are free
 %%-----------------------------------------------------------------------------
 -spec jump_to_label_if_terms(
-    state(), {value(), '<' | '>=' | '==' | '!=', value()}, integer() | reference()
+    state(),
+    {value(), '<' | '>=' | '==' | '!=' | '=:=' | '=/=', value()},
+    integer() | reference()
 ) -> state().
+jump_to_label_if_terms(State, {Left, '=:=', Right}, Label) when
+    is_integer(Left); is_integer(Right)
+->
+    %% No other word is this term
+    jump_to_label_if_words(State, {Left, '==', Right}, Label);
+jump_to_label_if_terms(State, {Left, '=/=', Right}, Label) when
+    is_integer(Left); is_integer(Right)
+->
+    jump_to_label_if_words(State, {Left, '!=', Right}, Label);
 jump_to_label_if_terms(StateP, {Left, Op, Right}, Label) ->
     {CC, Key, StubFun} =
         case Op of
             '<' -> {?CC_L, term_order, fun term_order_stub/1};
             '>=' -> {?CC_GE, term_order, fun term_order_stub/1};
             '==' -> {?CC_Z, term_equality, fun term_equality_stub/1};
-            '!=' -> {?CC_NZ, term_equality, fun term_equality_stub/1}
+            '!=' -> {?CC_NZ, term_equality, fun term_equality_stub/1};
+            '=:=' -> {?CC_Z, term_exact_equality, fun term_exact_equality_stub/1};
+            '=/=' -> {?CC_NZ, term_exact_equality, fun term_exact_equality_stub/1}
         end,
     %% The comparison can fail: the exception finds the stores to VM registers
     State0 = pending_clear_all(StateP),
-    {State1, LeftOperand} = comparison_operand(State0, Left),
-    {State2, RightOperand} = comparison_operand(State1, Right),
-    {First, FirstOperand, Second, JumpCC} =
-        case exchange_operands(LeftOperand, RightOperand) of
-            true -> {Right, RightOperand, LeftOperand, opposite_order_cc(CC)};
-            false -> {Left, LeftOperand, RightOperand, CC}
-        end,
-    {State3, Reg} = comparison_register(State2, First, FirstOperand),
-    #state{stream_module = StreamModule, stream = Stream3, regs = Regs3} = State3,
+    {State1, First, FirstOperand, Second, JumpCC} =
+        comparison_operands(State0, Left, Right, CC),
+    {State2, Reg} = comparison_register(State1, First, FirstOperand),
+    #state{stream_module = StreamModule, stream = Stream2, regs = Regs2} = State2,
     Operands = [R || R <- [Reg, Second], is_atom(R)],
     %% Nothing else than the operands is in use: the call would change it
     0 =
-        jit_regs:used_regs(Regs3) band
+        jit_regs:used_regs(Regs2) band
             (bnot jit_regs:regs_to_mask(Operands, fun reg_bit/1)),
     Temp = hd([rcx, rdx, r8] -- Operands),
-    {Test, Compare} = compare_small_integers(Reg, Second, Temp),
     Moves = <<
         (move_reg_if_different(Reg, rdi))/binary, (move_operand_if_different(Second, rsi))/binary
     >>,
     CallSize = 5,
-    {Before, After} =
-        case Test of
-            <<>> ->
-                {<<>>, <<>>};
-            _ ->
-                Jmp = jit_x86_64_asm:jmp(2 + byte_size(Compare)),
-                SkipSize = byte_size(Moves) + CallSize + byte_size(Jmp),
-                {
-                    <<Test/binary, (jit_x86_64_asm:jcc(?CC_Z, 2 + SkipSize))/binary>>,
-                    <<Jmp/binary, Compare/binary>>
-                }
-        end,
-    {State4, Stub} = stub_ref(
-        State3#state{stream = StreamModule:append(Stream3, <<Before/binary, Moves/binary>>)},
+    {Before, After} = compare_words(Key, {Reg, Second}, Temp, byte_size(Moves) + CallSize),
+    {State3, Stub} = stub_ref(
+        State2#state{stream = StreamModule:append(Stream2, <<Before/binary, Moves/binary>>)},
         Key,
         StubFun
     ),
-    State5 = append_code(call_to_label(State4, Stub), After),
+    State4 = append_code(call_to_label(State3, Stub), After),
     Changed =
         [rcx, rdx, r8] ++ [rdi || Reg =/= rdi] ++ [rsi || Second =/= rsi],
-    Regs5 = lists:foldl(
-        fun(R, Acc) -> jit_regs:invalidate_reg(Acc, R) end, State5#state.regs, Changed
+    Regs4 = lists:foldl(
+        fun(R, Acc) -> jit_regs:invalidate_reg(Acc, R) end, State4#state.regs, Changed
     ),
-    State6 = lists:foldl(
-        fun(R, Acc) -> if_block_free_reg({free, R}, Acc) end, State5#state{regs = Regs5}, Operands
-    ),
-    append_jcc_to_label(State6, <<>>, JumpCC, Label).
+    State5 = free_operands(State4#state{regs = Regs4}, Operands),
+    append_jcc_to_label(State5, <<>>, JumpCC, Label).
+
+%%-----------------------------------------------------------------------------
+%% @doc Compare the words of two terms and jump to a label depending on the result, for
+%% terms that are known to be small integers, or, if this is only for equality, that are
+%% exactly equal only if they are the same word.
+%% @end
+%% @param State0 current backend state
+%% @param Comparison the two terms and the comparison that jumps when it holds
+%% @param Label label to jump to
+%% @return Updated backend state, where the native registers of the operands are free
+%%-----------------------------------------------------------------------------
+-spec jump_to_label_if_words(
+    state(), {value(), '<' | '>=' | '==' | '!=', value()}, integer() | reference()
+) -> state().
+jump_to_label_if_words(State0, {Left, Op, Right}, Label) ->
+    CC =
+        case Op of
+            '<' -> ?CC_L;
+            '>=' -> ?CC_GE;
+            '==' -> ?CC_Z;
+            '!=' -> ?CC_NZ
+        end,
+    {State1, First, FirstOperand, Second, JumpCC} =
+        comparison_operands(State0, Left, Right, CC),
+    {State2, Operand} =
+        case {FirstOperand, Second} of
+            {{_, _}, Imm} when ?IS_SINT32_T(Imm) -> {State1, FirstOperand};
+            {Reg, _} when is_atom(Reg) -> {State1, Reg};
+            _ -> move_to_native_register(State1, First)
+        end,
+    {State3, Code} =
+        case Second of
+            {_, _} -> {State2, jit_x86_64_asm:cmpq(Second, Operand)};
+            _ -> compare_equal(State2, Operand, Second)
+        end,
+    State4 = free_operands(State3, [R || R <- [Operand, Second], is_atom(R)]),
+    append_jcc_to_label(State4, Code, JumpCC, Label).
+
+%% @private
+%% The operands of a comparison in the order that saves a move, the value of the first
+%% one, and the jump for this order
+comparison_operands(State0, Left, Right, CC) ->
+    {State1, LeftOperand} = comparison_operand(State0, Left),
+    {State2, RightOperand} = comparison_operand(State1, Right),
+    case exchange_operands(LeftOperand, RightOperand) of
+        true -> {State2, Right, RightOperand, LeftOperand, opposite_order_cc(CC)};
+        false -> {State2, Left, LeftOperand, RightOperand, CC}
+    end.
+
+%% @private
+free_operands(State, Operands) ->
+    lists:foldl(fun(R, Acc) -> if_block_free_reg({free, R}, Acc) end, State, Operands).
 
 %% @private
 %% Where the operand of a comparison is: a register, memory or an integer
@@ -907,31 +945,66 @@ move_operand_if_different({_, _} = Operand, Reg) -> jit_x86_64_asm:movq(Operand,
 move_operand_if_different(From, To) -> move_reg_if_different(From, To).
 
 %% @private
-%% The test that two terms are small integers, which sets the zero flag if they are, and
-%% their comparison. There is no test if the second one is known not to be one.
-compare_small_integers(Reg, Imm, Temp) when is_integer(Imm) ->
-    case Imm band ?TERM_IMMED_TAG_MASK of
-        ?TERM_INTEGER_TAG ->
-            Test = <<
-                (jit_x86_64_asm:leaq({1, Reg}, Temp))/binary,
-                (jit_x86_64_asm:testb(?TERM_IMMED_TAG_MASK, Temp))/binary
-            >>,
-            Compare =
-                if
-                    ?IS_SINT32_T(Imm) ->
-                        jit_x86_64_asm:cmpq(Imm, Reg);
-                    true ->
-                        <<
-                            (move_immediate(Imm, Temp))/binary,
-                            (jit_x86_64_asm:cmpq(Temp, Reg))/binary
-                        >>
-                end,
-            {Test, Compare};
-        _ ->
-            {<<>>, <<>>}
-    end;
-compare_small_integers(Reg, Operand, Temp) ->
-    {both_small_integers(Reg, Operand, Temp), jit_x86_64_asm:cmpq(Operand, Reg)}.
+%% What is before and after the call of the code that compares terms, for those that need
+%% no call: the first part jumps over the CallSize bytes of the call, to the second one or
+%% after it.
+%%
+%% Exactly equal terms are the same word, or two terms with the same primary tag that are
+%% not immediate: see same_kind_of_pointers/3.
+%%
+%% For the order, two small integers are compared here: both have the same tag, in the
+%% lowest bits, so the order of the words is the one of the integers. One test is for both
+%% tags. There is none if the second term is known not to be a small integer.
+compare_words(term_exact_equality, {Reg, Operand}, Temp, CallSize) ->
+    SkipCall = jit_x86_64_asm:jcc(?CC_P, 2 + CallSize),
+    Test = <<(same_kind_of_pointers(Reg, Operand, Temp))/binary, SkipCall/binary>>,
+    Before = <<
+        (jit_x86_64_asm:cmpq(Operand, Reg))/binary,
+        (jit_x86_64_asm:jcc(?CC_Z, 2 + byte_size(Test) + CallSize))/binary,
+        Test/binary
+    >>,
+    {Before, <<>>};
+compare_words(_, {_Reg, Imm}, _Temp, _CallSize) when
+    is_integer(Imm), Imm band ?TERM_IMMED_TAG_MASK =/= ?TERM_INTEGER_TAG
+->
+    {<<>>, <<>>};
+compare_words(_, {Reg, Second}, Temp, CallSize) ->
+    {Test, Compare} =
+        case Second of
+            _ when not is_integer(Second) ->
+                {both_small_integers(Reg, Second, Temp), jit_x86_64_asm:cmpq(Second, Reg)};
+            _ when ?IS_SINT32_T(Second) ->
+                {small_integer(Reg, Temp), jit_x86_64_asm:cmpq(Second, Reg)};
+            _ ->
+                {small_integer(Reg, Temp), <<
+                    (move_immediate(Second, Temp))/binary, (jit_x86_64_asm:cmpq(Temp, Reg))/binary
+                >>}
+        end,
+    SkipCompare = jit_x86_64_asm:jmp(2 + byte_size(Compare)),
+    SkipCall = jit_x86_64_asm:jcc(?CC_Z, 2 + CallSize + byte_size(SkipCompare)),
+    {<<Test/binary, SkipCall/binary>>, <<SkipCompare/binary, Compare/binary>>}.
+
+%% @private
+%% The zero flag is set if Reg is a small integer
+small_integer(Reg, Temp) ->
+    <<
+        (jit_x86_64_asm:leaq({1, Reg}, Temp))/binary,
+        (jit_x86_64_asm:testb(?TERM_INTEGER_TAG, Temp))/binary
+    >>.
+
+%% @private
+%% For two terms that are not the same word. The primary tags are 1 for lists, 2 for boxed
+%% terms and 3 for immediate ones, so the disjunction of two of them is 3 unless both are
+%% lists or both are boxed. The parity flag is set if it is 3. Then the terms are not
+%% exactly equal, as an immediate term only equals itself, and this is what the zero flag
+%% tells: it is not set, whatever the tags are.
+same_kind_of_pointers(Reg, Operand, Temp) ->
+    {1, 2, 3} = {?TERM_PRIMARY_LIST, ?TERM_PRIMARY_BOXED, ?TERM_PRIMARY_IMMED},
+    <<
+        (jit_x86_64_asm:movl(Reg, Temp))/binary,
+        (jit_x86_64_asm:orl(Operand, Temp))/binary,
+        (jit_x86_64_asm:testb(?TERM_PRIMARY_MASK, Temp))/binary
+    >>.
 
 %% @private
 %% All bits of the tag of small integers are set. So they are in the conjunction of two
@@ -952,9 +1025,13 @@ term_order_stub(State) -> term_comparison_stub(State, ?TERM_COMPARE_NO_OPTS).
 term_equality_stub(State) -> term_comparison_stub(State, ?TERM_COMPARE_EQUAL_ONLY).
 
 %% @private
+term_exact_equality_stub(State) ->
+    term_comparison_stub(State, ?TERM_COMPARE_EXACT bor ?TERM_COMPARE_EQUAL_ONLY).
+
+%% @private
 %% Compare the terms in rdi and rsi and return with the flags of cmp, for signed
 %% integers, whatever the terms are: "less" if the term in rdi is before the other one in
-%% the order of terms. If Opts is ?TERM_COMPARE_EQUAL_ONLY, only the zero flag matters.
+%% the order of terms. If Opts has ?TERM_COMPARE_EQUAL_ONLY, only the zero flag matters.
 %%
 %% This calls term_compare(), that knows the order of terms, but for these pairs:
 %% <ul>
@@ -980,6 +1057,13 @@ term_equality_stub(State) -> term_comparison_stub(State, ?TERM_COMPARE_EQUAL_ONL
 %%
 %% For ==, two immediate terms that are not the same word are never equal.
 %%
+%% With ?TERM_COMPARE_EXACT, this is only called for two lists or two boxed terms that are
+%% not the same word, see same_kind_of_pointers/3. A tuple is not equal to a boxed term
+%% that has another header: this is another arity, or not a tuple. Other boxed terms can
+%% be equal with different headers, as binaries. Tuples with elements that are not equal
+%% are different, and elements are for the reason of same_kind_of_pointers/3. If this is
+%% not enough, term_compare() gets the two tuples.
+%%
 %% Nothing changes the flags between the instruction that sets them and ret. Only rcx,
 %% rdx and r8 change. The stack is aligned after the call that comes here.
 term_comparison_stub(State, Opts) ->
@@ -989,21 +1073,33 @@ term_comparison_stub(State, Opts) ->
     Header = -?TERM_PRIMARY_BOXED,
     Saved = [rax, rdi, rsi, r9, r10, r11],
     Pops = [jit_x86_64_asm:popq(Reg) || Reg <- lists:reverse(Saved)],
+    %% Bit 0 is only clear for boxed terms
+    {BothBoxed, OtherHeader} =
+        case Opts band ?TERM_COMPARE_EXACT of
+            0 ->
+                {
+                    [
+                        jit_x86_64_asm:cmpq(rsi, rdi),
+                        {jcc, ?CC_Z, return},
+                        jit_x86_64_asm:movl(rdi, rcx),
+                        jit_x86_64_asm:orl(rsi, rcx),
+                        jit_x86_64_asm:testb(1, rcx),
+                        {jcc, ?CC_NZ, not_boxed}
+                    ],
+                    term_compare
+                };
+            _ ->
+                {[jit_x86_64_asm:testb(1, rdi), {jcc, ?CC_NZ, term_compare}], return}
+        end,
     Items =
         [
-            jit_x86_64_asm:cmpq(rsi, rdi),
-            {jcc, ?CC_Z, return},
-            %% Two boxed terms: bit 0 is only clear for them
-            jit_x86_64_asm:movl(rdi, rcx),
-            jit_x86_64_asm:orl(rsi, rcx),
-            jit_x86_64_asm:testb(1, rcx),
-            {jcc, ?CC_NZ, not_boxed},
+            BothBoxed,
             %% Two tuples of the same arity, that have the same header
             jit_x86_64_asm:movq({Header, rdi}, rcx),
             jit_x86_64_asm:testb(?TERM_BOXED_TAG_MASK, rcx),
             {jcc, ?CC_NZ, term_compare},
             jit_x86_64_asm:cmpq({Header, rsi}, rcx),
-            {jcc, ?CC_NZ, term_compare},
+            {jcc, ?CC_NZ, OtherHeader},
             %% The offset of the last element, as the arity is from bit 6
             jit_x86_64_asm:shrq(3, rcx),
             {jcc, ?CC_Z, empty_tuples},
@@ -1059,6 +1155,12 @@ term_comparison_stub(State, Opts) ->
 %% The part of term_comparison_stub/2 for two terms that are not the same word, from label
 %% not_boxed for those in rdi and rsi, and from the start for elements, in r8 and rcx. It
 %% ends with a return
+compare_immediates(Opts) when Opts band ?TERM_COMPARE_EXACT =/= 0 ->
+    [
+        same_kind_of_pointers(r8, rcx, rdx),
+        {jcc, ?CC_NP, term_compare},
+        jit_x86_64_asm:retq()
+    ];
 compare_immediates(?TERM_COMPARE_EQUAL_ONLY) ->
     [
         jit_x86_64_asm:movl(r8, rdx),
