@@ -648,6 +648,43 @@ jae_rel32_test_() ->
         ?_assertEqual({2, <<16#0F, 16#83, 16#C8, 0, 0, 0>>}, jit_x86_64_asm:jae_rel32(206))
     ].
 
+jcc_test_() ->
+    [
+        [
+            ?_assertAsmEqual(
+                <<7:4, CC:4, 16#0E>>, Name ++ " .+16", jit_x86_64_asm:jcc(CC, 16)
+            ),
+            ?_assertAsmEqual(
+                <<7:4, CC:4, 16#F4>>, Name ++ " .-10", jit_x86_64_asm:jcc(CC, -10)
+            ),
+            ?_assertEqual(
+                {2,
+                    jit_tests_common:asm(
+                        x86_64, <<16#0F, 8:4, CC:4, 16#C8, 0, 0, 0>>, Name ++ " .+206"
+                    )},
+                jit_x86_64_asm:jcc_rel32(CC, 206)
+            )
+        ]
+     || {CC, Name} <- [
+            {0, "jo"},
+            {1, "jno"},
+            {2, "jb"},
+            {3, "jae"},
+            {4, "je"},
+            {5, "jne"},
+            {6, "jbe"},
+            {7, "ja"},
+            {8, "js"},
+            {9, "jns"},
+            {10, "jp"},
+            {11, "jnp"},
+            {12, "jl"},
+            {13, "jge"},
+            {14, "jle"},
+            {15, "jg"}
+        ]
+    ].
+
 jl_rel32_test_() ->
     [
         ?_assertEqual({2, <<16#0F, 16#8C, 0:32/little>>}, jit_x86_64_asm:jl_rel32(6)),

@@ -38,6 +38,8 @@
     testb/2,
     testl/2,
     testq/2,
+    jcc/2,
+    jcc_rel32/2,
     jz/1,
     jz_rel8/1,
     jz_rel32/1,
@@ -658,6 +660,14 @@ testl(RegA, RegB) when is_atom(RegA), is_atom(RegB) ->
             _ -> <<?X86_64_REX(0, REX_R, 0, REX_B)>>
         end,
     <<Prefix/binary, 16#85, (16#C0 bor (MODRM_REG bsl 3) bor MODRM_RM)>>.
+
+%% A conditional jump, from its condition code, that is the lowest 4 bits of its opcode.
+%% The functions below are the same with the name of each condition.
+jcc(CC, Offset) when CC >= 0, CC =< 15, Offset >= -126, Offset =< 129 ->
+    <<7:4, CC:4, (Offset - 2)>>.
+
+jcc_rel32(CC, Offset) when CC >= 0, CC =< 15, ?IS_SINT32_T(Offset) ->
+    {2, <<16#0F, 8:4, CC:4, (Offset - 6):32/little>>}.
 
 jz(Offset) when Offset >= -126 andalso Offset =< 129 ->
     % Use short jump (matches assembler behavior)
