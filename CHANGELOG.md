@@ -244,6 +244,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stacktrace
 - Fixed `erlang:binary_to_term/1,2` accepting a fun with another arity and another number of free
   variables than the function has, if their sum was the same: a call could read after the end of the fun
+- Fixed `erlang:term_to_binary/1` encoding a wrong arity for a fun with free variables that was decoded
+  when its module was not known: the node with the module could not call it
 
 ## [0.7.0-beta.0] - 2026-09-28
 
