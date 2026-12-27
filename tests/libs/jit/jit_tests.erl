@@ -818,65 +818,71 @@ can_inline_div_guarded_test_() ->
         16#65, 16#35, 16#10, 16#66>>
 ).
 
+%% The header and the elements are read through the term, at offsets from which its tag,
+%% 2, is subtracted. Only the fused form compares the whole header without testing its
+%% tag first.
+%%   4c 8b 58 fe             mov  -0x2(%rax),%r11
+%%   49 81 fb 80 00 00 00    cmp  $0x80,%r11         (arity 2)
+%%   49 81 fb c0 00 00 00    cmp  $0xc0,%r11         (arity 3)
+-define(FUSED_HEADER_X86_64(Header),
+    <<16#4c, 16#8b, 16#58, 16#fe, 16#49, 16#81, 16#fb, Header:32/little>>
+).
+%%   49 8b 46 58             mov  0x58(%r14),%rax
+-define(LOAD_X0_X86_64, <<16#49, 16#8b, 16#46, 16#58>>).
+
 fuse_tuple_single_get_x86_64_test() ->
     CompiledCode = compile_stream_for_backend(
         jit_x86_64, ?FUSE_CODE_1, ?FUSE_ATU8_1, <<>>
     ),
-    % Fused: strip tag + load header into separate register
-    %   48 83 e0 fc    and  $-4,%rax
-    %   4c 8b 18       mov  (%rax),%r11
-    ?assertMatch(
-        {_, _},
-        binary:match(CompiledCode, <<16#48, 16#83, 16#e0, 16#fc, 16#4c, 16#8b, 16#18>>)
-    ),
-    % Fused: element 0 loaded using kept untagged pointer
-    %   4c 8b 58 08    mov  0x8(%rax),%r11
-    ?assertMatch(
-        {_, _},
-        binary:match(CompiledCode, <<16#4c, 16#8b, 16#58, 16#08>>)
-    ),
+    ?assertMatch({_, _}, binary:match(CompiledCode, ?FUSED_HEADER_X86_64(16#80))),
+    % Fused: element 0 read through the same term, that is loaded once
+    %   4c 8b 58 06    mov  0x6(%rax),%r11
+    ?assertMatch({_, _}, binary:match(CompiledCode, <<16#4c, 16#8b, 16#58, 16#06>>)),
+    ?assertMatch([_], binary:matches(CompiledCode, ?LOAD_X0_X86_64)),
     ok.
 
 fuse_tuple_multi_get_x86_64_test() ->
     CompiledCode = compile_stream_for_backend(
         jit_x86_64, ?FUSE_CODE_2, ?FUSE_ATU8_2, <<>>
     ),
-    % Fused: strip + header into separate register
-    ?assertMatch(
-        {_, _},
-        binary:match(CompiledCode, <<16#48, 16#83, 16#e0, 16#fc, 16#4c, 16#8b, 16#18>>)
-    ),
-    % All three elements loaded from the same untagged pointer. Asserted one
-    % load at a time rather than as one run: what sits between them depends on
-    % whether the write-through store to each x register survives, and x[1] and
-    % x[2] are dead at the return that follows, so theirs are nopped out.
-    %   4c 8b 58 08    mov  0x8(%rax),%r11     (element 0 -> x[1])
-    %   4c 8b 58 10    mov  0x10(%rax),%r11    (element 1 -> x[2])
-    %   4c 8b 58 18    mov  0x18(%rax),%r11    (element 2 -> x[0])
-    ?assertMatch({_, _}, binary:match(CompiledCode, <<16#4c, 16#8b, 16#58, 16#08>>)),
-    ?assertMatch({_, _}, binary:match(CompiledCode, <<16#4c, 16#8b, 16#58, 16#10>>)),
-    ?assertMatch({_, _}, binary:match(CompiledCode, <<16#4c, 16#8b, 16#58, 16#18>>)),
+    ?assertMatch({_, _}, binary:match(CompiledCode, ?FUSED_HEADER_X86_64(16#C0))),
+    % All three elements read through the same term. Asserted one load at a time
+    % rather than as one run: what sits between them depends on whether the
+    % write-through store to each x register survives, and x[1] and x[2] are dead
+    % at the return that follows, so theirs are nopped out.
+    %   4c 8b 58 06    mov  0x6(%rax),%r11     (element 0 -> x[1])
+    %   4c 8b 58 0e    mov  0xe(%rax),%r11     (element 1 -> x[2])
+    %   4c 8b 58 16    mov  0x16(%rax),%r11    (element 2 -> x[0])
+    ?assertMatch({_, _}, binary:match(CompiledCode, <<16#4c, 16#8b, 16#58, 16#06>>)),
+    ?assertMatch({_, _}, binary:match(CompiledCode, <<16#4c, 16#8b, 16#58, 16#0e>>)),
+    ?assertMatch({_, _}, binary:match(CompiledCode, <<16#4c, 16#8b, 16#58, 16#16>>)),
+    ?assertMatch([_], binary:matches(CompiledCode, ?LOAD_X0_X86_64)),
     ok.
 
 fuse_tuple_arity_only_x86_64_test() ->
     CompiledCode = compile_stream_for_backend(
         jit_x86_64, ?FUSE_CODE_3, ?FUSE_ATU8_3, <<>>
     ),
-    % Fused: strip + header into separate register (even without get_tuple_element)
-    ?assertMatch(
-        {_, _},
-        binary:match(CompiledCode, <<16#48, 16#83, 16#e0, 16#fc, 16#4c, 16#8b, 16#18>>)
-    ),
+    % Fused even without get_tuple_element
+    ?assertMatch({_, _}, binary:match(CompiledCode, ?FUSED_HEADER_X86_64(16#80))),
     ok.
 
+%% The header is read once for both labels
+%%   4c 8b 58 fe             mov  -0x2(%rax),%r11
+%%   41 f6 c3 3f             test $0x3f,%r11b
+%%   75 c4                   jne  (label of is_tuple)
+%%   49 81 fb 80 00 00 00    cmp  $0x80,%r11
 fuse_tuple_diff_labels_x86_64_test() ->
     CompiledCode = compile_stream_for_backend(
         jit_x86_64, ?FUSE_CODE_4, ?FUSE_ATU8_4, <<>>
     ),
-    % Fused: strip + header into separate register
     ?assertMatch(
         {_, _},
-        binary:match(CompiledCode, <<16#48, 16#83, 16#e0, 16#fc, 16#4c, 16#8b, 16#18>>)
+        binary:match(
+            CompiledCode,
+            <<16#4c, 16#8b, 16#58, 16#fe, 16#41, 16#f6, 16#c3, 16#3f, 16#75, 16#c4, 16#49, 16#81,
+                16#fb, 16#80:32/little>>
+        )
     ),
     ok.
 
@@ -884,18 +890,16 @@ no_fuse_tuple_alone_x86_64_test() ->
     CompiledCode = compile_stream_for_backend(
         jit_x86_64, ?FUSE_CODE_5, ?FUSE_ATU8_5, <<>>
     ),
-    % Unfused: header loaded into SAME register (rax) since no need to keep ptr
-    %   48 83 e0 fc    and  $-4,%rax
-    %   48 8b 00       mov  (%rax),%rax
+    % Only the tag of the header is tested
+    %   4c 8b 58 fe    mov  -0x2(%rax),%r11
+    %   41 f6 c3 3f    test $0x3f,%r11b
     ?assertMatch(
         {_, _},
-        binary:match(CompiledCode, <<16#48, 16#83, 16#e0, 16#fc, 16#48, 16#8b, 16#00>>)
+        binary:match(CompiledCode, <<16#4c, 16#8b, 16#58, 16#fe, 16#41, 16#f6, 16#c3, 16#3f>>)
     ),
-    % The fused pattern should NOT appear
-    ?assertEqual(
-        nomatch,
-        binary:match(CompiledCode, <<16#48, 16#83, 16#e0, 16#fc, 16#4c, 16#8b, 16#18>>)
-    ),
+    % There is no arity to compare
+    %   49 81 fb       cmp  $...,%r11
+    ?assertEqual(nomatch, binary:match(CompiledCode, <<16#49, 16#81, 16#fb>>)),
     ok.
 
 fuse_tuple_armv6m_test() ->
@@ -1010,32 +1014,38 @@ if_block_unsigned_less_than_test_() ->
         16#6F, 16#64, 16#75, 16#6C, 16#65, 16#5F, 16#69, 16#6E, 16#66, 16#6F>>
 ).
 
-%% x86_64 unfused get_tuple_element reloads and re-strips the source (adjacent).
--define(FUSE_TT_X86_64_RELOAD_STRIP, <<16#48, 16#8b, 16#47, 16#58, 16#48, 16#83, 16#e0, 16#fc>>).
+%% The tag atom is read into a scratch register, and the first field just after it is
+%% compared, through the same term: it is not loaded again.
+%%   4d 8b 53 06    mov  0x6(%r11),%r10
+%%   49 39 c2       cmp  %rax,%r10
+%%   75 b0          jne  (label)
+%%   49 8b 43 0e    mov  0xe(%r11),%rax
+-define(FUSE_TT_X86_64_TAG_AND_FIELD,
+    <<16#4d, 16#8b, 16#53, 16#06, 16#49, 16#39, 16#c2, 16#75, 16#b0, 16#49, 16#8b, 16#43, 16#0e>>
+).
 
 fuse_tagged_tuple_single_x86_64_test() ->
     CompiledCode = compile_stream_for_backend(
         jit_x86_64, ?FUSE_TT_SINGLE_CODE, ?FUSE_TT_SINGLE_ATU8, <<>>
     ),
-    % No get_tuple_element reload+strip: the field reads from the kept pointer.
-    ?assertEqual(nomatch, binary:match(CompiledCode, ?FUSE_TT_X86_64_RELOAD_STRIP)),
-    % Tag atom read into scratch (%r11 kept), field 1 read from the kept pointer
-    %   4d 8b 53 08    mov  0x8(%r11),%r10
-    %   49 8b 43 10    mov  0x10(%r11),%rax
-    ?assertMatch({_, _}, binary:match(CompiledCode, <<16#4d, 16#8b, 16#53, 16#08>>)),
-    ?assertMatch({_, _}, binary:match(CompiledCode, <<16#49, 16#8b, 16#43, 16#10>>)),
+    ?assertMatch({_, _}, binary:match(CompiledCode, ?FUSE_TT_X86_64_TAG_AND_FIELD)),
     ok.
 
 fuse_tagged_tuple_multi_x86_64_test() ->
     CompiledCode = compile_stream_for_backend(
         jit_x86_64, ?FUSE_TT_MULTI_CODE, ?FUSE_TT_MULTI_ATU8, <<>>
     ),
-    ?assertEqual(nomatch, binary:match(CompiledCode, ?FUSE_TT_X86_64_RELOAD_STRIP)),
-    % Both fields read from the same kept pointer (word 2 and word 3)
-    %   49 8b 43 10    mov  0x10(%r11),%rax   (element 1)
-    %   49 8b 43 18    mov  0x18(%r11),%rax   (element 2)
-    ?assertMatch({_, _}, binary:match(CompiledCode, <<16#49, 16#8b, 16#43, 16#10>>)),
-    ?assertMatch({_, _}, binary:match(CompiledCode, <<16#49, 16#8b, 16#43, 16#18>>)),
+    % The first field is written to x[1], and the second one read after that
+    %   49 89 46 60    mov  %rax,0x60(%r14)
+    %   49 8b 43 16    mov  0x16(%r11),%rax
+    ?assertMatch(
+        {_, _},
+        binary:match(
+            CompiledCode,
+            <<?FUSE_TT_X86_64_TAG_AND_FIELD/binary, 16#49, 16#89, 16#46, 16#60, 16#49, 16#8b, 16#43,
+                16#16>>
+        )
+    ),
     ok.
 
 fuse_tagged_tuple_single_aarch64_test() ->
@@ -3738,7 +3748,7 @@ tuple_header_dump_test_() ->
      || {Backend, Arch, Range, Dump} <- [
             {jit_aarch64, aarch64, {16#18c, 16#1cc}, tuple_header_aarch64()},
             {jit_arm32, arm32, {16#38, 16#7c}, tuple_header_arm32()},
-            {jit_x86_64, x86_64, {16#14c, 16#1a3}, tuple_header_x86_64()}
+            {jit_x86_64, x86_64, {16#14c, 16#19e}, tuple_header_x86_64()}
         ]
     ].
 
@@ -3788,26 +3798,24 @@ tuple_header_x86_64() ->
         "   0:	49 8b 46 58          	mov    0x58(%r14),%rax\n"
         "   4:	a8 01                	test   $0x1,%al\n"
         "   6:	75 d1                	jne    0xffffffffffffffd9\n"
-        "   8:	48 83 e0 fc          	and    $0xfffffffffffffffc,%rax\n"
-        "   c:	4c 8b 18             	mov    (%rax),%r11\n"
-        "   f:	49 81 fb c0 00 00 00 	cmp    $0xc0,%r11\n"
-        "  16:	75 c1                	jne    0xffffffffffffffd9\n"
-        "  18:	48 8b 40 08          	mov    0x8(%rax),%rax\n"
-        "  1c:	44 8b 1d e5 3d ff ff 	mov    -0xc21b(%rip),%r11d\n"
-        "  23:	4c 39 d8             	cmp    %r11,%rax\n"
-        "  26:	75 b1                	jne    0xffffffffffffffd9\n"
-        "  28:	49 8b 46 60          	mov    0x60(%r14),%rax\n"
-        "  2c:	48 83 e0 fc          	and    $0xfffffffffffffffc,%rax\n"
-        "  30:	48 8b 00             	mov    (%rax),%rax\n"
-        "  33:	48 3d 80 00 00 00    	cmp    $0x80,%rax\n"
-        "  39:	74 9e                	je     0xffffffffffffffd9\n"
-        "  3b:	48 3d c0 00 00 00    	cmp    $0xc0,%rax\n"
-        "  41:	74 96                	je     0xffffffffffffffd9\n"
-        "  43:	eb 94                	jmp    0xffffffffffffffd9\n"
-        "  45:	49 8b 86 e0 00 00 00 	mov    0xe0(%r14),%rax\n"
-        "  4c:	48 85 c0             	test   %rax,%rax\n"
-        "  4f:	0f 8c 0d 00 00 00    	jl     0x62\n"
-        "  55:	ff e0                	jmp    *%rax"
+        "   8:	4c 8b 58 fe          	mov    -0x2(%rax),%r11\n"
+        "   c:	49 81 fb c0 00 00 00 	cmp    $0xc0,%r11\n"
+        "  13:	75 c4                	jne    0xffffffffffffffd9\n"
+        "  15:	4c 8b 58 06          	mov    0x6(%rax),%r11\n"
+        "  19:	8b 05 e9 3d ff ff    	mov    -0xc217(%rip),%eax\n"
+        "  1f:	49 39 c3             	cmp    %rax,%r11\n"
+        "  22:	75 b5                	jne    0xffffffffffffffd9\n"
+        "  24:	49 8b 46 60          	mov    0x60(%r14),%rax\n"
+        "  28:	4c 8b 58 fe          	mov    -0x2(%rax),%r11\n"
+        "  2c:	49 81 fb 80 00 00 00 	cmp    $0x80,%r11\n"
+        "  33:	74 a4                	je     0xffffffffffffffd9\n"
+        "  35:	49 81 fb c0 00 00 00 	cmp    $0xc0,%r11\n"
+        "  3c:	74 9b                	je     0xffffffffffffffd9\n"
+        "  3e:	eb 99                	jmp    0xffffffffffffffd9\n"
+        "  40:	49 8b 86 e0 00 00 00 	mov    0xe0(%r14),%rax\n"
+        "  47:	48 85 c0             	test   %rax,%rax\n"
+        "  4a:	0f 8c 0d 00 00 00    	jl     0x5d\n"
+        "  50:	ff e0                	jmp    *%rax"
     >>.
 
 %% is_ge {f,1} {tr,{x,0},integer} {integer,3} and is_ge {f,1} {integer,3} {tr,{x,1},integer}:

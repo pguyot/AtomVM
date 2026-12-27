@@ -2647,6 +2647,119 @@ get_array_element_test_() ->
             ]
         end}.
 
+%% The words of a boxed term are read through the term, without clearing its tag
+tagged_base_test_() ->
+    [
+        ?_test(begin
+            State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+            {State1, rax} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
+            {State2, r11} = ?BACKEND:move_to_native_register(State1, {x_reg, 1}),
+            State3 =
+                case Dest of
+                    new ->
+                        {StateNew, r10} = ?BACKEND:get_array_element(State2, {boxed, rax}, Index),
+                        StateNew;
+                    _ ->
+                        ?BACKEND:move_array_element(State2, {boxed, rax}, Index, Dest)
+                end,
+            <<_:8/binary, Code/binary>> = ?BACKEND:stream(State3),
+            ?assertStream(x86_64, Dump, Code),
+            %% The term is still in its register, that is not freed
+            ?assert(lists:member(rax, ?BACKEND:used_regs(State3))),
+            {State4, rax} = ?BACKEND:move_to_native_register(State3, {x_reg, 0}),
+            ?assertEqual(?BACKEND:stream(State3), ?BACKEND:stream(State4))
+        end)
+     || {Index, Dest, Dump} <- [
+            {0, new, <<"   0:	4c 8b 50 fe          	mov    -0x2(%rax),%r10">>},
+            {1, new, <<"   0:	4c 8b 50 06          	mov    0x6(%rax),%r10">>},
+            {16, new, <<"   0:	4c 8b 50 7e          	mov    0x7e(%rax),%r10">>},
+            {17, new, <<"   0:	4c 8b 90 86 00 00 00 	mov    0x86(%rax),%r10">>},
+            {2, {x_reg, 2}, <<
+                "   0:	4c 8b 50 0e          	mov    0xe(%rax),%r10\n"
+                "   4:	4d 89 56 68          	mov    %r10,0x68(%r14)"
+            >>},
+            {2, {y_reg, 3}, <<
+                "   0:	4c 8b 50 0e          	mov    0xe(%rax),%r10\n"
+                "   4:	4d 89 57 18          	mov    %r10,0x18(%r15)"
+            >>},
+            {2, {ptr, r11}, <<
+                "   0:	4c 8b 50 0e          	mov    0xe(%rax),%r10\n"
+                "   4:	4d 89 13             	mov    %r10,(%r11)"
+            >>},
+            {2, r11, <<"   0:	4c 8b 58 0e          	mov    0xe(%rax),%r11">>}
+        ]
+    ].
+
+supports_boxed_base_test_() ->
+    [?_assert(?BACKEND:supports_boxed_base(Index)) || Index <- [0, 1023, 1 bsl 24]].
+
+%% The register of the term is freed with the last load. It keeps the term if it is
+%% known to be the value of a VM register, as x0 here, and if there is another register
+%% for the element.
+free_tagged_base_test_() ->
+    {setup,
+        fun() ->
+            State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+            {State1, rax} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
+            State1
+        end,
+        fun(State1) ->
+            [
+                ?_test(begin
+                    {State2, r11} = ?BACKEND:get_array_element(State1, {free, {boxed, rax}}, 1),
+                    ?assertEqual([r11], ?BACKEND:used_regs(State2)),
+                    {State3, rax} = ?BACKEND:move_to_native_register(State2, {x_reg, 0}),
+                    Dump = <<
+                        "   0:	49 8b 46 58          	mov    0x58(%r14),%rax\n"
+                        "   4:	4c 8b 58 06          	mov    0x6(%rax),%r11"
+                    >>,
+                    ?assertStream(x86_64, Dump, ?BACKEND:stream(State3))
+                end),
+                ?_test(begin
+                    {State2, r11} = ?BACKEND:get_array_element(State1, {free, {boxed, rax}}, 1),
+                    {State3, r11} = ?BACKEND:get_array_element(State2, {free, {boxed, r11}}, 2),
+                    ?assertEqual([r11], ?BACKEND:used_regs(State3)),
+                    Dump = <<
+                        "   0:	49 8b 46 58          	mov    0x58(%r14),%rax\n"
+                        "   4:	4c 8b 58 06          	mov    0x6(%rax),%r11\n"
+                        "   8:	4d 8b 5b 0e          	mov    0xe(%r11),%r11"
+                    >>,
+                    ?assertStream(x86_64, Dump, ?BACKEND:stream(State3))
+                end),
+                ?_test(begin
+                    State2 = lists:foldl(
+                        fun(X, AccSt) ->
+                            case ?BACKEND:available_regs(AccSt) of
+                                [] ->
+                                    AccSt;
+                                _ ->
+                                    {AccSt1, _} = ?BACKEND:move_to_native_register(
+                                        AccSt, {x_reg, X}
+                                    ),
+                                    AccSt1
+                            end
+                        end,
+                        State1,
+                        lists:seq(1, 15)
+                    ),
+                    ?assertEqual([], ?BACKEND:available_regs(State2)),
+                    Used = ?BACKEND:used_regs(State2),
+                    {State3, rax} = ?BACKEND:get_array_element(State2, {free, {boxed, rax}}, 1),
+                    ?assertEqual(Used, ?BACKEND:used_regs(State3)),
+                    %% rax is not known to be x0 any more
+                    State4 = ?BACKEND:free_native_registers(State3, [rax]),
+                    {State5, rax} = ?BACKEND:move_to_native_register(State4, {x_reg, 0}),
+                    Size = byte_size(?BACKEND:stream(State2)),
+                    <<_:Size/binary, Code/binary>> = ?BACKEND:stream(State5),
+                    Dump = <<
+                        "   0:	48 8b 40 06          	mov    0x6(%rax),%rax\n"
+                        "   4:	49 8b 46 58          	mov    0x58(%r14),%rax"
+                    >>,
+                    ?assertStream(x86_64, Dump, Code)
+                end)
+            ]
+        end}.
+
 move_to_array_element_test_() ->
     {setup,
         fun() ->
