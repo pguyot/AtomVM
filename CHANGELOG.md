@@ -242,6 +242,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lack of memory
 - Fixed a use-after-free of the exception reason when the heap shrink fails while building a raw
   stacktrace
+- Fixed a crash of native code when several schedulers made the first call of a function of another
+  module at the same time, if this module was compiled at run time after the import was resolved
 
 ## [0.7.0-beta.0] - 2026-09-28
 

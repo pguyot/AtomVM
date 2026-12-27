@@ -488,7 +488,15 @@ static Context *jit_call_ext(Context *ctx, JITState *jit_state, int offset, int 
         return jit_raise_error(ctx, jit_state, 0, UNDEF_ATOM);
     }
 
-    switch (func->type) {
+    // The change of ModuleFunction to ModuleNativeFunction below is done after
+    // entry_point is written: whoever reads the new type also reads the address.
+#if defined(HAVE_ATOMIC)
+    enum FunctionType func_type = atomic_load_explicit(
+        (const _Atomic enum FunctionType *) &func->type, memory_order_acquire);
+#else
+    enum FunctionType func_type = func->type;
+#endif
+    switch (func_type) {
         case NIFFunctionType: {
             const struct Nif *nif = EXPORTED_FUNCTION_TO_NIF(func);
             term return_value = nif->nif_ptr(ctx, arity, ctx->x);
@@ -527,45 +535,49 @@ static Context *jit_call_ext(Context *ctx, JITState *jit_state, int offset, int 
             return jit_return(ctx, jit_state);
         }
         case ModuleFunction: {
-            // In the non-nif case, we can deallocate before
-            // (and it doesn't matter as the code below does
-            // not access ctx->e or ctx->cp)
-
-            if (n_words >= 0) {
-                ctx->cp = ctx->e[n_words];
-                ctx->e += (n_words + 1);
-            }
-
-            // Native case
-            // return to emulated
-            // jit_state->module = jump->target;
-            // jit_state->continuation = jit_state->module->labels[jump->label];
-
-            // JIT case
-            SMP_MODULE_LOCK(jit_state->module);
             const struct ModuleFunction *jump = EXPORTED_FUNCTION_TO_MODULE_FUNCTION(func);
-            if (jump->target->native_code == NULL) {
-                SMP_MODULE_UNLOCK(jit_state->module);
-                if (UNLIKELY(jit_trap_and_load(ctx, jump->target, jump->label) != TRAP_AND_LOAD_OK)) {
-                    set_error(ctx, jit_state, 0, UNDEF_ATOM);
-                    return jit_handle_error(ctx, jit_state, 0);
-                }
-                return scheduler_wait(ctx);
-            } else {
+            SMP_MODULE_LOCK(jit_state->module);
+            // The type was read without the lock: another scheduler may have changed
+            // the entry since, and label is then no longer there.
+            if (func->type == ModuleFunction) {
                 int target_label = jump->label;
-                // Fix exported function for next call, if any
+                if (jump->target->native_code == NULL) {
+                    SMP_MODULE_UNLOCK(jit_state->module);
+                    // In the non-nif case, we can deallocate before
+                    // (and it doesn't matter as the code below does
+                    // not access ctx->e or ctx->cp)
+                    if (n_words >= 0) {
+                        ctx->cp = ctx->e[n_words];
+                        ctx->e += (n_words + 1);
+                    }
+                    if (UNLIKELY(jit_trap_and_load(ctx, jump->target, target_label) != TRAP_AND_LOAD_OK)) {
+                        set_error(ctx, jit_state, 0, UNDEF_ATOM);
+                        return jit_handle_error(ctx, jit_state, 0);
+                    }
+                    return scheduler_wait(ctx);
+                }
+                // Fix exported function for this call and the next ones
 #ifndef JIT_JUMPTABLE_IS_DATA
                 // label and entry_point are union, wasm uses label
                 ((struct ModuleFunction *) jump)->entry_point = module_get_native_entry_point(jump->target, target_label);
 #endif
+#if defined(HAVE_ATOMIC)
+                atomic_store_explicit(
+                    (_Atomic enum FunctionType *) &((struct ModuleFunction *) jump)->base.type,
+                    ModuleNativeFunction, memory_order_release);
+#else
+                // The compiler has to take this for a read of all the memory, so it cannot
+                // write the type before entry_point
+                __asm__ volatile(""
+                                 :
+                                 :
+                                 : "memory");
                 ((struct ModuleFunction *) jump)->base.type = ModuleNativeFunction;
-                SMP_MODULE_UNLOCK(jit_state->module);
-
-                jit_state->module = jump->target;
-                jit_state->continuation = JIT_CONTINUATION_FOR_LABEL(jump->target, target_label);
+#endif
             }
-            break;
+            SMP_MODULE_UNLOCK(jit_state->module);
         }
+        // fall through
         case ModuleNativeFunction: {
             if (n_words >= 0) {
                 ctx->cp = ctx->e[n_words];

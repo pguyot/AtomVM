@@ -27,6 +27,9 @@ set(ERLANG_MODULES
     test_binary
     test_calendar
     test_epmd
+    test_first_calls
+    test_first_calls_callee
+    test_first_calls_imports
     test_gen_event
     test_gen_server
     test_gen_statem
