@@ -370,34 +370,19 @@ static void destroy_extended_registers(Context *ctx, unsigned int live)
             break;                                                                                                      \
                                                                                                                         \
         case COMPACT_LARGE_ATOM:                                                                                        \
-            switch (first_byte & COMPACT_LARGE_IMM_MASK) {                                                              \
-                case COMPACT_11BITS_VALUE:                                                                              \
-                    dest_term = module_get_atom_term_by_id(mod, ((first_byte & 0xE0) << 3) | *(decode_pc)++);           \
-                    break;                                                                                              \
-                                                                                                                        \
-                default:                                                                                                \
-                    VM_ABORT();                                                                                         \
-                    break;                                                                                              \
-            }                                                                                                           \
-            break;                                                                                                      \
-                                                                                                                        \
         case COMPACT_LARGE_INTEGER:                                                                                     \
-            switch (first_byte & COMPACT_LARGE_IMM_MASK) {                                                              \
-                case COMPACT_11BITS_VALUE:                                                                              \
-                    dest_term = term_from_int11(((first_byte & 0xE0) << 3) | *(decode_pc)++);                           \
-                    break;                                                                                              \
-                                                                                                                        \
-                case COMPACT_NBITS_VALUE: {                                                                             \
-                    size_t num_bytes = (first_byte >> 5) + 2;                                                           \
-                    dest_term = large_integer_to_term(ctx, num_bytes, &decode_pc);                                      \
-                    if (UNLIKELY(term_is_invalid_term(dest_term))) {                                                    \
-                        HANDLE_ERROR();                                                                                 \
-                    }                                                                                                   \
-                    break;                                                                                              \
+            if (LIKELY((first_byte & COMPACT_LARGE_IMM_MASK) == COMPACT_11BITS_VALUE)) {                                \
+                int value_11bits = ((first_byte & 0xE0) << 3) | *(decode_pc)++;                                         \
+                if ((first_byte & 0xF) == COMPACT_LARGE_ATOM) {                                                         \
+                    dest_term = module_get_atom_term_by_id(mod, value_11bits);                                          \
+                } else {                                                                                                \
+                    dest_term = term_from_int11(value_11bits);                                                          \
                 }                                                                                                       \
-                default:                                                                                                \
-                    VM_ABORT();                                                                                         \
-                    break;                                                                                              \
+            } else {                                                                                                    \
+                dest_term = large_value_to_term(ctx, mod, first_byte, &decode_pc);                                      \
+                if (UNLIKELY(term_is_invalid_term(dest_term))) {                                                        \
+                    HANDLE_ERROR();                                                                                     \
+                }                                                                                                       \
             }                                                                                                           \
             break;                                                                                                      \
                                                                                                                         \
@@ -1438,6 +1423,23 @@ static term large_integer_to_term(Context *ctx, int num_bytes, const uint8_t **e
             UNREACHABLE();
         }
     }
+}
+
+// Atoms and integers that do not fit in 11 bits. Returns an invalid term if there is not
+// enough memory for the integer.
+static term large_value_to_term(Context *ctx, const Module *mod, uint8_t first_byte, const uint8_t **encoded)
+{
+    int num_bytes = (first_byte >> 5) + 2;
+    if ((first_byte & 0xF) == COMPACT_LARGE_INTEGER) {
+        return large_integer_to_term(ctx, num_bytes, encoded);
+    }
+
+    uint32_t atom_index = 0;
+    for (int i = 0; i < num_bytes; i++) {
+        atom_index = (atom_index << 8) | (*encoded)[i];
+    }
+    *encoded += num_bytes;
+    return module_get_atom_term_by_id(mod, atom_index);
 }
 
 static bool maybe_call_native(Context *ctx, atom_index_t module_name, atom_index_t function_name, int arity,
