@@ -1650,6 +1650,14 @@ two_operands_32_bits_test_() ->
         ?_assertAsmEqual(
             <<16#45, 16#09, 16#c3>>, "orl %r8d, %r11d", jit_x86_64_asm:orl(r8, r11)
         ),
+        ?_assertAsmEqual(
+            <<16#41, 16#0b, 16#4e, 16#60>>,
+            "orl 0x60(%r14), %ecx",
+            jit_x86_64_asm:orl({16#60, r14}, rcx)
+        ),
+        ?_assertAsmEqual(
+            <<16#45, 16#0b, 16#07>>, "orl (%r15), %r8d", jit_x86_64_asm:orl({0, r15}, r8)
+        ),
         ?_assertAsmEqual(<<16#21, 16#ca>>, "andl %ecx, %edx", jit_x86_64_asm:andl(rcx, rdx)),
         ?_assertAsmEqual(
             <<16#45, 16#21, 16#da>>, "andl %r11d, %r10d", jit_x86_64_asm:andl(r11, r10)
