@@ -460,6 +460,7 @@ struct Test tests[] = {
     TEST_CASE_EXPECTED(test_ordering_0, 1),
     TEST_CASE(test_extended_type_test),
     TEST_CASE(test_type_test_operands),
+    TEST_CASE(test_term_comparison),
     TEST_CASE(test_loop_registers),
     TEST_CASE_EXPECTED(test_ordering_1, 1),
     TEST_CASE(test_improper_cmp),

@@ -75,7 +75,9 @@
     subq/2,
     imulq/2,
     decl/1,
+    incl/1,
     orq/2,
+    orl/2,
     orq_rel32/2,
     leaq/2,
     leaq_rel32/2,
@@ -185,6 +187,45 @@ modrm_mem(RegField, BaseRm, Disp) ->
         true ->
             <<2:2, RegField:3, BaseRm:3, SIB/binary, Disp:32/little>>
     end.
+
+% An instruction with two 32-bit registers, the source in the reg field
+op_l_reg_reg(Opcode, SrcReg, DestReg) ->
+    {REX_R, MODRM_REG} = x86_64_x_reg(SrcReg),
+    {REX_B, MODRM_RM} = x86_64_x_reg(DestReg),
+    <<(rex_opt(0, REX_R, 0, REX_B))/binary, Opcode, 3:2, MODRM_REG:3, MODRM_RM:3>>.
+
+% An instruction with a 64-bit register and the memory operand
+% [Base + Index * Scale + Offset]. rsp cannot be an index, and rbp and r13 cannot be a
+% base without a displacement.
+op_q_indexed_reg(Opcode, {Offset, Base, Index, Scale}, Reg) when Index =/= rsp ->
+    {REX_R, MODRM_REG} = x86_64_x_reg(Reg),
+    {REX_B, SIB_BASE} = x86_64_x_reg(Base),
+    {REX_X, SIB_INDEX} = x86_64_x_reg(Index),
+    ScaleBits =
+        case Scale of
+            1 -> 0;
+            2 -> 1;
+            4 -> 2;
+            8 -> 3
+        end,
+    {Mod, Disp} =
+        if
+            Offset =:= 0, SIB_BASE =/= 5 -> {0, <<>>};
+            ?IS_SINT8_T(Offset) -> {1, <<Offset>>};
+            ?IS_SINT32_T(Offset) -> {2, <<Offset:32/little>>}
+        end,
+    % rm=100 is for the SIB byte
+    <<
+        ?X86_64_REX(1, REX_R, REX_X, REX_B),
+        Opcode,
+        Mod:2,
+        MODRM_REG:3,
+        4:3,
+        ScaleBits:2,
+        SIB_INDEX:3,
+        SIB_BASE:3,
+        Disp/binary
+    >>.
 
 % ModRM + displacement for the memory operand [Base + Disp]. The x86_64 backend
 % only ever uses rax/rcx/rdx/rsi/rdi/r8..r11 as a base, none of which is rsp/r12
@@ -319,33 +360,8 @@ movq(Imm, {Offset, DestReg}) when is_integer(Imm) andalso ?IS_SINT32_T(Offset) -
     <<?X86_64_REX(1, 0, 0, REX_B), 16#c7, (modrm_mem(0, MODRM_RM, Offset))/binary, Imm:32/little>>;
 % movq {0, base, index, scale}, reg - SIB load with no displacement. Mirror of
 % the store form below; used for the atom_table index_to_node[idx] lookup.
-movq({0, RegB, RegC, Scale}, RegA) when
-    is_atom(RegA),
-    is_atom(RegB),
-    is_atom(RegC),
-    (Scale == 1 orelse Scale == 2 orelse Scale == 4 orelse Scale == 8)
-->
-    {REX_R, MODRM_REG} = x86_64_x_reg(RegA),
-    {REX_B, MODRM_BASE} = x86_64_x_reg(RegB),
-    {REX_X, MODRM_INDEX} = x86_64_x_reg(RegC),
-    ScaleBits =
-        case Scale of
-            1 -> 0;
-            2 -> 1;
-            4 -> 2;
-            8 -> 3
-        end,
-    % rm=100 for SIB, mod=00 for no displacement
-    <<
-        ?X86_64_REX(1, REX_R, REX_X, REX_B),
-        16#8B,
-        0:2,
-        MODRM_REG:3,
-        4:3,
-        ScaleBits:2,
-        MODRM_INDEX:3,
-        MODRM_BASE:3
-    >>;
+movq({Offset, _Base, _Index, _Scale} = Operand, Reg) when is_atom(Reg), is_integer(Offset) ->
+    op_q_indexed_reg(16#8B, Operand, Reg);
 % movq reg, {0, base, index, scale} - SIB with no displacement
 movq(RegA, {0, RegB, RegC, Scale}) when
     is_atom(RegA),
@@ -512,6 +528,9 @@ movl(Imm, DestReg) when is_integer(Imm), is_atom(DestReg) ->
         {0, Index} -> <<(16#B8 + Index), Imm:32/little>>;
         {1, Index} -> <<16#41, (16#B8 + Index), Imm:32/little>>
     end;
+movl(SrcReg, DestReg) when is_atom(SrcReg), is_atom(DestReg) ->
+    % MOV r/m32, r32: 0x89 /r, clears the upper half of DestReg
+    op_l_reg_reg(16#89, SrcReg, DestReg);
 movl({rip, Offset}, DestReg) when is_atom(DestReg), ?IS_SINT32_T(Offset) ->
     % RIP-relative addressing, see leaq/2
     case x86_64_x_reg(DestReg) of
@@ -814,6 +833,17 @@ andq(Imm, DestReg) when ?IS_SINT32_T(Imm) andalso is_atom(DestReg) ->
     {REX_B, MODRM_RM} = x86_64_x_reg(DestReg),
     <<?X86_64_REX(1, 0, 0, REX_B), 16#81, 3:2, 4:3, MODRM_RM:3, Imm:32/little>>.
 
+andl({Offset, Base}, Reg) when is_atom(Base), is_atom(Reg), ?IS_SINT32_T(Offset) ->
+    {REX_R, MODRM_REG} = x86_64_x_reg(Reg),
+    {REX_B, MODRM_RM} = x86_64_x_reg(Base),
+    % AND r32, r/m32: 0x23 /r
+    <<
+        (rex_opt(0, REX_R, 0, REX_B))/binary,
+        16#23,
+        (modrm_mem(MODRM_REG, MODRM_RM, Offset))/binary
+    >>;
+andl(SrcReg, DestReg) when is_atom(SrcReg), is_atom(DestReg) ->
+    op_l_reg_reg(16#21, SrcReg, DestReg);
 andl(Imm, Reg) when is_integer(Imm), Imm >= 0, Imm =< 127, is_atom(Reg) ->
     {REX_B, MODRM_RM} = x86_64_x_reg(Reg),
     % AND r/m32, imm8: 0x83 /4 ModRM imm8 (REX prefix for r8-r15)
@@ -877,6 +907,10 @@ cmpl(SrcReg, DestReg) when is_atom(SrcReg), is_atom(DestReg) ->
         end,
     <<Prefix/binary, 16#39, 3:2, MODRM_REG:3, MODRM_RM:3>>.
 
+cmpq({Offset, _Base, _Index, _Scale} = Operand, DestReg) when
+    is_atom(DestReg), is_integer(Offset)
+->
+    op_q_indexed_reg(16#3B, Operand, DestReg);
 cmpq({Offset, SrcReg}, DestReg) when is_atom(DestReg), ?IS_SINT32_T(Offset) ->
     {REX_R, MODRM_REG} = x86_64_x_reg(DestReg),
     {REX_B, MODRM_RM} = x86_64_x_reg(SrcReg),
@@ -970,6 +1004,13 @@ orq_rel32(Imm, rax) when ?IS_UINT32_T(Imm) ->
 orq_rel32(Imm, Reg) when ?IS_UINT32_T(Imm) ->
     {REX_B, MODRM_RM} = x86_64_x_reg(Reg),
     {3, <<?X86_64_REX(1, 0, 0, REX_B), 16#81, 3:2, 1:3, MODRM_RM:3, Imm:32/little>>}.
+
+incl(Reg) when is_atom(Reg) ->
+    {REX_B, MODRM_RM} = x86_64_x_reg(Reg),
+    <<(rex_opt(0, 0, 0, REX_B))/binary, 16#FF, 3:2, 0:3, MODRM_RM:3>>.
+
+orl(SrcReg, DestReg) when is_atom(SrcReg), is_atom(DestReg) ->
+    op_l_reg_reg(16#09, SrcReg, DestReg).
 
 orq(Imm, Reg) when ?IS_SINT8_T(Imm) ->
     {REX_B, MODRM_RM} = x86_64_x_reg(Reg),

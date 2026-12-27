@@ -1634,6 +1634,72 @@ subq_test_() ->
         )
     ].
 
+incl_test_() ->
+    [
+        ?_assertAsmEqual(<<16#ff, 16#c1>>, "incl %ecx", jit_x86_64_asm:incl(rcx)),
+        ?_assertAsmEqual(<<16#41, 16#ff, 16#c0>>, "incl %r8d", jit_x86_64_asm:incl(r8))
+    ].
+
+%% 32-bit instructions with two registers, or one register and memory
+two_operands_32_bits_test_() ->
+    [
+        ?_assertAsmEqual(<<16#89, 16#f9>>, "movl %edi, %ecx", jit_x86_64_asm:movl(rdi, rcx)),
+        ?_assertAsmEqual(<<16#44, 16#89, 16#c2>>, "movl %r8d, %edx", jit_x86_64_asm:movl(r8, rdx)),
+        ?_assertAsmEqual(<<16#41, 16#89, 16#c0>>, "movl %eax, %r8d", jit_x86_64_asm:movl(rax, r8)),
+        ?_assertAsmEqual(<<16#09, 16#f1>>, "orl %esi, %ecx", jit_x86_64_asm:orl(rsi, rcx)),
+        ?_assertAsmEqual(
+            <<16#45, 16#09, 16#c3>>, "orl %r8d, %r11d", jit_x86_64_asm:orl(r8, r11)
+        ),
+        ?_assertAsmEqual(<<16#21, 16#ca>>, "andl %ecx, %edx", jit_x86_64_asm:andl(rcx, rdx)),
+        ?_assertAsmEqual(
+            <<16#45, 16#21, 16#da>>, "andl %r11d, %r10d", jit_x86_64_asm:andl(r11, r10)
+        ),
+        ?_assertAsmEqual(
+            <<16#41, 16#23, 16#4e, 16#58>>,
+            "andl 0x58(%r14), %ecx",
+            jit_x86_64_asm:andl({16#58, r14}, rcx)
+        ),
+        ?_assertAsmEqual(
+            <<16#45, 16#23, 16#07>>, "andl (%r15), %r8d", jit_x86_64_asm:andl({0, r15}, r8)
+        ),
+        ?_assertAsmEqual(
+            <<16#41, 16#23, 16#97, 16#00, 16#01, 16#00, 16#00>>,
+            "andl 0x100(%r15), %edx",
+            jit_x86_64_asm:andl({16#100, r15}, rdx)
+        )
+    ].
+
+%% Memory operands with an index and a displacement
+indexed_operand_test_() ->
+    [
+        ?_assertAsmEqual(
+            <<16#4c, 16#8b, 16#44, 16#17, 16#fe>>,
+            "movq -2(%rdi,%rdx,1), %r8",
+            jit_x86_64_asm:movq({-2, rdi, rdx, 1}, r8)
+        ),
+        ?_assertAsmEqual(
+            <<16#4c, 16#3b, 16#44, 16#16, 16#fe>>,
+            "cmpq -2(%rsi,%rdx,1), %r8",
+            jit_x86_64_asm:cmpq({-2, rsi, rdx, 1}, r8)
+        ),
+        ?_assertAsmEqual(
+            <<16#48, 16#3b, 16#0c, 16#ca>>,
+            "cmpq (%rdx,%rcx,8), %rcx",
+            jit_x86_64_asm:cmpq({0, rdx, rcx, 8}, rcx)
+        ),
+        ?_assertAsmEqual(
+            <<16#4b, 16#8b, 16#84, 16#83, 16#00, 16#02, 16#00, 16#00>>,
+            "movq 0x200(%r11,%r8,4), %rax",
+            jit_x86_64_asm:movq({16#200, r11, r8, 4}, rax)
+        ),
+        %% r13 cannot be a base without a displacement
+        ?_assertAsmEqual(
+            <<16#49, 16#8b, 16#44, 16#4d, 16#00>>,
+            "movq 0(%r13,%rcx,2), %rax",
+            jit_x86_64_asm:movq({0, r13, rcx, 2}, rax)
+        )
+    ].
+
 decl_test_() ->
     [
         ?_assertAsmEqual(<<16#ff, 16#4e, 16#10>>, "decl 0x10(%rsi)", jit_x86_64_asm:decl({16, rsi}))
