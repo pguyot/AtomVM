@@ -284,6 +284,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   value that had been freed. It is now a failure, as when the process calls `exit/1`
 - Fixed emulated code of modules with more than 2047 atoms, that raised `vm_abort` in instructions with
   one of the atoms after them
+- Fixed a memory corruption in `erlang:processes/0` when other schedulers spawn processes at the same
+  time: variables of the caller could be overwritten
 
 ## [0.7.0-beta.0] - 2026-09-28
 
