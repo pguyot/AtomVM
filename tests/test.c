@@ -31,6 +31,7 @@
 #include "atom.h"
 #include "bif.h"
 #include "context.h"
+#include "defaultatoms.h"
 #include "iff.h"
 #include "jit.h"
 #include "mapped_file.h"
@@ -44,24 +45,31 @@ struct Test
     int32_t expected_value;
     bool skip_atom;
     bool skip_beam;
+    // The process does not return: it ends with exit, for a tuple whose first
+    // element is expected_value
+    bool exits;
 };
 
 // Favor modules that return 0
-#define TEST_CASE(module)        \
-    {                            \
-        #module, 0, false, false \
+#define TEST_CASE(module)               \
+    {                                   \
+        #module, 0, false, false, false \
     }
-#define TEST_CASE_EXPECTED(module, expected) \
-    {                                        \
-        #module, expected, false, false      \
+#define TEST_CASE_EXPECTED(module, expected)   \
+    {                                          \
+        #module, expected, false, false, false \
     }
 #define TEST_CASE_ATOMVM_ONLY(module, expected) \
     {                                           \
-        #module, expected, false, true          \
+        #module, expected, false, true, false   \
+    }
+#define TEST_CASE_EXITS(module, expected)    \
+    {                                        \
+        #module, expected, false, true, true \
     }
 #define TEST_CASE_COND(module, expected, skip) \
     {                                          \
-        #module, expected, skip, false         \
+        #module, expected, skip, false, false  \
     }
 
 #ifndef AVM_NO_SMP
@@ -616,6 +624,8 @@ struct Test tests[] = {
     TEST_CASE_EXPECTED(spawn_opt_link_throw, 1),
     TEST_CASE_EXPECTED(spawn_opt_monitor_error, 1),
     TEST_CASE_EXPECTED(link_kill_parent, 1),
+    TEST_CASE_EXITS(test_leader_exit, 42),
+    TEST_CASE_EXITS(test_leader_killed, 42),
     TEST_CASE_EXPECTED(link_throw, 1),
     TEST_CASE_EXPECTED(unlink_error, 1),
     TEST_CASE(trap_exit_flag),
@@ -677,8 +687,16 @@ struct Test tests[] = {
 
     // TEST CRASHES HERE: TEST_CASE(memlimit),
 
-    { NULL, 0, false, false }
+    { NULL, 0, false, false, false }
 };
+
+// What a process has in its first x registers once nothing has caught its exit
+static bool has_exited(const Context *ctx, int32_t expected_value)
+{
+    term reason = ctx->x[1];
+    return ctx->x[0] == LOWERCASE_EXIT_ATOM && term_is_tuple(reason)
+        && term_get_tuple_element(reason, 0) == term_from_int(expected_value);
+}
 
 static int test_atom(struct Test *test)
 {
@@ -700,7 +718,12 @@ static int test_atom(struct Test *test)
 
     context_execute_loop(ctx, mod, "start", 0);
 
-    if (!term_is_any_integer(ctx->x[0])) {
+    if (test->exits) {
+        if (!has_exited(ctx, test->expected_value)) {
+            fprintf(stderr, "\x1b[1;31mExpected the process to exit with {%i, _}\x1b[0m\n", test->expected_value);
+            result = -1;
+        }
+    } else if (!term_is_any_integer(ctx->x[0])) {
         fprintf(stderr, "\x1b[1;31mExpected %i but result is not an integer\x1b[0m\n", test->expected_value);
         result = -1;
     } else {

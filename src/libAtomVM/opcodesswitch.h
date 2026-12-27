@@ -917,6 +917,7 @@ static void destroy_extended_registers(Context *ctx, unsigned int live)
             }                                                                                   \
         }                                                                                       \
         if (context_get_flags(ctx, Killed)) {                                                   \
+            context_set_killed_x_regs(ctx);                                                     \
             goto terminate_context;                                                             \
         }                                                                                       \
         if (handle_error) {                                                                     \

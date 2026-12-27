@@ -444,6 +444,18 @@ static inline int context_get_flags(Context *ctx, int mask)
 void context_process_kill_signal(Context *ctx, struct TermSignal *signal);
 
 /**
+ * @brief Leave in the x registers of a killed process what they have after an
+ * uncaught `exit(Reason)`.
+ *
+ * @details What runs the first process of the VM reads its x registers when it
+ * has ended. Those of a process that is killed may not be live: they could have
+ * terms that do not exist any more. This has to be called last, as they are not
+ * roots when garbage collecting.
+ * @param ctx the process, that has the \c Killed flag
+ */
+void context_set_killed_x_regs(Context *ctx);
+
+/**
  * @brief Process a process info request signal.
  *
  * @param ctx the context being executed
