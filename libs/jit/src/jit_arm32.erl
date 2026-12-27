@@ -2866,7 +2866,19 @@ increment_sp(
     Avail = jit_regs:available_regs(Regs0),
     Reg = first_avail(Avail),
     I1 = jit_arm32_asm:ldr(al, Reg, ?Y_REGS),
-    I2 = jit_arm32_asm:add(al, Reg, Reg, Offset * 4),
+    Bytes = Offset * 4,
+    I2 =
+        case jit_arm32_asm:encode_imm(Bytes) of
+            false ->
+                %% Not a rotated byte, which the size of a frame of 255 words or more may
+                %% not be: it is the sum of two, as there are 1024 y registers at most.
+                <<
+                    (jit_arm32_asm:add(al, Reg, Reg, Bytes band 16#3FC))/binary,
+                    (jit_arm32_asm:add(al, Reg, Reg, Bytes band (bnot 16#3FC)))/binary
+                >>;
+            _ ->
+                jit_arm32_asm:add(al, Reg, Reg, Bytes)
+        end,
     I3 = jit_arm32_asm:str(al, Reg, ?Y_REGS),
     Code = <<I1/binary, I2/binary, I3/binary>>,
     Stream1 = StreamModule:append(Stream0, Code),

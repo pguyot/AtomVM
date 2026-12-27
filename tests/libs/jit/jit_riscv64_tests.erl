@@ -496,6 +496,37 @@ increment_sp_test() ->
         >>,
     ?assertStream(riscv64, Dump, Stream).
 
+%% The immediate of addi goes up to 2047
+increment_sp_large_test_() ->
+    [
+        {integer_to_list(Words), fun() ->
+            State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+            State1 = ?BACKEND:increment_sp(State0, Words),
+            ?assertStream(riscv64, Dump, ?BACKEND:stream(State1))
+        end}
+     || {Words, Dump} <- [
+            {255, <<
+                "   0:	02853f83          	ld	t6,40(a0)\n"
+                "   4:	7f8f8f93          	addi	t6,t6,2040\n"
+                "   8:	03f53423          	sd	t6,40(a0)"
+            >>},
+            {256, <<
+                "   0:	02853f83          	ld	t6,40(a0)\n"
+                "   4:	6f05                	lui	t5,0x1\n"
+                "   6:	800f0f1b          	addiw	t5,t5,-2048 # 0x800\n"
+                "   a:	9ffa                	add	t6,t6,t5\n"
+                "   c:	03f53423          	sd	t6,40(a0)"
+            >>},
+            {1025, <<
+                "   0:	02853f83          	ld	t6,40(a0)\n"
+                "   4:	6f09                	lui	t5,0x2\n"
+                "   6:	008f0f1b          	addiw	t5,t5,8 # 0x2008\n"
+                "   a:	9ffa                	add	t6,t6,t5\n"
+                "   c:	03f53423          	sd	t6,40(a0)"
+            >>}
+        ]
+    ].
+
 if_block_test_() ->
     {setup,
         fun() ->

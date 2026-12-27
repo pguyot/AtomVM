@@ -277,6 +277,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed the lines of calls in stacktraces with modules compiled to native code when they are called,
   or precompiled with DWARF: it could be the one of the next line
 - Fixed a crash of `code_server:code_chunk/1` with a precompiled module: it now raises `badarg`
+- Fixed the JIT compiler failing on functions with many y registers that end with a call: from 63 on
+  armv6m, 255 on riscv64, 256 on arm32, and 511 on riscv32 and aarch64
 
 ## [0.7.0-beta.0] - 2026-09-28
 

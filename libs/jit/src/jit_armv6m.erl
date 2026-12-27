@@ -3232,13 +3232,26 @@ increment_sp(
 ) ->
     Avail = jit_regs:available_regs(Regs0),
     Reg = first_avail(Avail),
+    Bytes = Offset * 4,
     I1 = jit_armv6m_asm:ldr(Reg, ?Y_REGS),
-    I2 = jit_armv6m_asm:adds(Reg, Offset * 4),
     I3 = jit_armv6m_asm:str(Reg, ?Y_REGS),
-    Code = <<I1/binary, I2/binary, I3/binary>>,
-    Stream1 = StreamModule:append(Stream0, Code),
-    Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
-    State#state{stream = Stream1, regs = Regs1}.
+    case Bytes =< 255 of
+        true ->
+            I2 = jit_armv6m_asm:adds(Reg, Bytes),
+            Code = <<I1/binary, I2/binary, I3/binary>>,
+            Stream1 = StreamModule:append(Stream0, Code),
+            Regs1 = jit_regs:invalidate_reg(Regs0, Reg),
+            State#state{stream = Stream1, regs = Regs1};
+        false ->
+            %% More than the immediate of adds has
+            Temp = first_avail(Avail band (bnot reg_bit(Reg))),
+            State1 = State#state{stream = StreamModule:append(Stream0, I1)},
+            State2 = mov_immediate(State1, Temp, Bytes),
+            I2 = jit_armv6m_asm:add(Reg, Temp),
+            Stream1 = StreamModule:append(State2#state.stream, <<I2/binary, I3/binary>>),
+            Regs1 = jit_regs:invalidate_reg(jit_regs:invalidate_reg(Regs0, Reg), Temp),
+            State2#state{stream = Stream1, regs = Regs1}
+    end.
 
 set_continuation_to_label(
     #state{

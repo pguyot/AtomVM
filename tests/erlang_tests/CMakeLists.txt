@@ -690,6 +690,7 @@ compile_erlang(test_reraise)
 compile_erlang(reraise_reraiser)
 compile_erlang(reraise_raiser)
 compile_erlang(test_raise_built_stacktrace)
+compile_erlang(test_large_frames)
 
 compile_erlang(stacktrace_function_args)
 compile_erlang(test_multi_value_comprehension)
@@ -1271,6 +1272,7 @@ set(erlang_test_beams
     reraise_reraiser.beam
     reraise_raiser.beam
     test_raise_built_stacktrace.beam
+    test_large_frames.beam
 
     stacktrace_function_args.beam
 

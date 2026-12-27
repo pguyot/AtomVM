@@ -459,6 +459,45 @@ increment_sp_test() ->
         >>,
     ?assertStream(arm, Dump, Stream).
 
+%% The immediate of adds goes up to 255
+increment_sp_large_test_() ->
+    [
+        {integer_to_list(Words), fun() ->
+            State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+            State1 = ?BACKEND:increment_sp(State0, Words),
+            ?assertStream(arm, Dump, ?BACKEND:stream(?BACKEND:flush(State1)))
+        end}
+     || {Words, Dump} <- [
+            {63, <<
+                "   0:	6947      	ldr	r7, [r0, #20]\n"
+                "   2:	37fc      	adds	r7, #252	@ 0xfc\n"
+                "   4:	6147      	str	r7, [r0, #20]"
+            >>},
+            {64, <<
+                "   0:	6947      	ldr	r7, [r0, #20]\n"
+                "   2:	26ff      	movs	r6, #255	@ 0xff\n"
+                "   4:	3601      	adds	r6, #1\n"
+                "   6:	4437      	add	r7, r6\n"
+                "   8:	6147      	str	r7, [r0, #20]"
+            >>},
+            {512, <<
+                "   0:	6947      	ldr	r7, [r0, #20]\n"
+                "   2:	2680      	movs	r6, #128	@ 0x80\n"
+                "   4:	0136      	lsls	r6, r6, #4\n"
+                "   6:	4437      	add	r7, r6\n"
+                "   8:	6147      	str	r7, [r0, #20]"
+            >>},
+            {1025, <<
+                "   0:	6947      	ldr	r7, [r0, #20]\n"
+                "   2:	4e01      	ldr	r6, [pc, #4]	@ (0x8)\n"
+                "   4:	4437      	add	r7, r6\n"
+                "   6:	6147      	str	r7, [r0, #20]\n"
+                "   8:	1004      	asrs	r4, r0, #32\n"
+                "   a:	0000      	movs	r0, r0"
+            >>}
+        ]
+    ].
+
 if_block_test_() ->
     {setup,
         fun() ->

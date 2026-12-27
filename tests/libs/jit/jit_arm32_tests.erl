@@ -416,6 +416,35 @@ increment_sp_test() ->
         >>,
     ?assertStream(arm32, Dump, Stream).
 
+%% The immediate of add is a rotated byte
+increment_sp_large_test_() ->
+    [
+        {integer_to_list(Words), fun() ->
+            State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+            State1 = ?BACKEND:increment_sp(State0, Words),
+            ?assertStream(arm32, Dump, ?BACKEND:stream(State1))
+        end}
+     || {Words, Dump} <- [
+            {256, <<
+                "   0:	e590b014 	ldr	fp, [r0, #20]\n"
+                "   4:	e28bbb01 	add	fp, fp, #1024	@ 0x400\n"
+                "   8:	e580b014 	str	fp, [r0, #20]"
+            >>},
+            {257, <<
+                "   0:	e590b014 	ldr	fp, [r0, #20]\n"
+                "   4:	e28bb004 	add	fp, fp, #4\n"
+                "   8:	e28bbb01 	add	fp, fp, #1024	@ 0x400\n"
+                "   c:	e580b014 	str	fp, [r0, #20]"
+            >>},
+            {1025, <<
+                "   0:	e590b014 	ldr	fp, [r0, #20]\n"
+                "   4:	e28bb004 	add	fp, fp, #4\n"
+                "   8:	e28bba01 	add	fp, fp, #4096	@ 0x1000\n"
+                "   c:	e580b014 	str	fp, [r0, #20]"
+            >>}
+        ]
+    ].
+
 if_block_test_() ->
     {setup,
         fun() ->
