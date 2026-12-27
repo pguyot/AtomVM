@@ -1431,7 +1431,9 @@ static term parse_external_terms(const uint8_t *external_term_buf, size_t *eterm
                         mod = NULL;
                     } else {
                         module_get_fun_arity_old_index_uniq(mod, index, &f_arity, &f_old_index, &f_old_uniq);
-                        if (UNLIKELY(f_arity != (arity + num_free) || f_old_index != (uint32_t) term_to_int32(old_index) || f_old_uniq != (uint32_t) term_to_int32(old_uniq))) {
+                        // A call copies as many free variables as the module has for this
+                        // fun: their number has to be the same, and not only the sum
+                        if (UNLIKELY(module_get_fun_freeze(mod, index) != num_free || f_arity != (arity + num_free) || f_old_index != (uint32_t) term_to_int32(old_index) || f_old_uniq != (uint32_t) term_to_int32(old_uniq))) {
                             mod = NULL;
                         }
                     }

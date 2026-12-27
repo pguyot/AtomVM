@@ -434,6 +434,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in an x register from x16 on, as can happen in functions with 16 or more variables
 - Fixed a crash of native code when several schedulers made the first call of a function of another
   module at the same time, if this module was compiled at run time after the import was resolved
+- Fixed `erlang:binary_to_term/1,2` accepting a fun with another arity and another number of free
+  variables than the function has, if their sum was the same: a call could read after the end of the fun
 - Fixed the JIT direct-dispatch tail following a stale continuation when a load-trapped
   process was returned unsuspended by the scheduler (a message made it ready during the
   call), re-executing caller code while the process was trapped

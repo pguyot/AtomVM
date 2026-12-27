@@ -269,6 +269,7 @@ compile_erlang(test_update_record_reuse)
 compile_erlang(test_system_flag)
 compile_erlang(test_system_info)
 compile_erlang(test_binary_to_term)
+compile_erlang(test_binary_to_term_fun)
 compile_erlang(test_bitstring_to_list)
 compile_erlang(test_selective_receive)
 compile_erlang(test_socket_selecting_at_exit)
@@ -972,6 +973,7 @@ set(erlang_test_beams
     test_system_flag.beam
     test_system_info.beam
     test_binary_to_term.beam
+    test_binary_to_term_fun.beam
     test_bitstring_to_list.beam
     test_selective_receive.beam
     test_socket_selecting_at_exit.beam
