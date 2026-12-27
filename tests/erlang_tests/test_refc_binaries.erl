@@ -52,6 +52,7 @@ start() ->
     ok = run_test(fun() -> test_send() end),
     ok = run_test(fun() -> test_spawn() end),
     ok = run_test(fun() -> test_spawn_fun() end),
+    ok = run_test(fun() -> test_binary_info() end),
     0.
 
 test_heap_binary() ->
@@ -170,6 +171,28 @@ test_spawn_fun() ->
     ?VERIFY(PidHeapSize2 < PidHeapSize0),
     ok = send(Pid, halt),
     ok.
+
+test_binary_info() ->
+    Bins = create_binaries(100, 200),
+    % These are garbage when system_info/1 needs memory for its result, which is more
+    % than what is free on the heap
+    id(create_binaries(20, 300)),
+    Info = erlang:system_info(refc_binary_info),
+    100 = count_info({200, 1}, Info),
+    id(Bins),
+    ok.
+
+create_binaries(0, _Size) ->
+    [];
+create_binaries(N, Size) ->
+    [create_binary(Size) | create_binaries(N - 1, Size)].
+
+count_info(_Expected, []) ->
+    0;
+count_info(Expected, [Expected | T]) ->
+    1 + count_info(Expected, T);
+count_info(Expected, [{Size, RefCount} | T]) when is_integer(Size), is_integer(RefCount) ->
+    count_info(Expected, T).
 
 get_largest_heap_binary_size() ->
     case erlang:system_info(wordsize) of

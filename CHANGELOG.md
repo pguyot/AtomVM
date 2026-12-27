@@ -597,6 +597,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed calls from native code to modules without native code in builds with both the emulator and
   native code support: they raised `undef` without a code server, for example if the kernel
   application was not started, and each of them was a request to the code server otherwise
+- Fixed `erlang:system_info(refc_binary_info)` blocking for ever if some binaries were garbage when it
+  was called
 
 ## [0.7.0-beta.0] - 2026-09-28
 
