@@ -569,6 +569,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   RISC-V, and 510 or more on 32-bit RISC-V
 - Fixed the ESP32 build, that could fail in `context.c` with `operand 1 of 'j' has out of range value`
   after unrelated changes or with another version of the toolchain
+- Fixed emulated code of modules with more than 2047 atoms, that raised `vm_abort` in instructions with
+  one of the atoms after them
 
 ## [0.7.0-beta.0] - 2026-09-28
 

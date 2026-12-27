@@ -1471,6 +1471,11 @@ static NOINLINE struct DecodedTerm decode_long_compact_term(Context *ctx, Module
         DECODE_LITERAL(literal, pc);
         return (struct DecodedTerm){ .value = term_from_int(literal), .next_pc = pc };
     }
+    if (type == COMPACT_LARGE_ATOM) {
+        uint32_t atom_index;
+        DECODE_LITERAL(atom_index, pc);
+        return (struct DecodedTerm){ .value = module_get_atom_term_by_id(mod, atom_index), .next_pc = pc };
+    }
 
     pc++;
 

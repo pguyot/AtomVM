@@ -618,6 +618,13 @@ compile_erlang(bs_get_float_gc)
 compile_erlang(test_is_not_equal)
 compile_assembler(test_is_not_equal_asm)
 compile_erlang(test_compact_terms)
+# 2100 atoms, each of them in a clause
+set(many_atoms_clauses "first_atom(0) -> first_atom_0")
+foreach(index RANGE 1 2099)
+    string(APPEND many_atoms_clauses "$<SEMICOLON>\nfirst_atom(${index}) -> first_atom_${index}")
+endforeach()
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/test_many_atoms_data.hrl CONTENT "${many_atoms_clauses}.\n")
+compile_erlang(test_many_atoms DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/test_many_atoms_data.hrl)
 compile_erlang(test_extended_operand)
 compile_assembler(test_extended_operand_asm)
 compile_erlang(test_has_map_fields)
@@ -1311,6 +1318,7 @@ set(erlang_test_beams
     test_is_not_equal.beam
     test_is_not_equal_asm.beam
     test_compact_terms.beam
+    test_many_atoms.beam
     test_extended_operand.beam
     test_extended_operand_asm.beam
     test_has_map_fields.beam
