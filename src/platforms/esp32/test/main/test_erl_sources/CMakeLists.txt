@@ -38,22 +38,52 @@ else()
     set(AVM_DISABLE_JIT ON)
 endif()
 
+include(BuildErlang)
 include(ExternalProject)
+
+set(host_atomvm_build_dir ${CMAKE_CURRENT_BINARY_DIR}/HostAtomVM-prefix/src/HostAtomVM-build)
 if(NOT AVM_DISABLE_JIT)
     # AVM_ENABLE_PRECOMPILED is needed for esp32boot-${arch}.avm (AOT-compiled
     # estdlib/eavmlib/avm_esp32) which the JIT-precompiled tests rely on for
     # estdlib NIFs in AVM_NO_EMU mode.
     set(host_atomvm_cmake_args "-DAVM_ENABLE_PRECOMPILED=ON")
     set(host_atomvm_extra_targets "--target=jit" "--target=esp32boot")
+    # HostAtomVM is built without DWARF, the default
+    set(AVM_DISABLE_JIT_DWARF ON)
+    get_jit_compiler_modules(jit_compiler_modules ${AVM_JIT_TARGET_ARCH} ${host_atomvm_build_dir}/libs/jit/src/beams)
+    # In AVM_NO_EMU mode (JIT-only) tests need AOT-compiled estdlib/eavmlib/avm_esp32
+    # to resolve calls like erlang:md5/1 (which is an estdlib wrapper around crypto:hash/2).
+    # esp32boot-${arch}.avm packages exactly those, AOT-compiled for the target arch.
+    # jit-${arch}.avm is the AOT-compiled JIT compiler itself (jit, jit_${arch},
+    # jit_${arch}_asm, jit_stream_flash, ...): code_server needs it on-device to
+    # runtime-JIT plain BEAM modules such as test_jit_runtime_guarded.
+    if(IDF_TARGET STREQUAL "esp32")
+        # The original esp32 (lx6) skips test_jit_runtime -- its legacy flash
+        # MMU cannot read data through the IROM window -- so the AOT JIT
+        # compiler is 2.2MB of dead weight there, and the embedded pack lives
+        # in the app's DROM window, which that chip caps at 4MB.
+        set(atomvmlib_avm
+            "${host_atomvm_build_dir}/libs/esp32boot/esp32boot-${AVM_JIT_TARGET_ARCH}.avm")
+    else()
+        set(atomvmlib_avm
+            "${host_atomvm_build_dir}/libs/esp32boot/esp32boot-${AVM_JIT_TARGET_ARCH}.avm"
+            "${host_atomvm_build_dir}/libs/jit/src/jit-${AVM_JIT_TARGET_ARCH}.avm")
+    endif()
 else()
     set(host_atomvm_cmake_args "")
     set(host_atomvm_extra_targets "")
+    set(jit_compiler_modules "")
+    set(atomvmlib_avm "${host_atomvm_build_dir}/libs/atomvmlib-esp32.avm")
 endif()
+# The sources of HostAtomVM are in this repository, so its build always runs, to find what
+# has changed. What is made here from its files depends on them, not only on the target.
 ExternalProject_Add(HostAtomVM
     SOURCE_DIR ../../../../../../../../
     CMAKE_ARGS ${host_atomvm_cmake_args}
     INSTALL_COMMAND cmake -E echo "Skipping install step."
     BUILD_COMMAND cmake --build . --target=atomvmlib-esp32 ${host_atomvm_extra_targets} --target=PackBEAM
+    BUILD_ALWAYS ON
+    BUILD_BYPRODUCTS ${jit_compiler_modules} ${atomvmlib_avm}
 )
 
 macro(jit_precompile module_name)
@@ -62,7 +92,7 @@ macro(jit_precompile module_name)
             OUTPUT ${AVM_JIT_TARGET_ARCH}/${module_name}.beam
             COMMAND mkdir -p ${AVM_JIT_TARGET_ARCH}
                 && erl -pa HostAtomVM-prefix/src/HostAtomVM-build/libs/jit/src/beams/ -noshell -s jit_precompile -s init stop -- ${AVM_JIT_TARGET_ARCH} ${AVM_JIT_TARGET_ARCH}/ ${module_name}.beam
-            DEPENDS ${module_name}.beam HostAtomVM
+            DEPENDS ${module_name}.beam HostAtomVM ${jit_compiler_modules}
             COMMENT "Compiling ${module_name}.beam to ${AVM_JIT_TARGET_ARCH}"
             VERBATIM
         )
@@ -182,28 +212,9 @@ if(NOT AVM_DISABLE_JIT)
     set(erlang_test_beams_depends
         ${erlang_test_beams}
         ${erlang_test_beams_${AVM_JIT_TARGET_ARCH}})
-    # In AVM_NO_EMU mode (JIT-only) tests need AOT-compiled estdlib/eavmlib/avm_esp32
-    # to resolve calls like erlang:md5/1 (which is an estdlib wrapper around crypto:hash/2).
-    # esp32boot-${arch}.avm packages exactly those, AOT-compiled for the target arch.
-    # jit-${arch}.avm is the AOT-compiled JIT compiler itself (jit, jit_${arch},
-    # jit_${arch}_asm, jit_stream_flash, ...): code_server needs it on-device to
-    # runtime-JIT plain BEAM modules such as test_jit_runtime_guarded.
-    if(IDF_TARGET STREQUAL "esp32")
-        # The original esp32 (lx6) skips test_jit_runtime -- its legacy flash
-        # MMU cannot read data through the IROM window -- so the AOT JIT
-        # compiler is 2.2MB of dead weight there, and the embedded pack lives
-        # in the app's DROM window, which that chip caps at 4MB.
-        set(atomvmlib_avm
-            "HostAtomVM-prefix/src/HostAtomVM-build/libs/esp32boot/esp32boot-${AVM_JIT_TARGET_ARCH}.avm")
-    else()
-        set(atomvmlib_avm
-            "HostAtomVM-prefix/src/HostAtomVM-build/libs/esp32boot/esp32boot-${AVM_JIT_TARGET_ARCH}.avm"
-            "HostAtomVM-prefix/src/HostAtomVM-build/libs/jit/src/jit-${AVM_JIT_TARGET_ARCH}.avm")
-    endif()
 else()
     set(erlang_test_beams_to_package ${erlang_test_beams})
     set(erlang_test_beams_depends ${erlang_test_beams})
-    set(atomvmlib_avm "HostAtomVM-prefix/src/HostAtomVM-build/libs/atomvmlib-esp32.avm")
 endif()
 
 add_custom_command(
@@ -213,6 +224,7 @@ add_custom_command(
         ${erlang_test_beams_to_package}
     DEPENDS
         HostAtomVM
+        ${atomvmlib_avm}
         ${erlang_test_beams_depends}
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
     VERBATIM

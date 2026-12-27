@@ -18,11 +18,14 @@
 # SPDX-License-Identifier: Apache-2.0 OR LGPL-2.1-or-later
 #
 
+set(JIT_COMPILER_SOURCES_DIR ${CMAKE_CURRENT_LIST_DIR}/../libs/jit/src)
+
 # Set out_var to the compiled modules of the compiler (libs/jit/src) that native code for
 # arch_variant depends on. These are all the modules, for new ones to be there without a
 # change here, except:
 # - the backends of other architectures;
 # - what is only for code compiled at run time, or not used in this configuration.
+# They are those of this build, or in the directory given as a third argument.
 function(get_jit_compiler_modules out_var arch_variant)
     set(backends aarch64 arm32 armv6m armv7m riscv32 riscv64 wasm32 x86_64 xtensa)
     string(REGEX REPLACE "\\+.*$" "" arch "${arch_variant}")
@@ -36,6 +39,11 @@ function(get_jit_compiler_modules out_var arch_variant)
         list(APPEND used_backends riscv32)
     endif()
 
+    set(beams_dir ${CMAKE_BINARY_DIR}/libs/jit/src/beams)
+    if(ARGC GREATER 2)
+        set(beams_dir ${ARGV2})
+    endif()
+
     # jit.beam depends on jit_dwarf_pt
     set(unused_modules jit_dwarf_pt jit_stream_flash jit_stream_mmap)
     if(AVM_DISABLE_JIT_DWARF)
@@ -43,7 +51,7 @@ function(get_jit_compiler_modules out_var arch_variant)
     endif()
 
     set(modules "")
-    file(GLOB sources CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/libs/jit/src/*.erl)
+    file(GLOB sources CONFIGURE_DEPENDS ${JIT_COMPILER_SOURCES_DIR}/*.erl)
     foreach(source IN LISTS sources)
         get_filename_component(module ${source} NAME_WE)
         string(REGEX REPLACE "^jit_(.*)$" "\\1" backend "${module}")
@@ -54,7 +62,7 @@ function(get_jit_compiler_modules out_var arch_variant)
         if(backend IN_LIST backends AND NOT backend IN_LIST used_backends)
             continue()
         endif()
-        list(APPEND modules ${CMAKE_BINARY_DIR}/libs/jit/src/beams/${module}.beam)
+        list(APPEND modules ${beams_dir}/${module}.beam)
     endforeach()
     set(${out_var} ${modules} PARENT_SCOPE)
 endfunction()

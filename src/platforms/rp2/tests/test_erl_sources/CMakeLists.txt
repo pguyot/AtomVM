@@ -18,19 +18,30 @@
 # SPDX-License-Identifier: Apache-2.0 OR LGPL-2.1-or-later
 #
 
+include(BuildErlang)
 include(ExternalProject)
+
+set(host_atomvm_build_dir ${CMAKE_CURRENT_BINARY_DIR}/HostAtomVM-prefix/src/HostAtomVM-build)
 if(NOT AVM_DISABLE_JIT)
 set(host_atomvm_jit_target "--target=jit")
-set(atomvlib_name "atomvmlib-rp2-${AVM_JIT_TARGET_ARCH}.avm")
+set(atomvmlib_avm "${host_atomvm_build_dir}/libs/atomvmlib-rp2-${AVM_JIT_TARGET_ARCH}.avm")
+# HostAtomVM is built without DWARF, the default
+set(AVM_DISABLE_JIT_DWARF ON)
+get_jit_compiler_modules(jit_compiler_modules ${AVM_JIT_TARGET_ARCH} ${host_atomvm_build_dir}/libs/jit/src/beams)
 else()
 set(host_atomvm_jit_target "")
-set(atomvlib_name "atomvmlib-rp2.avm")
+set(atomvmlib_avm "${host_atomvm_build_dir}/libs/atomvmlib-rp2.avm")
+set(jit_compiler_modules "")
 endif()
+# The sources of HostAtomVM are in this repository, so its build always runs, to find what
+# has changed. What is made here from its files depends on them, not only on the target.
 ExternalProject_Add(HostAtomVM
     SOURCE_DIR ../../../../../../
     INSTALL_COMMAND cmake -E echo "Skipping install step."
     CMAKE_ARGS -DAVM_DISABLE_JIT=${AVM_DISABLE_JIT}
     BUILD_COMMAND cmake --build . --target=atomvmlib-rp2 ${host_atomvm_jit_target} --target=PackBEAM --target=UF2Tool
+    BUILD_ALWAYS ON
+    BUILD_BYPRODUCTS ${jit_compiler_modules} ${atomvmlib_avm}
 )
 
 macro(jit_precompile module_name)
@@ -39,7 +50,7 @@ macro(jit_precompile module_name)
             OUTPUT ${AVM_JIT_TARGET_ARCH}/${module_name}.beam
             COMMAND mkdir -p ${AVM_JIT_TARGET_ARCH}
                 && erl -pa HostAtomVM-prefix/src/HostAtomVM-build/libs/jit/src/beams/ -noshell -s jit_precompile -s init stop -- ${AVM_JIT_TARGET_ARCH} ${AVM_JIT_TARGET_ARCH}/ ${module_name}.beam
-            DEPENDS ${module_name}.beam HostAtomVM
+            DEPENDS ${module_name}.beam HostAtomVM ${jit_compiler_modules}
             COMMENT "Compiling ${module_name}.beam to ${AVM_JIT_TARGET_ARCH}"
             VERBATIM
         )
@@ -78,10 +89,11 @@ endif()
 add_custom_command(
     OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/rp2_test_modules.avm"
     COMMAND HostAtomVM-prefix/src/HostAtomVM-build/tools/packbeam/packbeam create rp2_test_modules.avm
-        HostAtomVM-prefix/src/HostAtomVM-build/libs/${atomvlib_name}
+        ${atomvmlib_avm}
         ${erlang_test_beams}
     DEPENDS
         HostAtomVM
+        ${atomvmlib_avm}
         ${erlang_test_beams}
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
     VERBATIM
