@@ -36,7 +36,7 @@
     take_deferred_raises/1,
     take_deferred_stubs/1,
     add_deferred_stub/2,
-    compare_stub_call/3,
+    jump_to_label_if_terms/3,
     reset_regs_fresh/1,
     debugger/1,
     used_regs/1,
@@ -357,10 +357,14 @@
 
 %% Condition codes, that are the lowest bits of the opcodes of conditional jumps. Two
 %% opposite ones only differ by one bit.
+-define(CC_B, 16#2).
 -define(CC_AE, 16#3).
 -define(CC_Z, 16#4).
 -define(CC_NZ, 16#5).
 -define(CC_L, 16#C).
+-define(CC_GE, 16#D).
+-define(CC_LE, 16#E).
+-define(CC_G, 16#F).
 -define(OPPOSITE_CC(CC), (CC bxor 1)).
 
 %% The operand of a condition is a VM register: see can_test_in_memory/1
@@ -687,47 +691,78 @@ call_to_label(
     Branches1 = maps:update_with(Label, fun(L) -> [BrEntry | L] end, [BrEntry], Branches),
     State#state{stream = Stream1, branches = Branches1}.
 
-%% @private Assemble a stub body with local labels. Unlike a fixed-width ISA,
-%% x86-64 branch displacements depend on the sizes of everything in between, so
-%% the body is described as a list of items and the labels are resolved in two
-%% passes. Every branch uses the 32-bit form so the sizes are known up front and
-%% one sizing pass suffices; the few wasted bytes are paid once per module, not
-%% per call site.
-%%
-%% Items: a binary (emitted verbatim), {label, Name}, {jcc, Fun, Name} where
-%% Fun is one of the jit_x86_64_asm rel32 conditional jumps, or {jmp, Name}.
+%% @private Assemble a stub body with local labels. The body is a list of items: a binary
+%% (emitted verbatim), {label, Name}, {jcc, CC, Name} where CC is a condition code
+%% (?CC_*), or {jmp, Name}. Jumps have the short form if they reach their label with it.
 -spec stub_assemble([binary() | tuple()]) -> binary().
 stub_assemble(Items) ->
-    Labels = stub_scan(Items, 0, #{}),
-    stub_emit(Items, 0, Labels, []).
+    stub_layout([
+        case Item of
+            {jcc, CC, Name} -> {short, CC, Name};
+            {jmp, Name} -> {short, jmp, Name};
+            _ -> Item
+        end
+     || Item <- Items
+    ]).
 
-stub_scan([], _Offset, Labels) ->
-    Labels;
-stub_scan([{label, Name} | Rest], Offset, Labels) ->
-    stub_scan(Rest, Offset, Labels#{Name => Offset});
-stub_scan([Item | Rest], Offset, Labels) ->
-    stub_scan(Rest, Offset + stub_item_size(Item), Labels).
+%% Every jump is a short one at first. This makes longer those that do not reach their
+%% label, until all do.
+stub_layout(Items0) ->
+    {_, Labels} = lists:foldl(
+        fun
+            ({label, Name}, {Offset, Acc}) -> {Offset, Acc#{Name => Offset}};
+            (Item, {Offset, Acc}) -> {Offset + stub_item_size(Item), Acc}
+        end,
+        {0, #{}},
+        Items0
+    ),
+    {Items1, _} = lists:mapfoldl(
+        fun(Item, Offset) ->
+            {stub_lengthen(Item, Offset, Labels), Offset + stub_item_size(Item)}
+        end,
+        0,
+        Items0
+    ),
+    case Items1 of
+        Items0 -> stub_emit(Items0, 0, Labels, []);
+        _ -> stub_layout(Items1)
+    end.
 
 stub_item_size(Bin) when is_binary(Bin) -> byte_size(Bin);
-%% 0F 8x rel32
-stub_item_size({jcc, _, _}) -> 6;
-%% E9 rel32
-stub_item_size({jmp, _}) -> 5.
+stub_item_size({label, _}) -> 0;
+stub_item_size({short, _, _}) -> 2;
+stub_item_size({long, jmp, _}) -> 5;
+stub_item_size({long, _, _}) -> 6.
+
+stub_lengthen({short, Jump, Name} = Item, Offset, Labels) ->
+    case maps:get(Name, Labels) - Offset of
+        Distance when Distance >= -126, Distance =< 129 -> Item;
+        _ -> {long, Jump, Name}
+    end;
+stub_lengthen(Item, _Offset, _Labels) ->
+    Item.
 
 stub_emit([], _Offset, _Labels, Acc) ->
     iolist_to_binary(lists:reverse(Acc));
-stub_emit([{label, _} | Rest], Offset, Labels, Acc) ->
-    stub_emit(Rest, Offset, Labels, Acc);
-stub_emit([{jcc, Fun, Name} | Rest], Offset, Labels, Acc) ->
-    #{Name := Target} = Labels,
-    {_RelocOffset, Bin} = Fun(Target - Offset),
-    stub_emit(Rest, Offset + 6, Labels, [Bin | Acc]);
-stub_emit([{jmp, Name} | Rest], Offset, Labels, Acc) ->
-    #{Name := Target} = Labels,
-    {_RelocOffset, Bin} = jit_x86_64_asm:jmp_rel32(Target - Offset),
-    stub_emit(Rest, Offset + 5, Labels, [Bin | Acc]);
-stub_emit([Bin | Rest], Offset, Labels, Acc) when is_binary(Bin) ->
-    stub_emit(Rest, Offset + byte_size(Bin), Labels, [Bin | Acc]).
+stub_emit([Item | Rest], Offset, Labels, Acc) ->
+    Bin =
+        case Item of
+            {label, _} ->
+                <<>>;
+            {short, jmp, Name} ->
+                jit_x86_64_asm:jmp(maps:get(Name, Labels) - Offset);
+            {short, CC, Name} ->
+                jit_x86_64_asm:jcc(CC, maps:get(Name, Labels) - Offset);
+            {long, jmp, Name} ->
+                {_, Jmp} = jit_x86_64_asm:jmp_rel32(maps:get(Name, Labels) - Offset),
+                Jmp;
+            {long, CC, Name} ->
+                {_, Jcc} = jit_x86_64_asm:jcc_rel32(CC, maps:get(Name, Labels) - Offset),
+                Jcc;
+            _ ->
+                Item
+        end,
+    stub_emit(Rest, Offset + stub_item_size(Item), Labels, [Bin | Acc]).
 
 %%-----------------------------------------------------------------------------
 %% @doc Record a deferred (outlined) raise. The raise site has already branched
@@ -744,258 +779,318 @@ add_deferred_raise(#state{deferred_raises = DR} = State, StubRef, SiteOffset, Pr
     State#state{deferred_raises = [{StubRef, SiteOffset, Prim, ExtraArgs} | DR]}.
 
 %% @private
+move_immediate(0, Reg) -> jit_x86_64_asm:xorl(Reg, Reg);
+move_immediate(Imm, Reg) when ?IS_UINT32_T(Imm) -> jit_x86_64_asm:movl(Imm, Reg);
+move_immediate(Imm, Reg) when ?IS_SINT32_T(Imm) -> jit_x86_64_asm:movq(Imm, Reg);
+move_immediate(Imm, Reg) -> jit_x86_64_asm:movabsq(Imm, Reg).
+
+%% @private
 move_reg_if_different(Reg, Reg) -> <<>>;
 move_reg_if_different(From, To) -> jit_x86_64_asm:movq(From, To).
 
 %%-----------------------------------------------------------------------------
-%% @doc Factorized term-order resolution: call the per-module compare stub.
-%% ABI: in rax = left term, rcx = right term; out rcx = status, either a
-%% TermCompareResult (?TERM_EQUALS / ?TERM_LESS_THAN / ?TERM_GREATER_THAN) or 0
-%% when the stub could not decide and the site must call the C comparator.
-%% Both operands stay live in their own registers (the site still needs them
-%% for the fallback), which the stub guarantees by preserving everything except
-%% rax/rcx.
+%% @doc Compare two terms of any type, as term_compare() does, and jump to a label
+%% depending on the result.
 %%
-%% x86-64 has no register outside the allocatable pool to use as the ABI
-%% (aarch64 has ip0/ip1), so rax/rcx are saved around the call whenever they
-%% currently hold something live, and the result is moved out before those saves
-%% are restored. Pushing the arguments and popping them into rax/rcx sidesteps
-%% every aliasing case between the sources and the ABI pair.
+%% Two small integers are compared here: both have the same tag, in the lowest bits, so
+%% the order of the words is the one of the integers. One test is for both tags. For all
+%% other terms, this calls the code of term_comparison_stub/2, that gives its result in
+%% the flags as cmp does. So the same jump is after both.
+%%
+%% One operand has to be in a register, rdi for the call, and the other one is read where
+%% it is. They are exchanged when this saves a move, with the opposite order.
+%%
+%% The call only changes rcx, rdx and r8: other registers still have the VM registers
+%% they had.
 %% @end
+%% @param StateP current backend state
+%% @param Comparison the two terms and the comparison that jumps when it holds
+%% @param Label label to jump to
+%% @return Updated backend state, where the native registers of the operands are free
 %%-----------------------------------------------------------------------------
--spec compare_stub_call(state(), x86_64_register(), x86_64_register()) ->
-    {state(), x86_64_register()}.
-compare_stub_call(#state{} = State0, LeftReg, RightReg) ->
-    {State1, Ref} = stub_ref(State0, term_compare_order, fun emit_compare_stub_body/1),
-    #state{stream_module = StreamModule, stream = Stream1, regs = Regs1} = State1,
-    Used = jit_regs:used_regs(Regs1),
-    Saved = [R || R <- [rax, rcx], Used band reg_bit(R) =/= 0],
-    Pre = [
-        [jit_x86_64_asm:pushq(R) || R <- Saved],
-        jit_x86_64_asm:pushq(LeftReg),
-        jit_x86_64_asm:pushq(RightReg),
-        jit_x86_64_asm:popq(rcx),
-        jit_x86_64_asm:popq(rax)
-    ],
-    Stream2 = StreamModule:append(Stream1, iolist_to_binary(Pre)),
-    State2 = call_to_label(State1#state{stream = Stream2}, Ref),
-    #state{stream = Stream3, regs = Regs3} = State2,
-    %% The status is copied into an allocated register: the generic condition
-    %% machinery keeps it live across both arms of an if_else_block.
-    StatusReg = first_avail(jit_regs:available_regs(Regs3)),
-    Post = [
-        move_reg_if_different(rcx, StatusReg),
-        [jit_x86_64_asm:popq(R) || R <- lists:reverse(Saved)]
-    ],
-    Stream4 = StreamModule:append(Stream3, iolist_to_binary(Post)),
-    Regs4 = lists:foldl(
-        fun(R, Acc) -> jit_regs:invalidate_reg(Acc, R) end,
-        Regs3,
-        [rax, rcx, StatusReg]
+-spec jump_to_label_if_terms(
+    state(), {value(), '<' | '>=' | '==' | '!=', value()}, integer() | reference()
+) -> state().
+jump_to_label_if_terms(StateP, {Left, Op, Right}, Label) ->
+    {CC, Key, StubFun} =
+        case Op of
+            '<' -> {?CC_L, term_order, fun term_order_stub/1};
+            '>=' -> {?CC_GE, term_order, fun term_order_stub/1};
+            '==' -> {?CC_Z, term_equality, fun term_equality_stub/1};
+            '!=' -> {?CC_NZ, term_equality, fun term_equality_stub/1}
+        end,
+    %% The comparison can fail: the exception finds the stores to VM registers
+    State0 = pending_clear_all(StateP),
+    {State1, LeftOperand} = comparison_operand(State0, Left),
+    {State2, RightOperand} = comparison_operand(State1, Right),
+    {First, FirstOperand, Second, JumpCC} =
+        case exchange_operands(LeftOperand, RightOperand) of
+            true -> {Right, RightOperand, LeftOperand, opposite_order_cc(CC)};
+            false -> {Left, LeftOperand, RightOperand, CC}
+        end,
+    {State3, Reg} = comparison_register(State2, First, FirstOperand),
+    #state{stream_module = StreamModule, stream = Stream3, regs = Regs3} = State3,
+    Operands = [R || R <- [Reg, Second], is_atom(R)],
+    %% Nothing else than the operands is in use: the call would change it
+    0 =
+        jit_regs:used_regs(Regs3) band
+            (bnot jit_regs:regs_to_mask(Operands, fun reg_bit/1)),
+    Temp = hd([rcx, rdx, r8] -- Operands),
+    {Test, Compare} = compare_small_integers(Reg, Second, Temp),
+    Moves = <<
+        (move_reg_if_different(Reg, rdi))/binary, (move_operand_if_different(Second, rsi))/binary
+    >>,
+    CallSize = 5,
+    {Before, After} =
+        case Test of
+            <<>> ->
+                {<<>>, <<>>};
+            _ ->
+                Jmp = jit_x86_64_asm:jmp(2 + byte_size(Compare)),
+                SkipSize = byte_size(Moves) + CallSize + byte_size(Jmp),
+                {
+                    <<Test/binary, (jit_x86_64_asm:jcc(?CC_Z, 2 + SkipSize))/binary>>,
+                    <<Jmp/binary, Compare/binary>>
+                }
+        end,
+    {State4, Stub} = stub_ref(
+        State3#state{stream = StreamModule:append(Stream3, <<Before/binary, Moves/binary>>)},
+        Key,
+        StubFun
     ),
-    Regs5 = jit_regs:alloc_reg(Regs4, reg_bit(StatusReg)),
-    {State2#state{stream = Stream4, regs = Regs5}, StatusReg}.
+    State5 = append_code(call_to_label(State4, Stub), After),
+    Changed =
+        [rcx, rdx, r8] ++ [rdi || Reg =/= rdi] ++ [rsi || Second =/= rsi],
+    Regs5 = lists:foldl(
+        fun(R, Acc) -> jit_regs:invalidate_reg(Acc, R) end, State5#state.regs, Changed
+    ),
+    State6 = lists:foldl(
+        fun(R, Acc) -> if_block_free_reg({free, R}, Acc) end, State5#state{regs = Regs5}, Operands
+    ),
+    append_jcc_to_label(State6, <<>>, JumpCC, Label).
 
-%% @private The term-order resolution body. See compare_stub_call/3 for the
-%% ABI. Iterative only (no stack): list tails loop back to the top, list heads
-%% and tuple elements resolve as scalars or give up. Everything it decides is
-%% decided soundly for TERM_COMPARE_NO_OPTS, _EXACT and _EQUAL_ONLY alike:
-%%   - identical words are equal under every mode;
-%%   - two (unequal) small integers order by signed tagged compare;
-%%   - number ranks below every other type, and every immediate type ranks
-%%     below list, so small-int vs other-immediate and immediate vs list decide
-%%     on type alone (boxed operands never decide by type: a boxed float/bignum
-%%     is a number, a boxed binary ranks above list);
-%%   - tuples order by arity first, then leftmost unequal element pair;
-%%   - list order is decided by the leftmost unequal head pair, or by the tails
-%%     (nil is an immediate, so exhausted/improper tails fall out of the loop
-%%     into the scalar rules above);
-%%   - two atoms order by their cached 8-byte name sort_key (ctx->global
-%%     ->atom_table->index_to_node[idx]->sort_key, read directly -- see
-%%     ?GLOBAL_ATOM_TABLE et al.), matching atom_table_cmp_using_atom_index's
-%%     fast path; a sort_key tie (shared 8-byte name prefix) is rare and
-%%     reports unresolved so the C comparator's memcmp fallback decides.
-%% Undecidable pairs (anything boxed-vs-scalar, non-tuple boxes, pids, ports,
-%% references, funs) report 0 and the site calls the C comparator.
+%% @private
+%% Where the operand of a comparison is: a register, memory or an integer
+comparison_operand(State, Value) when is_integer(Value) ->
+    {State, Value};
+comparison_operand(State, {Kind, _} = VMReg) when ?IS_VM_REG(Kind) ->
+    memory_operand(State, VMReg);
+comparison_operand(State, Value) ->
+    move_to_native_register(State, Value).
+
+%% @private
+%% The first operand of the comparison is loaded to rdi if it is not in a register, and
+%% the second one can be anything but rdi, that the first one takes for the call.
+exchange_operands(rdi, _) -> false;
+exchange_operands(_, rdi) -> true;
+exchange_operands(Left, Right) when is_integer(Left) -> not is_integer(Right);
+exchange_operands({_, _}, Right) -> is_atom(Right);
+exchange_operands(_, _) -> false.
+
+%% @private
+%% The jump that A op B needs, when the flags are those of the comparison of B with A
+opposite_order_cc(?CC_L) -> ?CC_G;
+opposite_order_cc(?CC_GE) -> ?CC_LE;
+opposite_order_cc(CC) when CC =:= ?CC_Z; CC =:= ?CC_NZ -> CC.
+
+%% @private
+comparison_register(State, _Value, Reg) when is_atom(Reg) ->
+    {State, Reg};
+comparison_register(State, Value, Operand) ->
+    #state{regs = Regs0} = State1 = append_code(State, move_operand_if_different(Operand, rdi)),
+    Contents = jit_regs:value_to_contents(Value, ?MAX_REG),
+    {State1#state{regs = jit_regs:set_contents(Regs0, rdi, Contents)}, rdi}.
+
+%% @private
+move_operand_if_different(Imm, Reg) when is_integer(Imm) -> move_immediate(Imm, Reg);
+move_operand_if_different({_, _} = Operand, Reg) -> jit_x86_64_asm:movq(Operand, Reg);
+move_operand_if_different(From, To) -> move_reg_if_different(From, To).
+
+%% @private
+%% The test that two terms are small integers, which sets the zero flag if they are, and
+%% their comparison. There is no test if the second one is known not to be one.
+compare_small_integers(Reg, Imm, Temp) when is_integer(Imm) ->
+    case Imm band ?TERM_IMMED_TAG_MASK of
+        ?TERM_INTEGER_TAG ->
+            Test = <<
+                (jit_x86_64_asm:leaq({1, Reg}, Temp))/binary,
+                (jit_x86_64_asm:testb(?TERM_IMMED_TAG_MASK, Temp))/binary
+            >>,
+            Compare =
+                if
+                    ?IS_SINT32_T(Imm) ->
+                        jit_x86_64_asm:cmpq(Imm, Reg);
+                    true ->
+                        <<
+                            (move_immediate(Imm, Temp))/binary,
+                            (jit_x86_64_asm:cmpq(Temp, Reg))/binary
+                        >>
+                end,
+            {Test, Compare};
+        _ ->
+            {<<>>, <<>>}
+    end;
+compare_small_integers(Reg, Operand, Temp) ->
+    {both_small_integers(Reg, Operand, Temp), jit_x86_64_asm:cmpq(Operand, Reg)}.
+
+%% @private
+%% All bits of the tag of small integers are set. So they are in the conjunction of two
+%% terms if both are small integers, and only then, and adding one clears them all.
+both_small_integers(Reg, Operand, Temp) ->
+    ?TERM_IMMED_TAG_MASK = ?TERM_INTEGER_TAG,
+    <<
+        (jit_x86_64_asm:movl(Reg, Temp))/binary,
+        (jit_x86_64_asm:andl(Operand, Temp))/binary,
+        (jit_x86_64_asm:incl(Temp))/binary,
+        (jit_x86_64_asm:testb(?TERM_INTEGER_TAG, Temp))/binary
+    >>.
+
+%% @private
+term_order_stub(State) -> term_comparison_stub(State, ?TERM_COMPARE_NO_OPTS).
+
+%% @private
+term_equality_stub(State) -> term_comparison_stub(State, ?TERM_COMPARE_EQUAL_ONLY).
+
+%% @private
+%% Compare the terms in rdi and rsi and return with the flags of cmp, for signed
+%% integers, whatever the terms are: "less" if the term in rdi is before the other one in
+%% the order of terms. If Opts is ?TERM_COMPARE_EQUAL_ONLY, only the zero flag matters.
 %%
-%% Register plan: rax = left cursor, rcx = right cursor (status at exit);
-%% rdx/rsi = box pointers, reused in the atom tail as left/right working
-%% registers (index -> node -> sort_key); rdi/r8 = primary tags -> headers/
-%% arity -> scan end / list tails; r9/r10 = scalar pair under test.
-%% rdx/rsi/rdi/r8/r9/r10 are saved.
--spec emit_compare_stub_body(state()) -> state().
-emit_compare_stub_body(#state{stream_module = StreamModule, stream = Stream0} = State0) ->
-    Scratch = [rdx, rsi, rdi, r8, r9, r10],
-    Body = stub_assemble(
-        lists:flatten([
-            [jit_x86_64_asm:pushq(R) || R <- Scratch],
-            {label, top},
-            %% identity, then dispatch on the primary tags
-            jit_x86_64_asm:cmpq(rax, rcx),
-            {jcc, fun jit_x86_64_asm:jz_rel32/1, v_equals},
-            jit_x86_64_asm:movq(rax, rdi),
-            jit_x86_64_asm:andq(?TERM_PRIMARY_MASK, rdi),
-            jit_x86_64_asm:movq(rcx, r8),
-            jit_x86_64_asm:andq(?TERM_PRIMARY_MASK, r8),
-            jit_x86_64_asm:cmpq(?TERM_PRIMARY_LIST, rdi),
-            {jcc, fun jit_x86_64_asm:jz_rel32/1, left_list},
-            jit_x86_64_asm:cmpq(?TERM_PRIMARY_BOXED, rdi),
-            {jcc, fun jit_x86_64_asm:jz_rel32/1, both_boxed},
-            %% left is immediate: below any list, undecided vs boxed, and two
-            %% immediates resolve as a scalar pair
-            jit_x86_64_asm:cmpq(?TERM_PRIMARY_LIST, r8),
-            {jcc, fun jit_x86_64_asm:jz_rel32/1, v_less},
-            jit_x86_64_asm:cmpq(?TERM_PRIMARY_BOXED, r8),
-            {jcc, fun jit_x86_64_asm:jz_rel32/1, v_undecided},
-            jit_x86_64_asm:movq(rax, r9),
-            jit_x86_64_asm:movq(rcx, r10),
-            {jmp, scalar},
-            {label, left_list},
-            %% left is a list: above any immediate, undecided vs boxed
-            jit_x86_64_asm:cmpq(?TERM_PRIMARY_LIST, r8),
-            {jcc, fun jit_x86_64_asm:jz_rel32/1, both_lists},
-            jit_x86_64_asm:cmpq(?TERM_PRIMARY_IMMED, r8),
-            {jcc, fun jit_x86_64_asm:jz_rel32/1, v_greater},
-            {jmp, v_undecided},
-            {label, both_boxed},
-            %% both boxed: tuples order by arity, everything else undecided
-            jit_x86_64_asm:cmpq(?TERM_PRIMARY_BOXED, r8),
-            {jcc, fun jit_x86_64_asm:jnz_rel32/1, v_undecided},
-            jit_x86_64_asm:movq(rax, rdx),
-            jit_x86_64_asm:andq(?TERM_PRIMARY_CLEAR_MASK, rdx),
-            jit_x86_64_asm:movq({0, rdx}, rdi),
-            jit_x86_64_asm:movq(rdi, r10),
-            jit_x86_64_asm:andq(?TERM_BOXED_TAG_MASK, r10),
-            jit_x86_64_asm:cmpq(?TERM_BOXED_TUPLE, r10),
-            {jcc, fun jit_x86_64_asm:jnz_rel32/1, v_undecided},
-            jit_x86_64_asm:movq(rcx, rsi),
-            jit_x86_64_asm:andq(?TERM_PRIMARY_CLEAR_MASK, rsi),
-            jit_x86_64_asm:movq({0, rsi}, r8),
-            jit_x86_64_asm:movq(r8, r10),
-            jit_x86_64_asm:andq(?TERM_BOXED_TAG_MASK, r10),
-            jit_x86_64_asm:cmpq(?TERM_BOXED_TUPLE, r10),
-            {jcc, fun jit_x86_64_asm:jnz_rel32/1, v_undecided},
-            jit_x86_64_asm:shrq(6, rdi),
-            jit_x86_64_asm:shrq(6, r8),
-            %% arities are unsigned; above decides, otherwise a non-zero
-            %% remainder means below and equality falls into the element scan
-            jit_x86_64_asm:cmpq(r8, rdi),
-            {jcc, fun jit_x86_64_asm:ja_rel32/1, v_greater},
-            {jcc, fun jit_x86_64_asm:jnz_rel32/1, v_less},
-            %% equal arity: scan for the leftmost unequal element pair, with
-            %% rdi the address of the last element of the left tuple
-            jit_x86_64_asm:shlq(3, rdi),
-            jit_x86_64_asm:addq(rdx, rdi),
-            jit_x86_64_asm:addq(8, rdx),
-            jit_x86_64_asm:addq(8, rsi),
-            {label, tuple_loop},
-            jit_x86_64_asm:cmpq(rdi, rdx),
-            {jcc, fun jit_x86_64_asm:ja_rel32/1, v_equals},
-            jit_x86_64_asm:movq({0, rdx}, r9),
-            jit_x86_64_asm:addq(8, rdx),
-            jit_x86_64_asm:movq({0, rsi}, r10),
-            jit_x86_64_asm:addq(8, rsi),
-            jit_x86_64_asm:cmpq(r10, r9),
-            {jcc, fun jit_x86_64_asm:jz_rel32/1, tuple_loop},
-            {jmp, scalar},
-            {label, both_lists},
-            %% both lists: the leftmost unequal head pair decides as a scalar
-            %% pair; equal heads loop on the tails
-            jit_x86_64_asm:movq(rax, rdx),
-            jit_x86_64_asm:andq(?TERM_PRIMARY_CLEAR_MASK, rdx),
-            jit_x86_64_asm:movq(rcx, rsi),
-            jit_x86_64_asm:andq(?TERM_PRIMARY_CLEAR_MASK, rsi),
-            jit_x86_64_asm:movq({?LIST_TAIL_INDEX * 8, rdx}, rdi),
-            jit_x86_64_asm:movq({?LIST_HEAD_INDEX * 8, rdx}, r9),
-            jit_x86_64_asm:movq({?LIST_TAIL_INDEX * 8, rsi}, r8),
-            jit_x86_64_asm:movq({?LIST_HEAD_INDEX * 8, rsi}, r10),
-            jit_x86_64_asm:cmpq(r10, r9),
-            {jcc, fun jit_x86_64_asm:jnz_rel32/1, scalar},
-            jit_x86_64_asm:movq(rdi, rax),
-            jit_x86_64_asm:movq(r8, rcx),
-            {jmp, top},
-            {label, scalar},
-            %% an unequal pair in r9/r10: two small ints order by signed
-            %% compare, a small int against another immediate is below, two
-            %% atoms fall to the tail, anything else is undecided
-            jit_x86_64_asm:movq(r9, rdi),
-            jit_x86_64_asm:andq(r10, rdi),
-            jit_x86_64_asm:movq(rdi, r8),
-            jit_x86_64_asm:andq(?TERM_IMMED_TAG_MASK, r8),
-            jit_x86_64_asm:cmpq(?TERM_INTEGER_TAG, r8),
-            {jcc, fun jit_x86_64_asm:jz_rel32/1, both_small_ints},
-            jit_x86_64_asm:movq(rdi, r8),
-            jit_x86_64_asm:andq(?TERM_PRIMARY_MASK, r8),
-            jit_x86_64_asm:cmpq(?TERM_PRIMARY_IMMED, r8),
-            {jcc, fun jit_x86_64_asm:jnz_rel32/1, v_undecided},
-            jit_x86_64_asm:movq(r9, r8),
-            jit_x86_64_asm:andq(?TERM_IMMED_TAG_MASK, r8),
-            jit_x86_64_asm:cmpq(?TERM_INTEGER_TAG, r8),
-            {jcc, fun jit_x86_64_asm:jz_rel32/1, v_less},
-            jit_x86_64_asm:movq(r10, r8),
-            jit_x86_64_asm:andq(?TERM_IMMED_TAG_MASK, r8),
-            jit_x86_64_asm:cmpq(?TERM_INTEGER_TAG, r8),
-            {jcc, fun jit_x86_64_asm:jz_rel32/1, v_greater},
-            %% neither is a small int: only an atom pair goes any further
-            jit_x86_64_asm:movq(r9, r8),
-            jit_x86_64_asm:andq(?TERM_IMMED2_TAG_MASK, r8),
-            jit_x86_64_asm:cmpq(?TERM_IMMED2_ATOM, r8),
-            {jcc, fun jit_x86_64_asm:jnz_rel32/1, v_undecided},
-            {jmp, atom_tail},
-            {label, v_equals},
-            jit_x86_64_asm:movq(?TERM_EQUALS, rcx),
-            {jmp, epilogue},
-            {label, v_less},
-            jit_x86_64_asm:movq(?TERM_LESS_THAN, rcx),
-            {jmp, epilogue},
-            {label, v_greater},
-            jit_x86_64_asm:movq(?TERM_GREATER_THAN, rcx),
-            {jmp, epilogue},
-            {label, v_undecided},
-            jit_x86_64_asm:movq(0, rcx),
-            {label, epilogue},
-            [jit_x86_64_asm:popq(R) || R <- lists:reverse(Scratch)],
+%% This calls term_compare(), that knows the order of terms, but for these pairs:
+%% <ul>
+%% <li>the same word twice: the terms are equal, whatever they are, as this is also what
+%% term_compare() looks at first;</li>
+%% <li>two small integers;</li>
+%% <li>two atoms, that are different ones since the words are. Their order is the one of
+%% the first 8 bytes of their names, that the atom table has as an integer. If they are
+%% the same, term_compare() compares the names. The atom table can grow meanwhile, but
+%% this needs no lock, as atom_table_cmp_using_atom_index() that does the same: what
+%% it has about an atom is written before any term can have this atom, and does not
+%% change or move, and the arrays of pointers that were replaced are not freed. Each
+%% load depends on the previous one;</li>
+%% <li>two tuples of the same arity, if the first elements that are not the same word are
+%% two small integers or two atoms: all elements before them are equal, so the order of
+%% these two is the order of the tuples.</li>
+%% </ul>
+%% For all other pairs, term_compare() gets the two terms as they were, and not elements
+%% of them. The order of types is not the one of their tags, and an integer can be equal
+%% to a float, so nothing is decided here from two different tags.
+%%
+%% Nothing changes the flags between the instruction that sets them and ret. Only rcx,
+%% rdx and r8 change. The stack is aligned after the call that comes here.
+term_comparison_stub(State, Opts) ->
+    %% The code relies on these values
+    {0, 0} = {?TERM_BOXED_TUPLE, ?TERM_COMPARE_MEMORY_ALLOC_FAIL},
+    {1, 2, 4} = {?TERM_EQUALS, ?TERM_LESS_THAN, ?TERM_GREATER_THAN},
+    Header = -?TERM_PRIMARY_BOXED,
+    Saved = [rax, rdi, rsi, r9, r10, r11],
+    Pops = [jit_x86_64_asm:popq(Reg) || Reg <- lists:reverse(Saved)],
+    Items =
+        [
+            jit_x86_64_asm:cmpq(rsi, rdi),
+            {jcc, ?CC_Z, return},
+            %% Two boxed terms: bit 0 is only clear for them
+            jit_x86_64_asm:movl(rdi, rcx),
+            jit_x86_64_asm:orl(rsi, rcx),
+            jit_x86_64_asm:testb(1, rcx),
+            {jcc, ?CC_NZ, not_boxed},
+            %% Two tuples of the same arity, that have the same header
+            jit_x86_64_asm:movq({Header, rdi}, rcx),
+            jit_x86_64_asm:testb(?TERM_BOXED_TAG_MASK, rcx),
+            {jcc, ?CC_NZ, term_compare},
+            jit_x86_64_asm:cmpq({Header, rsi}, rcx),
+            {jcc, ?CC_NZ, term_compare},
+            %% The offset of the last element, as the arity is from bit 6
+            jit_x86_64_asm:shrq(3, rcx),
+            {jcc, ?CC_Z, empty_tuples},
+            jit_x86_64_asm:xorl(rdx, rdx),
+            {label, next_element},
+            jit_x86_64_asm:addq(?WORD_SIZE, rdx),
+            jit_x86_64_asm:movq({Header, rdi, rdx, 1}, r8),
+            jit_x86_64_asm:cmpq({Header, rsi, rdx, 1}, r8),
+            {jcc, ?CC_NZ, elements},
+            jit_x86_64_asm:cmpq(rcx, rdx),
+            {jcc, ?CC_NZ, next_element},
+            {label, return},
             jit_x86_64_asm:retq(),
-            {label, atom_tail},
-            %% Reached with r9/r10 confirmed TERM_PRIMARY_IMMED, not
-            %% TERM_INTEGER_TAG, and r9 confirmed an atom. Check r10 too, then
-            %% compare both atoms' cached sort_key, reached by the
-            %% address-dependency chain ctx -> global -> atom_table ->
-            %% index_to_node[idx] -> sort_key (same idiom, and same soundness
-            %% argument, as for any chain of plain loads: each
-            %% load's address depends on the previous load's value, and an
-            %% atom_index already held in a live term cannot have been
-            %% published more recently than whatever channel delivered that
-            %% term to this scheduler -- no acquire needed, and no count bound
-            %% check needed since the index is already known valid).
-            jit_x86_64_asm:movq(r10, r8),
-            jit_x86_64_asm:andq(?TERM_IMMED2_TAG_MASK, r8),
-            jit_x86_64_asm:cmpq(?TERM_IMMED2_ATOM, r8),
-            {jcc, fun jit_x86_64_asm:jnz_rel32/1, v_undecided},
-            jit_x86_64_asm:movq(r9, rdx),
-            jit_x86_64_asm:shrq(?TERM_IMMED2_TAG_SIZE, rdx),
-            jit_x86_64_asm:movq(r10, rsi),
-            jit_x86_64_asm:shrq(?TERM_IMMED2_TAG_SIZE, rsi),
-            jit_x86_64_asm:movq({0, ?CTX_REG}, rdi),
-            jit_x86_64_asm:movq({?GLOBAL_ATOM_TABLE, rdi}, rdi),
-            jit_x86_64_asm:movq({?ATOM_TABLE_INDEX_TO_NODE, rdi}, r8),
-            jit_x86_64_asm:movq({0, r8, rdx, 8}, rdx),
-            jit_x86_64_asm:movq({0, r8, rsi, 8}, rsi),
-            jit_x86_64_asm:movq({?HNODE_SORT_KEY, rdx}, rdx),
-            jit_x86_64_asm:movq({?HNODE_SORT_KEY, rsi}, rsi),
-            %% sort keys are unsigned; a tie is left to the C comparator
-            jit_x86_64_asm:cmpq(rsi, rdx),
-            {jcc, fun jit_x86_64_asm:jz_rel32/1, v_undecided},
-            {jcc, fun jit_x86_64_asm:ja_rel32/1, v_greater},
-            {jmp, v_less},
-            {label, both_small_ints},
-            %% tagged small integers compare as signed words
-            jit_x86_64_asm:cmpq(r10, r9),
-            {jcc, fun jit_x86_64_asm:jl_rel32/1, v_less},
-            {jmp, v_greater}
-        ])
-    ),
-    State0#state{stream = StreamModule:append(Stream0, Body)}.
+            {label, empty_tuples},
+            %% shr leaves the overflow flag undefined
+            jit_x86_64_asm:cmpq(rcx, rcx),
+            jit_x86_64_asm:retq(),
+            {label, elements},
+            jit_x86_64_asm:movq({Header, rsi, rdx, 1}, rcx),
+            both_small_integers(r8, rcx, rdx),
+            {jcc, ?CC_NZ, atoms},
+            jit_x86_64_asm:cmpq(rcx, r8),
+            jit_x86_64_asm:retq(),
+            {label, not_boxed},
+            jit_x86_64_asm:movq(rdi, r8),
+            jit_x86_64_asm:movq(rsi, rcx),
+            {label, atoms}
+            | compare_atoms(Opts)
+        ] ++
+            [
+                {label, term_compare},
+                [jit_x86_64_asm:pushq(Reg) || Reg <- Saved],
+                move_immediate(Opts, rdx),
+                jit_x86_64_asm:callq(?PRIMITIVE(?PRIM_TERM_COMPARE)),
+                jit_x86_64_asm:testl(rax, rax),
+                {jcc, ?CC_Z, failure},
+                %% ?TERM_LESS_THAN, ?TERM_EQUALS, ?TERM_GREATER_THAN to 1, 2, 7
+                jit_x86_64_asm:xorq(3, rax),
+                jit_x86_64_asm:cmpl(2, rax),
+                Pops,
+                jit_x86_64_asm:retq(),
+                {label, failure},
+                %% This does not return: the address that ret would go to is the site of the
+                %% error, for the first frame of the stack trace. See also
+                %% call_primitive_last/3
+                Pops,
+                jit_x86_64_asm:popq(rdi),
+                jit_x86_64_asm:movq(?HP_REG, ?HEAP_PTR),
+                jit_x86_64_asm:movq(?E_REG, ?Y_REGS),
+                jit_x86_64_asm:jmpq(?PRIMITIVE(?PRIM_HANDLE_ERROR))
+            ],
+    append_code(State, stub_assemble(lists:flatten(Items))).
+
+%% @private
+%% The part of term_comparison_stub/2 for the terms in r8 and rcx, that are not the same
+%% word, if both are atoms
+compare_atoms(Opts) ->
+    AreAtoms = [
+        [
+            jit_x86_64_asm:leaq({-?TERM_IMMED2_ATOM, Reg}, rdx),
+            jit_x86_64_asm:testb(?TERM_IMMED2_TAG_MASK, rdx),
+            {jcc, ?CC_NZ, term_compare}
+        ]
+     || Reg <- [r8, rcx]
+    ],
+    Less = [jit_x86_64_asm:orq(-1, rdx), jit_x86_64_asm:retq()],
+    case Opts of
+        ?TERM_COMPARE_EQUAL_ONLY ->
+            [AreAtoms, Less];
+        ?TERM_COMPARE_NO_OPTS ->
+            [
+                AreAtoms,
+                jit_x86_64_asm:shrq(?TERM_IMMED2_TAG_SIZE, r8),
+                jit_x86_64_asm:shrq(?TERM_IMMED2_TAG_SIZE, rcx),
+                jit_x86_64_asm:movq({0, ?CTX_REG}, rdx),
+                jit_x86_64_asm:movq({?GLOBAL_ATOM_TABLE, rdx}, rdx),
+                jit_x86_64_asm:movq({?ATOM_TABLE_INDEX_TO_NODE, rdx}, rdx),
+                jit_x86_64_asm:movq({0, rdx, r8, ?WORD_SIZE}, r8),
+                jit_x86_64_asm:movq({0, rdx, rcx, ?WORD_SIZE}, rcx),
+                jit_x86_64_asm:movq({?HNODE_SORT_KEY, r8}, r8),
+                jit_x86_64_asm:cmpq({?HNODE_SORT_KEY, rcx}, r8),
+                {jcc, ?CC_Z, term_compare},
+                %% These integers are unsigned
+                {jcc, ?CC_B, less},
+                %% ctx is neither null nor negative
+                jit_x86_64_asm:testq(?CTX_REG, ?CTX_REG),
+                jit_x86_64_asm:retq(),
+                {label, less},
+                Less
+            ]
+    end.
 
 %%-----------------------------------------------------------------------------
 %% @doc Return the recorded deferred raises (in emission order) and clear them.
@@ -1420,6 +1515,11 @@ jump_to_label_cond(StateP, {'and', Conds}, Label) ->
     end_if_block(State1, Skips, merge_contents(SkipRegs, State1#state.regs));
 jump_to_label_cond(StateP, Cond, Label) ->
     {State0, CmpCode, CC} = cond_jcc(StateP, Cond),
+    append_jcc_to_label(State0, CmpCode, CC, Label).
+
+%% @private
+%% Append some code, that sets the flags or can be empty, and a conditional jump to a label
+append_jcc_to_label(StateP, CmpCode, CC, Label) ->
     %% Same pending bookkeeping as jump_to_label: the taken edge
     %% must see stores whose register is in the label's live-in mask.
     #state{
@@ -1428,7 +1528,7 @@ jump_to_label_cond(StateP, Cond, Label) ->
         branches = AccBranches,
         labels = Labels
     } =
-        State = pending_filter_label(State0, Label),
+        State = pending_filter_label(StateP, Label),
     Offset = StreamModule:offset(Stream0),
     JccOffset = Offset + byte_size(CmpCode),
     case Labels of
@@ -3675,12 +3775,9 @@ move_to_native_register(
     #state{stream_module = StreamModule, stream = Stream0, regs = Regs0} = State, RegSrc, RegDst
 ) when is_atom(RegSrc) orelse is_integer(RegSrc) ->
     I =
-        if
-            is_atom(RegSrc) -> jit_x86_64_asm:movq(RegSrc, RegDst);
-            RegSrc =:= 0 -> jit_x86_64_asm:xorl(RegDst, RegDst);
-            RegSrc >= 0, RegSrc =< 16#FFFFFFFF -> jit_x86_64_asm:movl(RegSrc, RegDst);
-            ?IS_SINT32_T(RegSrc) -> jit_x86_64_asm:movq(RegSrc, RegDst);
-            true -> jit_x86_64_asm:movabsq(RegSrc, RegDst)
+        case is_atom(RegSrc) of
+            true -> jit_x86_64_asm:movq(RegSrc, RegDst);
+            false -> move_immediate(RegSrc, RegDst)
         end,
     Stream1 = StreamModule:append(Stream0, I),
     %% Copy the source's tracking to the destination, or set imm if integer

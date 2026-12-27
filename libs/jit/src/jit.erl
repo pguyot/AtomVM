@@ -7437,16 +7437,18 @@ compare_integer_with_literal(MMod, MSt0, Label, Arg, JumpIfPositive, Compare) ->
 
 op_is_ge_default(MMod, MSt0, Label, Arg1, Arg2) ->
     %% is_ge jumps to Label when Arg1 < Arg2 (i.e. NOT >=).
-    emit_smallint_compare_fastpath(
-        MMod,
-        MSt0,
-        Label,
-        Arg1,
-        Arg2,
-        ?TERM_COMPARE_NO_OPTS,
-        fun(BSt0, A1, A2) -> cond_jump_to_label({A1, '<', A2}, Label, MMod, BSt0) end,
-        ?TERM_LESS_THAN
-    ).
+    emit_term_comparison(MMod, MSt0, Label, Arg1, '<', Arg2, fun() ->
+        emit_smallint_compare_fastpath(
+            MMod,
+            MSt0,
+            Label,
+            Arg1,
+            Arg2,
+            ?TERM_COMPARE_NO_OPTS,
+            fun(BSt0, A1, A2) -> cond_jump_to_label({A1, '<', A2}, Label, MMod, BSt0) end,
+            ?TERM_LESS_THAN
+        )
+    end).
 
 %% Optimized < comparison for typed integers.
 %% Semantic: jump to Label if Arg1 >= Arg2 (i.e., NOT(Arg1 < Arg2)).
@@ -7483,38 +7485,42 @@ op_is_lt_default(MMod, MSt0, Label, Arg1, Arg2) ->
     %% is_lt jumps to Label when Arg1 >= Arg2 (i.e. NOT <). There is no direct
     %% ">=" condition, so express it as if_else_block on "<": the false branch
     %% (Arg1 >= Arg2) jumps.
-    emit_smallint_compare_fastpath(
-        MMod,
-        MSt0,
-        Label,
-        Arg1,
-        Arg2,
-        ?TERM_COMPARE_NO_OPTS,
-        fun(BSt0, A1, A2) ->
-            MMod:if_else_block(
-                BSt0,
-                {A1, '<', A2},
-                fun(B0) -> B0 end,
-                fun(B0) -> MMod:jump_to_label(B0, Label) end
-            )
-        end,
-        ?TERM_GREATER_THAN + ?TERM_EQUALS
-    ).
+    emit_term_comparison(MMod, MSt0, Label, Arg1, '>=', Arg2, fun() ->
+        emit_smallint_compare_fastpath(
+            MMod,
+            MSt0,
+            Label,
+            Arg1,
+            Arg2,
+            ?TERM_COMPARE_NO_OPTS,
+            fun(BSt0, A1, A2) ->
+                MMod:if_else_block(
+                    BSt0,
+                    {A1, '<', A2},
+                    fun(B0) -> B0 end,
+                    fun(B0) -> MMod:jump_to_label(B0, Label) end
+                )
+            end,
+            ?TERM_GREATER_THAN + ?TERM_EQUALS
+        )
+    end).
 
 op_is_not_equal(MMod, MSt0, Label, Arg1, Arg2) ->
     %% is_not_equal (/=) jumps to Label when the operands ARE equal. Mirror of
     %% op_is_equal: for two small integers /= agrees with =/=, so the tagged
     %% compare is valid, and identical operands are equal whatever their type.
-    emit_smallint_compare_fastpath(
-        MMod,
-        MSt0,
-        Label,
-        Arg1,
-        Arg2,
-        ?TERM_COMPARE_EQUAL_ONLY,
-        fun(BSt0, A1, A2) -> cond_jump_to_label({A1, '==', A2}, Label, MMod, BSt0) end,
-        ?TERM_EQUALS
-    ).
+    emit_term_comparison(MMod, MSt0, Label, Arg1, '==', Arg2, fun() ->
+        emit_smallint_compare_fastpath(
+            MMod,
+            MSt0,
+            Label,
+            Arg1,
+            Arg2,
+            ?TERM_COMPARE_EQUAL_ONLY,
+            fun(BSt0, A1, A2) -> cond_jump_to_label({A1, '==', A2}, Label, MMod, BSt0) end,
+            ?TERM_EQUALS
+        )
+    end).
 
 %% Optimized =:= comparison for typed args.
 %% is_eq_exact Label, Arg1, Arg2: jump to Label if Arg1 =/= Arg2.
@@ -7752,6 +7758,19 @@ emit_tuple2_exact_eq(MMod, MSt0, Arg1Reg, Arg2Reg, Label, JumpOn, Fallback) ->
     M35 = MMod:add_label(M34, DoneRef),
     MMod:free_native_registers(M35, [Arg1Reg, Arg2Reg]).
 
+%% Jump to Label if the comparison of Arg1 with Arg2 holds, Op being '<', '>=', '==' or '!='.
+%% A backend that has jump_to_label_if_terms/3 has its own code for this, which has to give
+%% the same results as term_compare() for all terms. Others get the one that Default emits.
+emit_term_comparison(MMod, MSt0, Label, Arg1, Op, Arg2, Default) ->
+    case erlang:function_exported(MMod, jump_to_label_if_terms, 3) of
+        true ->
+            MMod:jump_to_label_if_terms(
+                MSt0, {unwrap_typed(Arg1), Op, unwrap_typed(Arg2)}, Label
+            );
+        false ->
+            Default()
+    end.
+
 %% Emit a runtime small-integer fast path wrapping a term_compare fallback,
 %% mirroring how BEAM's JIT inlines tagged-small-int comparison before calling
 %% the generic comparator. If BOTH operands carry the small-integer tag at
@@ -7898,16 +7917,18 @@ op_is_not_eq_exact_default(MMod, MSt0, Label, Arg1, Arg2) ->
 op_is_equal(MMod, MSt0, Label, Arg1, Arg2) ->
     %% is_equal (==) jumps to Label when the operands are NOT equal. For two
     %% small integers == agrees with =:=, so the tagged compare is valid.
-    emit_smallint_compare_fastpath(
-        MMod,
-        MSt0,
-        Label,
-        Arg1,
-        Arg2,
-        ?TERM_COMPARE_EQUAL_ONLY,
-        fun(BSt0, A1, A2) -> cond_jump_to_label({A1, '!=', A2}, Label, MMod, BSt0) end,
-        ?TERM_LESS_THAN + ?TERM_GREATER_THAN
-    ).
+    emit_term_comparison(MMod, MSt0, Label, Arg1, '!=', Arg2, fun() ->
+        emit_smallint_compare_fastpath(
+            MMod,
+            MSt0,
+            Label,
+            Arg1,
+            Arg2,
+            ?TERM_COMPARE_EQUAL_ONLY,
+            fun(BSt0, A1, A2) -> cond_jump_to_label({A1, '!=', A2}, Label, MMod, BSt0) end,
+            ?TERM_LESS_THAN + ?TERM_GREATER_THAN
+        )
+    end).
 
 %% OP_SELECT_VAL loop: emit a chain of cmp/branch comparisons. When both
 %% sides are statically known to be immediates (atoms/small ints), we can

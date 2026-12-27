@@ -865,6 +865,509 @@ and_conditions_loaded_constant_test_() ->
         ]
     ].
 
+%% The code of a comparison, and of what it calls
+compare_terms(State0, Comparison) ->
+    State1 = ?BACKEND:jump_to_label_if_terms(State0, Comparison, 42),
+    ?BACKEND:assert_all_native_free(State1),
+    State1.
+
+compare_terms(Comparison) ->
+    compare_terms(
+        ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)), Comparison
+    ).
+
+called_code(State0) ->
+    {[{Ref, BodyFun}], State1} = ?BACKEND:take_deferred_stubs(State0),
+    State2 = ?BACKEND:add_label(State1, Ref),
+    Offset = ?BACKEND:offset(State2),
+    <<_:Offset/binary, Code/binary>> = ?BACKEND:stream(BodyFun(State2)),
+    Code.
+
+%% Two small integers are compared here, and all other terms by the code that is called,
+%% that gives its result in the flags: there is one jump
+compare_terms_test_() ->
+    [
+        {
+            Name,
+            ?_test(?assertStream(x86_64, Dump, ?BACKEND:stream(compare_terms(Comparison))))
+        }
+     || {Name, Comparison, Dump} <- [
+            {"two x registers", {{x_reg, 0}, '<', {x_reg, 1}}, <<
+                "   0:	49 8b 7e 58          	mov    0x58(%r14),%rdi\n"
+                "   4:	89 f9                	mov    %edi,%ecx\n"
+                "   6:	41 23 4e 60          	and    0x60(%r14),%ecx\n"
+                "   a:	ff c1                	inc    %ecx\n"
+                "   c:	f6 c1 0f             	test   $0xf,%cl\n"
+                "   f:	74 0b                	je     0x1c\n"
+                "  11:	49 8b 76 60          	mov    0x60(%r14),%rsi\n"
+                "  15:	e8 fc ff ff ff       	call   0x16\n"
+                "  1a:	eb 04                	jmp    0x20\n"
+                "  1c:	49 3b 7e 60          	cmp    0x60(%r14),%rdi\n"
+                "  20:	0f 8c fc ff ff ff    	jl     0x22"
+            >>},
+            {"two y registers", {{y_reg, 0}, '>=', {y_reg, 20}}, <<
+                "   0:	49 8b 3f             	mov    (%r15),%rdi\n"
+                "   3:	89 f9                	mov    %edi,%ecx\n"
+                "   5:	41 23 8f a0 00 00 00 	and    0xa0(%r15),%ecx\n"
+                "   c:	ff c1                	inc    %ecx\n"
+                "   e:	f6 c1 0f             	test   $0xf,%cl\n"
+                "  11:	74 0e                	je     0x21\n"
+                "  13:	49 8b b7 a0 00 00 00 	mov    0xa0(%r15),%rsi\n"
+                "  1a:	e8 fc ff ff ff       	call   0x1b\n"
+                "  1f:	eb 07                	jmp    0x28\n"
+                "  21:	49 3b bf a0 00 00 00 	cmp    0xa0(%r15),%rdi\n"
+                "  28:	0f 8d fc ff ff ff    	jge    0x2a"
+            >>},
+            {"an integer", {{x_reg, 0}, '<', 16#5F}, <<
+                "   0:	49 8b 7e 58          	mov    0x58(%r14),%rdi\n"
+                "   4:	48 8d 4f 01          	lea    0x1(%rdi),%rcx\n"
+                "   8:	f6 c1 0f             	test   $0xf,%cl\n"
+                "   b:	74 0c                	je     0x19\n"
+                "   d:	be 5f 00 00 00       	mov    $0x5f,%esi\n"
+                "  12:	e8 fc ff ff ff       	call   0x13\n"
+                "  17:	eb 04                	jmp    0x1d\n"
+                "  19:	48 83 ff 5f          	cmp    $0x5f,%rdi\n"
+                "  1d:	0f 8c fc ff ff ff    	jl     0x1f"
+            >>},
+            {"an integer first", {16#5F, '<', {x_reg, 0}}, <<
+                "   0:	49 8b 7e 58          	mov    0x58(%r14),%rdi\n"
+                "   4:	48 8d 4f 01          	lea    0x1(%rdi),%rcx\n"
+                "   8:	f6 c1 0f             	test   $0xf,%cl\n"
+                "   b:	74 0c                	je     0x19\n"
+                "   d:	be 5f 00 00 00       	mov    $0x5f,%esi\n"
+                "  12:	e8 fc ff ff ff       	call   0x13\n"
+                "  17:	eb 04                	jmp    0x1d\n"
+                "  19:	48 83 ff 5f          	cmp    $0x5f,%rdi\n"
+                "  1d:	0f 8f fc ff ff ff    	jg     0x1f"
+            >>},
+            {"a large integer", {{x_reg, 0}, '>=', 16#123456789ABF}, <<
+                "   0:	49 8b 7e 58          	mov    0x58(%r14),%rdi\n"
+                "   4:	48 8d 4f 01          	lea    0x1(%rdi),%rcx\n"
+                "   8:	f6 c1 0f             	test   $0xf,%cl\n"
+                "   b:	74 11                	je     0x1e\n"
+                "   d:	48 be bf 9a 78 56 34 12 00 00 	movabs $0x123456789abf,%rsi\n"
+                "  17:	e8 fc ff ff ff       	call   0x18\n"
+                "  1c:	eb 0d                	jmp    0x2b\n"
+                "  1e:	48 b9 bf 9a 78 56 34 12 00 00 	movabs $0x123456789abf,%rcx\n"
+                "  28:	48 39 cf             	cmp    %rcx,%rdi\n"
+                "  2b:	0f 8d fc ff ff ff    	jge    0x2d"
+            >>},
+            {"not an integer", {{y_reg, 1}, '==', ?TERM_NIL}, <<
+                "   0:	49 8b 7f 08          	mov    0x8(%r15),%rdi\n"
+                "   4:	be 3b 00 00 00       	mov    $0x3b,%esi\n"
+                "   9:	e8 fc ff ff ff       	call   0xa\n"
+                "   e:	0f 84 fc ff ff ff    	je     0x10"
+            >>},
+            {"two integers", {16#5F, '!=', 16#6F}, <<
+                "   0:	bf 5f 00 00 00       	mov    $0x5f,%edi\n"
+                "   5:	48 8d 4f 01          	lea    0x1(%rdi),%rcx\n"
+                "   9:	f6 c1 0f             	test   $0xf,%cl\n"
+                "   c:	74 0c                	je     0x1a\n"
+                "   e:	be 6f 00 00 00       	mov    $0x6f,%esi\n"
+                "  13:	e8 fc ff ff ff       	call   0x14\n"
+                "  18:	eb 04                	jmp    0x1e\n"
+                "  1a:	48 83 ff 6f          	cmp    $0x6f,%rdi\n"
+                "  1e:	0f 85 fc ff ff ff    	jne    0x20"
+            >>}
+        ]
+    ].
+
+%% The operands are exchanged, with the opposite order, when this saves a move
+compare_terms_in_registers_test_() ->
+    New = fun() -> ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)) end,
+    Cache = fun(State0, Value) ->
+        {State1, Reg} = ?BACKEND:move_to_native_register(State0, Value),
+        ?BACKEND:free_native_registers(State1, [Reg])
+    end,
+    [
+        {
+            Name,
+            ?_test(begin
+                State = Before(New()),
+                Size = byte_size(?BACKEND:stream(State)),
+                <<_:Size/binary, Code/binary>> = ?BACKEND:stream(compare_terms(State, Comparison)),
+                ?assertStream(x86_64, Dump, Code)
+            end)
+        }
+     || {Name, Before, Comparison, Dump} <- [
+            {"first in rax", fun(State) -> Cache(State, {x_reg, 0}) end,
+                {{x_reg, 0}, '<', {x_reg, 1}}, <<
+                    "   0:	89 c1                	mov    %eax,%ecx\n"
+                    "   2:	41 23 4e 60          	and    0x60(%r14),%ecx\n"
+                    "   6:	ff c1                	inc    %ecx\n"
+                    "   8:	f6 c1 0f             	test   $0xf,%cl\n"
+                    "   b:	74 0e                	je     0x1b\n"
+                    "   d:	48 89 c7             	mov    %rax,%rdi\n"
+                    "  10:	49 8b 76 60          	mov    0x60(%r14),%rsi\n"
+                    "  14:	e8 fc ff ff ff       	call   0x15\n"
+                    "  19:	eb 04                	jmp    0x1f\n"
+                    "  1b:	49 3b 46 60          	cmp    0x60(%r14),%rax\n"
+                    "  1f:	0f 8c fc ff ff ff    	jl     0x21"
+                >>},
+            {"second in rax", fun(State) -> Cache(State, {x_reg, 1}) end,
+                {{x_reg, 0}, '<', {x_reg, 1}}, <<
+                    "   0:	89 c1                	mov    %eax,%ecx\n"
+                    "   2:	41 23 4e 58          	and    0x58(%r14),%ecx\n"
+                    "   6:	ff c1                	inc    %ecx\n"
+                    "   8:	f6 c1 0f             	test   $0xf,%cl\n"
+                    "   b:	74 0e                	je     0x1b\n"
+                    "   d:	48 89 c7             	mov    %rax,%rdi\n"
+                    "  10:	49 8b 76 58          	mov    0x58(%r14),%rsi\n"
+                    "  14:	e8 fc ff ff ff       	call   0x15\n"
+                    "  19:	eb 04                	jmp    0x1f\n"
+                    "  1b:	49 3b 46 58          	cmp    0x58(%r14),%rax\n"
+                    "  1f:	0f 8f fc ff ff ff    	jg     0x21"
+                >>},
+            {"second in rax, for >=", fun(State) -> Cache(State, {y_reg, 1}) end,
+                {{y_reg, 0}, '>=', {y_reg, 1}}, <<
+                    "   0:	89 c1                	mov    %eax,%ecx\n"
+                    "   2:	41 23 0f             	and    (%r15),%ecx\n"
+                    "   5:	ff c1                	inc    %ecx\n"
+                    "   7:	f6 c1 0f             	test   $0xf,%cl\n"
+                    "   a:	74 0d                	je     0x19\n"
+                    "   c:	48 89 c7             	mov    %rax,%rdi\n"
+                    "   f:	49 8b 37             	mov    (%r15),%rsi\n"
+                    "  12:	e8 fc ff ff ff       	call   0x13\n"
+                    "  17:	eb 03                	jmp    0x1c\n"
+                    "  19:	49 3b 07             	cmp    (%r15),%rax\n"
+                    "  1c:	0f 8e fc ff ff ff    	jle    0x1e"
+                >>},
+            {"the same again",
+                fun(State) -> compare_terms(State, {{x_reg, 0}, '<', {x_reg, 1}}) end,
+                {{x_reg, 0}, '<', {x_reg, 1}}, <<
+                    "   0:	89 f9                	mov    %edi,%ecx\n"
+                    "   2:	41 23 4e 60          	and    0x60(%r14),%ecx\n"
+                    "   6:	ff c1                	inc    %ecx\n"
+                    "   8:	f6 c1 0f             	test   $0xf,%cl\n"
+                    "   b:	74 0b                	je     0x18\n"
+                    "   d:	49 8b 76 60          	mov    0x60(%r14),%rsi\n"
+                    "  11:	e8 fc ff ff ff       	call   0x12\n"
+                    "  16:	eb 04                	jmp    0x1c\n"
+                    "  18:	49 3b 7e 60          	cmp    0x60(%r14),%rdi\n"
+                    "  1c:	0f 8c fc ff ff ff    	jl     0x1e"
+                >>},
+            {"the opposite after it",
+                fun(State) -> compare_terms(State, {{x_reg, 0}, '<', {x_reg, 1}}) end,
+                {{x_reg, 1}, '<', {x_reg, 0}}, <<
+                    "   0:	89 f9                	mov    %edi,%ecx\n"
+                    "   2:	41 23 4e 60          	and    0x60(%r14),%ecx\n"
+                    "   6:	ff c1                	inc    %ecx\n"
+                    "   8:	f6 c1 0f             	test   $0xf,%cl\n"
+                    "   b:	74 0b                	je     0x18\n"
+                    "   d:	49 8b 76 60          	mov    0x60(%r14),%rsi\n"
+                    "  11:	e8 fc ff ff ff       	call   0x12\n"
+                    "  16:	eb 04                	jmp    0x1c\n"
+                    "  18:	49 3b 7e 60          	cmp    0x60(%r14),%rdi\n"
+                    "  1c:	0f 8f fc ff ff ff    	jg     0x1e"
+                >>},
+            {"extended registers",
+                fun(State0) ->
+                    {State1, rax} = ?BACKEND:move_to_native_register(State0, 16),
+                    {State2, r11} = ?BACKEND:move_to_native_register(State1, 17),
+                    State2
+                end,
+                {{ptr, rax}, '==', {ptr, r11}}, <<
+                    "   0:	48 8b 00             	mov    (%rax),%rax\n"
+                    "   3:	4d 8b 1b             	mov    (%r11),%r11\n"
+                    "   6:	89 c1                	mov    %eax,%ecx\n"
+                    "   8:	44 21 d9             	and    %r11d,%ecx\n"
+                    "   b:	ff c1                	inc    %ecx\n"
+                    "   d:	f6 c1 0f             	test   $0xf,%cl\n"
+                    "  10:	74 0d                	je     0x1f\n"
+                    "  12:	48 89 c7             	mov    %rax,%rdi\n"
+                    "  15:	4c 89 de             	mov    %r11,%rsi\n"
+                    "  18:	e8 fc ff ff ff       	call   0x19\n"
+                    "  1d:	eb 03                	jmp    0x22\n"
+                    "  1f:	4c 39 d8             	cmp    %r11,%rax\n"
+                    "  22:	0f 84 fc ff ff ff    	je     0x24"
+                >>}
+        ]
+    ].
+
+%% Only the registers that the call changes are forgotten, and x0 stays in rdi, where the
+%% comparison has loaded it
+compare_terms_keeps_registers_test() ->
+    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    State1 = lists:foldl(
+        fun(Reg, AccState0) ->
+            {AccState1, _} = ?BACKEND:move_to_native_register(AccState0, {y_reg, Reg}),
+            AccState1
+        end,
+        State0,
+        lists:seq(0, 8)
+    ),
+    State2 = ?BACKEND:free_native_registers(State1, [rax, r11, r10, r9, r8, rcx, rdx, rsi, rdi]),
+    State3 = compare_terms(State2, {{x_reg, 0}, '<', {x_reg, 1}}),
+    Find = fun(Value) ->
+        {_, Reg} = ?BACKEND:move_to_native_register(State3, Value),
+        Size = byte_size(?BACKEND:stream(State3)),
+        {State4, Reg} = ?BACKEND:move_to_native_register(State3, Value),
+        {Reg, byte_size(?BACKEND:stream(State4)) - Size}
+    end,
+    ?assertEqual({rax, 0}, Find({y_reg, 0})),
+    ?assertEqual({r11, 0}, Find({y_reg, 1})),
+    ?assertEqual({r10, 0}, Find({y_reg, 2})),
+    ?assertEqual({r9, 0}, Find({y_reg, 3})),
+    ?assertEqual({rdi, 0}, Find({x_reg, 0})),
+    [?assertMatch({_, Size} when Size > 0, Find({y_reg, Y})) || Y <- [4, 5, 6, 7, 8]],
+    ?assertMatch({_, Size} when Size > 0, Find({x_reg, 1})).
+
+%% The code that comparisons call. What sets the flags of the result is just before ret,
+%% or before pops, which do not change them: cmp for the same word, two empty tuples, two
+%% integers and the result of term_compare(), test or or for atoms. After a failure of
+%% term_compare(), this goes to the primitive that handles errors with the address to
+%% return to, that is in the code of the comparison.
+term_order_stub_test() ->
+    Code = called_code(compare_terms({{x_reg, 0}, '<', {x_reg, 1}})),
+    ?assertEqual(Code, called_code(compare_terms({{y_reg, 0}, '>=', 16#5F}))),
+    ?assertStream(
+        x86_64,
+        <<
+            "   0:	48 39 f7             	cmp    %rsi,%rdi\n"
+            "   3:	74 39                	je     0x3e\n"
+            "   5:	89 f9                	mov    %edi,%ecx\n"
+            "   7:	09 f1                	or     %esi,%ecx\n"
+            "   9:	f6 c1 01             	test   $0x1,%cl\n"
+            "   c:	75 4a                	jne    0x58\n"
+            "   e:	48 8b 4f fe          	mov    -0x2(%rdi),%rcx\n"
+            "  12:	f6 c1 3f             	test   $0x3f,%cl\n"
+            "  15:	0f 85 85 00 00 00    	jne    0xa0\n"
+            "  1b:	48 3b 4e fe          	cmp    -0x2(%rsi),%rcx\n"
+            "  1f:	75 7f                	jne    0xa0\n"
+            "  21:	48 c1 e9 03          	shr    $0x3,%rcx\n"
+            "  25:	74 18                	je     0x3f\n"
+            "  27:	31 d2                	xor    %edx,%edx\n"
+            "  29:	48 83 c2 08          	add    $0x8,%rdx\n"
+            "  2d:	4c 8b 44 17 fe       	mov    -0x2(%rdi,%rdx,1),%r8\n"
+            "  32:	4c 3b 44 16 fe       	cmp    -0x2(%rsi,%rdx,1),%r8\n"
+            "  37:	75 0a                	jne    0x43\n"
+            "  39:	48 39 ca             	cmp    %rcx,%rdx\n"
+            "  3c:	75 eb                	jne    0x29\n"
+            "  3e:	c3                   	ret\n"
+            "  3f:	48 39 c9             	cmp    %rcx,%rcx\n"
+            "  42:	c3                   	ret\n"
+            "  43:	48 8b 4c 16 fe       	mov    -0x2(%rsi,%rdx,1),%rcx\n"
+            "  48:	44 89 c2             	mov    %r8d,%edx\n"
+            "  4b:	21 ca                	and    %ecx,%edx\n"
+            "  4d:	ff c2                	inc    %edx\n"
+            "  4f:	f6 c2 0f             	test   $0xf,%dl\n"
+            "  52:	75 0a                	jne    0x5e\n"
+            "  54:	49 39 c8             	cmp    %rcx,%r8\n"
+            "  57:	c3                   	ret\n"
+            "  58:	49 89 f8             	mov    %rdi,%r8\n"
+            "  5b:	48 89 f1             	mov    %rsi,%rcx\n"
+            "  5e:	49 8d 50 f5          	lea    -0xb(%r8),%rdx\n"
+            "  62:	f6 c2 3f             	test   $0x3f,%dl\n"
+            "  65:	75 39                	jne    0xa0\n"
+            "  67:	48 8d 51 f5          	lea    -0xb(%rcx),%rdx\n"
+            "  6b:	f6 c2 3f             	test   $0x3f,%dl\n"
+            "  6e:	75 30                	jne    0xa0\n"
+            "  70:	49 c1 e8 06          	shr    $0x6,%r8\n"
+            "  74:	48 c1 e9 06          	shr    $0x6,%rcx\n"
+            "  78:	49 8b 16             	mov    (%r14),%rdx\n"
+            "  7b:	48 8b 52 08          	mov    0x8(%rdx),%rdx\n"
+            "  7f:	48 8b 52 20          	mov    0x20(%rdx),%rdx\n"
+            "  83:	4e 8b 04 c2          	mov    (%rdx,%r8,8),%r8\n"
+            "  87:	48 8b 0c ca          	mov    (%rdx,%rcx,8),%rcx\n"
+            "  8b:	4d 8b 40 10          	mov    0x10(%r8),%r8\n"
+            "  8f:	4c 3b 41 10          	cmp    0x10(%rcx),%r8\n"
+            "  93:	74 0b                	je     0xa0\n"
+            "  95:	72 04                	jb     0x9b\n"
+            "  97:	4d 85 f6             	test   %r14,%r14\n"
+            "  9a:	c3                   	ret\n"
+            "  9b:	48 83 ca ff          	or     $0xffffffffffffffff,%rdx\n"
+            "  9f:	c3                   	ret\n"
+            "  a0:	50                   	push   %rax\n"
+            "  a1:	57                   	push   %rdi\n"
+            "  a2:	56                   	push   %rsi\n"
+            "  a3:	41 51                	push   %r9\n"
+            "  a5:	41 52                	push   %r10\n"
+            "  a7:	41 53                	push   %r11\n"
+            "  a9:	31 d2                	xor    %edx,%edx\n"
+            "  ab:	ff 53 58             	call   *0x58(%rbx)\n"
+            "  ae:	85 c0                	test   %eax,%eax\n"
+            "  b0:	74 11                	je     0xc3\n"
+            "  b2:	48 83 f0 03          	xor    $0x3,%rax\n"
+            "  b6:	83 f8 02             	cmp    $0x2,%eax\n"
+            "  b9:	41 5b                	pop    %r11\n"
+            "  bb:	41 5a                	pop    %r10\n"
+            "  bd:	41 59                	pop    %r9\n"
+            "  bf:	5e                   	pop    %rsi\n"
+            "  c0:	5f                   	pop    %rdi\n"
+            "  c1:	58                   	pop    %rax\n"
+            "  c2:	c3                   	ret\n"
+            "  c3:	41 5b                	pop    %r11\n"
+            "  c5:	41 5a                	pop    %r10\n"
+            "  c7:	41 59                	pop    %r9\n"
+            "  c9:	5e                   	pop    %rsi\n"
+            "  ca:	5f                   	pop    %rdi\n"
+            "  cb:	58                   	pop    %rax\n"
+            "  cc:	5f                   	pop    %rdi\n"
+            "  cd:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+            "  d1:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+            "  d5:	ff 63 30             	jmp    *0x30(%rbx)"
+        >>,
+        Code
+    ).
+
+%% Two different atoms are not equal, whatever their names are
+term_equality_stub_test() ->
+    Code = called_code(compare_terms({{x_reg, 0}, '==', {x_reg, 1}})),
+    ?assertEqual(Code, called_code(compare_terms({{y_reg, 0}, '!=', 16#5F}))),
+    ?assertStream(
+        x86_64,
+        <<
+            "   0:	48 39 f7             	cmp    %rsi,%rdi\n"
+            "   3:	74 35                	je     0x3a\n"
+            "   5:	89 f9                	mov    %edi,%ecx\n"
+            "   7:	09 f1                	or     %esi,%ecx\n"
+            "   9:	f6 c1 01             	test   $0x1,%cl\n"
+            "   c:	75 46                	jne    0x54\n"
+            "   e:	48 8b 4f fe          	mov    -0x2(%rdi),%rcx\n"
+            "  12:	f6 c1 3f             	test   $0x3f,%cl\n"
+            "  15:	75 5a                	jne    0x71\n"
+            "  17:	48 3b 4e fe          	cmp    -0x2(%rsi),%rcx\n"
+            "  1b:	75 54                	jne    0x71\n"
+            "  1d:	48 c1 e9 03          	shr    $0x3,%rcx\n"
+            "  21:	74 18                	je     0x3b\n"
+            "  23:	31 d2                	xor    %edx,%edx\n"
+            "  25:	48 83 c2 08          	add    $0x8,%rdx\n"
+            "  29:	4c 8b 44 17 fe       	mov    -0x2(%rdi,%rdx,1),%r8\n"
+            "  2e:	4c 3b 44 16 fe       	cmp    -0x2(%rsi,%rdx,1),%r8\n"
+            "  33:	75 0a                	jne    0x3f\n"
+            "  35:	48 39 ca             	cmp    %rcx,%rdx\n"
+            "  38:	75 eb                	jne    0x25\n"
+            "  3a:	c3                   	ret\n"
+            "  3b:	48 39 c9             	cmp    %rcx,%rcx\n"
+            "  3e:	c3                   	ret\n"
+            "  3f:	48 8b 4c 16 fe       	mov    -0x2(%rsi,%rdx,1),%rcx\n"
+            "  44:	44 89 c2             	mov    %r8d,%edx\n"
+            "  47:	21 ca                	and    %ecx,%edx\n"
+            "  49:	ff c2                	inc    %edx\n"
+            "  4b:	f6 c2 0f             	test   $0xf,%dl\n"
+            "  4e:	75 0a                	jne    0x5a\n"
+            "  50:	49 39 c8             	cmp    %rcx,%r8\n"
+            "  53:	c3                   	ret\n"
+            "  54:	49 89 f8             	mov    %rdi,%r8\n"
+            "  57:	48 89 f1             	mov    %rsi,%rcx\n"
+            "  5a:	49 8d 50 f5          	lea    -0xb(%r8),%rdx\n"
+            "  5e:	f6 c2 3f             	test   $0x3f,%dl\n"
+            "  61:	75 0e                	jne    0x71\n"
+            "  63:	48 8d 51 f5          	lea    -0xb(%rcx),%rdx\n"
+            "  67:	f6 c2 3f             	test   $0x3f,%dl\n"
+            "  6a:	75 05                	jne    0x71\n"
+            "  6c:	48 83 ca ff          	or     $0xffffffffffffffff,%rdx\n"
+            "  70:	c3                   	ret\n"
+            "  71:	50                   	push   %rax\n"
+            "  72:	57                   	push   %rdi\n"
+            "  73:	56                   	push   %rsi\n"
+            "  74:	41 51                	push   %r9\n"
+            "  76:	41 52                	push   %r10\n"
+            "  78:	41 53                	push   %r11\n"
+            "  7a:	ba 02 00 00 00       	mov    $0x2,%edx\n"
+            "  7f:	ff 53 58             	call   *0x58(%rbx)\n"
+            "  82:	85 c0                	test   %eax,%eax\n"
+            "  84:	74 11                	je     0x97\n"
+            "  86:	48 83 f0 03          	xor    $0x3,%rax\n"
+            "  8a:	83 f8 02             	cmp    $0x2,%eax\n"
+            "  8d:	41 5b                	pop    %r11\n"
+            "  8f:	41 5a                	pop    %r10\n"
+            "  91:	41 59                	pop    %r9\n"
+            "  93:	5e                   	pop    %rsi\n"
+            "  94:	5f                   	pop    %rdi\n"
+            "  95:	58                   	pop    %rax\n"
+            "  96:	c3                   	ret\n"
+            "  97:	41 5b                	pop    %r11\n"
+            "  99:	41 5a                	pop    %r10\n"
+            "  9b:	41 59                	pop    %r9\n"
+            "  9d:	5e                   	pop    %rsi\n"
+            "  9e:	5f                   	pop    %rdi\n"
+            "  9f:	58                   	pop    %rax\n"
+            "  a0:	5f                   	pop    %rdi\n"
+            "  a1:	4d 89 66 18          	mov    %r12,0x18(%r14)\n"
+            "  a5:	4d 89 7e 50          	mov    %r15,0x50(%r14)\n"
+            "  a9:	ff 63 30             	jmp    *0x30(%rbx)"
+        >>,
+        Code
+    ).
+
+%% Every ret is just after an instruction that sets all flags of the result, or after one
+%% and instructions that change no flag
+term_comparison_exits_test_() ->
+    Ret = jit_x86_64_asm:retq(),
+    Pops = <<<<(jit_x86_64_asm:popq(Reg))/binary>> || Reg <- [r11, r10, r9, rsi, rdi, rax]>>,
+    LastElement = jit_x86_64_asm:cmpq(rcx, rdx),
+    EmptyTuples = jit_x86_64_asm:cmpq(rcx, rcx),
+    Integers = jit_x86_64_asm:cmpq(rcx, r8),
+    Less = jit_x86_64_asm:orq(-1, rdx),
+    Greater = jit_x86_64_asm:testq(r14, r14),
+    FromC = <<(jit_x86_64_asm:cmpl(2, rax))/binary, Pops/binary>>,
+    [
+        ?_test(begin
+            Code = called_code(compare_terms({{x_reg, 0}, Op, {x_reg, 1}})),
+            Exits = [
+                begin
+                    <<Before:Offset/binary, _/binary>> = Code,
+                    [
+                        Name
+                     || {Name, End} <- [
+                            %% jne, 2 bytes, is between the two for the last element
+                            {last_element, {LastElement, 2}},
+                            {empty_tuples, {EmptyTuples, 0}},
+                            {integers, {Integers, 0}},
+                            {less, {Less, 0}},
+                            {greater, {Greater, 0}},
+                            {from_c, {FromC, 0}}
+                        ],
+                        ends_with(Before, End)
+                    ]
+                end
+             || {Offset, 1} <- binary:matches(Code, Ret)
+            ],
+            ?assertEqual(Expected, Exits)
+        end)
+     || {Op, Expected} <- [
+            {'<', [[last_element], [empty_tuples], [integers], [greater], [less], [from_c]]},
+            {'==', [[last_element], [empty_tuples], [integers], [less], [from_c]]}
+        ]
+    ].
+
+ends_with(Code, {End, Skipped}) ->
+    Start = byte_size(Code) - byte_size(End) - Skipped,
+    Start >= 0 andalso binary:part(Code, Start, byte_size(End)) =:= End.
+
+%% An error of a comparison is raised as call_primitive_last/3 does for other opcodes
+term_comparison_failure_test() ->
+    Code = called_code(compare_terms({{x_reg, 0}, '<', {x_reg, 1}})),
+    State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+    {State1, rax} = ?BACKEND:move_to_native_register(State0, {x_reg, 0}),
+    Size = byte_size(?BACKEND:stream(State1)),
+    State2 = ?BACKEND:call_primitive_last(State1, ?PRIM_HANDLE_ERROR, [ctx, jit_state, {free, rax}]),
+    <<_:Size/binary, Move:3/binary, Raise/binary>> = ?BACKEND:stream(State2),
+    ?assertStream(x86_64, <<"   0:	48 89 c7             	mov    %rax,%rdi">>, Move),
+    PopSite = <<16#5F>>,
+    Expected = <<PopSite/binary, Raise/binary>>,
+    ?assertEqual(Expected, binary:part(Code, byte_size(Code), -byte_size(Expected))).
+
+%% The comparison can raise an error: what was stored to x registers before it stays, even
+%% if it is overwritten just after it
+compare_terms_keeps_stores_test_() ->
+    [
+        ?_test(begin
+            State0 = ?BACKEND:new(?JIT_VARIANT_PIC, jit_stream_binary, jit_stream_binary:new(0)),
+            State1 = ?BACKEND:set_live_masks(State0, {#{42 => 0}, #{}}),
+            State2 = ?BACKEND:move_to_vm_register(State1, 16#1F, {x_reg, 2}),
+            State3 = Between(State2),
+            State4 = ?BACKEND:move_to_vm_register(State3, 16#2F, {x_reg, 2}),
+            <<Store:8/binary, _/binary>> = ?BACKEND:stream(State4),
+            ?assertEqual(Kept, Store =:= jit_x86_64_asm:movq(16#1F, {16#68, r14}))
+        end)
+     || {Kept, Between} <- [
+            {false, fun(State) -> State end},
+            {true, fun(State) -> compare_terms(State, {{x_reg, 0}, '<', {x_reg, 1}}) end}
+        ]
+    ].
+
 jump_to_label_if_block_preserves_cache_test() ->
     State0 = terminal_if_preserves_cached_x_reg0(unreachable_test_state(), fun(BSt0) ->
         ?BACKEND:jump_to_label(BSt0, 42)
