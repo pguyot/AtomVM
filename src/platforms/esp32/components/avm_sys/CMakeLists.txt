@@ -46,6 +46,13 @@ else()
     set(ADDITIONAL_PRIV_REQUIRES "")
 endif()
 
+# For esp_cache_msync in jit_stream_flash_platform.c
+idf_build_get_property(avm_sys_idf_target IDF_TARGET)
+if ("${avm_sys_idf_target}" STREQUAL "esp32s3"
+    AND (IDF_VERSION_MAJOR GREATER_EQUAL 6 OR (IDF_VERSION_MAJOR EQUAL 5 AND IDF_VERSION_MINOR GREATER_EQUAL 2)))
+    list(APPEND ADDITIONAL_PRIV_REQUIRES "esp_mm")
+endif()
+
 idf_component_register(
     SRCS ${AVM_SYS_COMPONENT_SRCS}
     INCLUDE_DIRS "include"

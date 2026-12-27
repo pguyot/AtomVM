@@ -47,6 +47,16 @@
 
 #define EVENT_DESCRIPTORS_COUNT 16
 
+// These chips map flash for data and for instructions in two ranges of addresses, each with its
+// own MMU entries: flash that has native code is mapped twice.
+// The other chips have the same MMU entries for both. Flash that is mapped has an address on
+// the data bus and one on the instruction bus, that are the same or differ by a constant, and
+// ESP-IDF does not map it again: asked to map for instructions what is mapped for data, it
+// returns the address on the data bus, which is not executable.
+#if defined(CONFIG_IDF_TARGET_ESP32) || defined(CONFIG_IDF_TARGET_ESP32S2)
+#define ESP32_SYS_SEPARATE_INSTRUCTION_MMAP 1
+#endif
+
 typedef void *listener_event_t;
 
 struct EventListener

@@ -31,8 +31,16 @@
 #include <spi_flash_mmap.h>
 #endif
 
-#ifdef CONFIG_IDF_TARGET_ARCH_RISCV
+#ifndef ESP32_SYS_SEPARATE_INSTRUCTION_MMAP
 #include <soc/ext_mem_defs.h>
+#endif
+
+#ifdef CONFIG_IDF_TARGET_ESP32S3
+#include <esp_idf_version.h>
+#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 2, 0)
+#error "The JIT on ESP32-S3 requires ESP-IDF v5.2 or later, to invalidate the instruction cache"
+#endif
+#include <esp_cache.h>
 #endif
 
 struct JSFlashPlatformContext
@@ -40,8 +48,8 @@ struct JSFlashPlatformContext
     const esp_partition_t *partition;
 };
 
-#ifndef CONFIG_IDF_TARGET_ARCH_RISCV
-// On Xtensa, flash DROM (0x3F4xxxxx) is not executable; code must run from IROM.
+#ifdef ESP32_SYS_SEPARATE_INSTRUCTION_MMAP
+// Flash DROM (0x3F4xxxxx on ESP32) is not executable; code must run from IROM.
 // We keep a permanent IBUS mmap alongside the existing DBUS mmap so that
 // ptr_to_executable / executable_to_ptr can convert between the two.
 static spi_flash_mmap_handle_t g_ibus_handle;
@@ -59,9 +67,10 @@ static bool g_xtensa_mmap_initialized = false;
 // and instruction fetches (runtime JIT then crashes with an illegal
 // instruction on 0xFFFFFFFF). On real hardware this is a no-op: ESP-IDF
 // already invalidates the cache after flash mutations
-// (spi_flash_check_and_flush_cache), and rewriting an MMU entry with its own
-// value has no effect. Not implemented for the original esp32 (lx6 legacy
-// flash MMU; no qemu runtime-JIT coverage there).
+// (spi_flash_check_and_flush_cache, see jsf_platform_resync_cache for the
+// esp32s3), and rewriting an MMU entry with its own value has no effect. Not
+// implemented for the original esp32 (lx6 legacy flash MMU; no qemu runtime-JIT
+// coverage there).
 #ifndef CONFIG_IDF_TARGET_ESP32
 #include <hal/mmu_ll.h>
 static void jsf_platform_resync_mmu_page(uintptr_t vaddr)
@@ -74,18 +83,30 @@ static void jsf_platform_resync_mmu_page(uintptr_t vaddr)
 }
 #endif
 
-static void jsf_platform_resync_cache(uintptr_t addr)
+static void jsf_platform_resync_cache(uintptr_t addr, size_t size)
 {
 #ifdef CONFIG_IDF_TARGET_ESP32
-    (void) addr;
+    UNUSED(addr);
 #else
     jsf_platform_resync_mmu_page(addr);
-#ifndef CONFIG_IDF_TARGET_ARCH_RISCV
+#ifdef ESP32_SYS_SEPARATE_INSTRUCTION_MMAP
     // The IBUS mapping of the JIT partition uses separate MMU entries.
     if (g_xtensa_mmap_initialized) {
         jsf_platform_resync_mmu_page(g_ibus_base + (addr - g_dbus_base));
     }
 #endif
+#endif
+
+#ifdef CONFIG_IDF_TARGET_ESP32S3
+    // This chip has a cache for data and another one for instructions. The partition is mapped
+    // for data, so ESP-IDF only invalidated the first one.
+    void *executable = (void *) jit_stream_flash_platform_ptr_to_executable(addr);
+    esp_err_t err = esp_cache_msync(executable, size, ESP_CACHE_MSYNC_FLAG_DIR_M2C | ESP_CACHE_MSYNC_FLAG_TYPE_INST);
+    if (UNLIKELY(err != ESP_OK)) {
+        fprintf(stderr, "Failed to invalidate the instruction cache at %p: %d\n", executable, err);
+    }
+#else
+    UNUSED(size);
 #endif
 }
 
@@ -98,7 +119,7 @@ struct JSFlashPlatformContext *jit_stream_flash_platform_init(void)
         return NULL;
     }
 
-#ifndef CONFIG_IDF_TARGET_ARCH_RISCV
+#ifdef ESP32_SYS_SEPARATE_INSTRUCTION_MMAP
     if (!g_xtensa_mmap_initialized) {
         // Map partition via instruction bus so that the native code is executable.
         const void *ibus_ptr;
@@ -164,7 +185,7 @@ bool jit_stream_flash_platform_erase_sector(struct JSFlashPlatformContext *ctx, 
         return false;
     }
 
-    jsf_platform_resync_cache(addr);
+    jsf_platform_resync_cache(addr, FLASH_SECTOR_SIZE);
     return true;
 }
 
@@ -187,7 +208,7 @@ bool jit_stream_flash_platform_write_page(struct JSFlashPlatformContext *ctx, ui
         return false;
     }
 
-    jsf_platform_resync_cache(addr);
+    jsf_platform_resync_cache(addr, FLASH_PAGE_SIZE);
     return true;
 }
 
@@ -213,11 +234,11 @@ bool jit_stream_flash_platform_is_jit_addr(uintptr_t addr)
 uintptr_t jit_stream_flash_platform_ptr_to_executable(uintptr_t addr)
 {
     // Convert data cache (DBUS) address to instruction cache (IBUS) address.
-    // On RISC-V targets the DBUS and IBUS windows share the same MMU pages but
-    // live at different base addresses that differ only in the upper bits.
-    // On Xtensa targets we maintain a permanent IBUS mmap whose base address is
+    // On RISC-V targets and ESP32-S3 the DBUS and IBUS windows share the same MMU
+    // pages but live at different base addresses that differ only in the upper bits.
+    // On the other targets we maintain a permanent IBUS mmap whose base address is
     // stored in g_ibus_base; the corresponding DBUS base is in g_dbus_base.
-#ifdef CONFIG_IDF_TARGET_ARCH_RISCV
+#ifndef ESP32_SYS_SEPARATE_INSTRUCTION_MMAP
     if ((addr & ~SOC_MMU_VADDR_MASK) == SOC_MMU_DBUS_VADDR_BASE) {
         return (addr & SOC_MMU_VADDR_MASK) | SOC_MMU_IBUS_VADDR_BASE;
     }
@@ -239,7 +260,7 @@ uintptr_t jit_stream_flash_platform_ptr_to_executable(uintptr_t addr)
 uintptr_t jit_stream_flash_platform_executable_to_ptr(uintptr_t addr)
 {
     // Reverse of ptr_to_executable: IBUS address -> DBUS address.
-#ifdef CONFIG_IDF_TARGET_ARCH_RISCV
+#ifndef ESP32_SYS_SEPARATE_INSTRUCTION_MMAP
     if ((addr & ~SOC_MMU_VADDR_MASK) == SOC_MMU_IBUS_VADDR_BASE) {
         return (addr & SOC_MMU_VADDR_MASK) | SOC_MMU_DBUS_VADDR_BASE;
     }

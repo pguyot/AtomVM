@@ -574,6 +574,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   RISC-V, and 510 or more on 32-bit RISC-V
 - Fixed the ESP32 build, that could fail in `context.c` with `operand 1 of 'j' has out of range value`
   after unrelated changes or with another version of the toolchain
+- Fixed native code of the `boot.avm` and `main.avm` partitions on ESP32-S3, precompiled or compiled
+  on the device: it was run from addresses of the data bus, which are not executable
 - Fixed emulated code of modules with more than 2047 atoms, that raised `vm_abort` in instructions with
   one of the atoms after them
 - Fixed a crash on 32-bit ARM Linux when code is compiled at run time: a process that is spawned with

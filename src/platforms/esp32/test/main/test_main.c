@@ -33,6 +33,11 @@
 #include "esp32_sys.h"
 #include "sys.h"
 
+#ifndef AVM_NO_JIT
+#include "jit_stream_flash.h"
+#include <esp_memory_utils.h>
+#endif
+
 #include <driver/sdmmc_host.h>
 
 // Since IDF v6 it's a separate component
@@ -208,6 +213,55 @@ term avm_test_case(const char *test_module)
 }
 
 #ifndef AVM_NO_JIT
+// Check an address that is used to run native code that is at data in flash.
+// The range is checked first: an emulator can run code from an address that a device can only
+// read from, and then a test that only runs code passes.
+static void assert_executable_address(uintptr_t executable, const void *data, const char *function)
+{
+    char message[160];
+    snprintf(message, sizeof(message), "address not executable: %s gives 0x%lx for native code at %p",
+        function, (unsigned long) executable, data);
+    TEST_ASSERT_TRUE_MESSAGE(esp_ptr_executable((const void *) executable), message);
+
+    snprintf(message, sizeof(message), "not the same flash: %s gives 0x%lx for native code at %p",
+        function, (unsigned long) executable, data);
+    // The instruction bus can only read aligned words
+    const volatile uint32_t *executable_words = (const volatile uint32_t *) executable;
+    const volatile uint32_t *data_words = (const volatile uint32_t *) data;
+    for (size_t i = 0; i < 16; i++) {
+        TEST_ASSERT_EQUAL_HEX32_MESSAGE(data_words[i], executable_words[i], message);
+    }
+}
+
+// Map the partition as it is when a device starts, and check the addresses to run its native
+// code from: the one of code that was compiled before, and the one of code that is compiled on
+// the device.
+static const void *mmap_jit_partition(spi_flash_mmap_handle_t *handle, int *partition_size)
+{
+    const void *partition_data = esp32_sys_mmap_partition(JIT_PARTITION_NAME, handle, partition_size);
+    TEST_ASSERT_NOT_NULL(partition_data);
+
+    uintptr_t executable = (uintptr_t) sys_map_native_code(partition_data, 16 * sizeof(uint32_t));
+    assert_executable_address(executable, partition_data, "sys_map_native_code");
+
+    struct JSFlashPlatformContext *pf_ctx = jit_stream_flash_platform_init();
+    TEST_ASSERT_NOT_NULL(pf_ctx);
+    jit_stream_flash_platform_destroy(pf_ctx);
+    executable = jit_stream_flash_platform_ptr_to_executable((uintptr_t) partition_data);
+    assert_executable_address(executable, partition_data, "jit_stream_flash_platform_ptr_to_executable");
+    TEST_ASSERT_EQUAL_HEX32((uintptr_t) partition_data, jit_stream_flash_platform_executable_to_ptr(executable));
+
+    return partition_data;
+}
+
+TEST_CASE("native_code_of_partition_has_executable_address", "[jit]")
+{
+    spi_flash_mmap_handle_t handle;
+    int partition_size = 0;
+    mmap_jit_partition(&handle, &partition_size);
+    spi_flash_munmap(handle);
+}
+
 TEST_CASE("test_jit_compile", "[test_run]")
 {
     prepare_event_queue();
@@ -271,11 +325,17 @@ TEST_CASE("test_jit_compile", "[test_run]")
 // real deployment (app avm pack in main.avm, JIT cache after it).
 //
 // Not run on the original esp32 (lx6): it uses the legacy flash MMU (no
-// qemu cache-resync support) and cannot read data through the IROM window,
-// which the Xtensa INST-first mapping below relies on.
+// qemu cache-resync support).
 #ifndef CONFIG_IDF_TARGET_ESP32
 TEST_CASE("test_jit_runtime", "[test_run]")
 {
+    // Partition pack: plain test_jit_runtime_guarded bytecode, flashed into
+    // the main.avm (JIT cache) partition and mapped like a normal boot does.
+    spi_flash_mmap_handle_t part_handle;
+    int part_size = 0;
+    const void *part_avm = mmap_jit_partition(&part_handle, &part_size);
+    ESP_LOGI(TAG, "Addresses of native code are executable, a failure from here on is an execution failure\n");
+
     esp32_sys_queue_init();
 
     GlobalContext *glb = globalcontext_new();
@@ -294,33 +354,6 @@ TEST_CASE("test_jit_runtime", "[test_run]")
     avmpack_data->base.data = main_avm;
     synclist_append(&glb->avmpack_data, &avmpack_data->base.avmpack_head);
 
-#ifndef CONFIG_IDF_TARGET_ARCH_RISCV
-    // On Xtensa, map the JIT partition through the INSTRUCTION bus first.
-    // esp_mmu_map refuses to create a second mapping for a paddr block that
-    // is already mapped (the "enclosed" check returns the existing vaddr
-    // regardless of ESP_MMU_MMAP_FLAG_PADDR_SHARED), so if the partition were
-    // DATA-mapped first, the later SPI_FLASH_MMAP_INST requests made by
-    // jit_stream_flash_platform_init would silently receive the
-    // non-executable DROM vaddr and runtime-JIT execution would crash.
-    // Mapping INST first makes every later request (data reads included)
-    // reuse the executable IROM vaddr, and the DBUS->IBUS translation
-    // becomes the identity.
-    const esp_partition_t *jit_partition = esp_partition_find_first(
-        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "main.avm");
-    TEST_ASSERT(jit_partition != NULL);
-    const void *jit_part_inst_ptr = NULL;
-    spi_flash_mmap_handle_t jit_part_inst_handle;
-    TEST_ASSERT(esp_partition_mmap(jit_partition, 0, jit_partition->size,
-                    SPI_FLASH_MMAP_INST, &jit_part_inst_ptr, &jit_part_inst_handle)
-        == ESP_OK);
-#endif
-
-    // Partition pack: plain test_jit_runtime_guarded bytecode, flashed into
-    // the main.avm (JIT cache) partition and mapped like a normal boot does.
-    spi_flash_mmap_handle_t part_handle;
-    int part_size = 0;
-    const void *part_avm = esp32_sys_mmap_partition("main.avm", &part_handle, &part_size);
-    TEST_ASSERT(part_avm != NULL);
     uint32_t part_avm_size;
     TEST_ASSERT(avmpack_compute_size(part_avm, part_size, &part_avm_size));
     struct ConstAVMPack *part_pack = malloc(sizeof(struct ConstAVMPack));
@@ -346,13 +379,26 @@ TEST_CASE("test_jit_runtime", "[test_run]")
     term_display(stdout, ret_value, ctx);
     fprintf(stdout, "\n");
 
+    // The address that the code compiled on the device was run from
+    const char *guarded_name = "test_jit_runtime_guarded";
+    atom_index_t guarded_name_ix;
+    uintptr_t guarded_code = 0;
+    if (atom_table_ensure_atom(glb->atom_table, (const uint8_t *) guarded_name, strlen(guarded_name),
+            AtomTableAlreadyExisting, &guarded_name_ix)
+        == AtomTableEnsureAtomOk) {
+        Module *guarded_mod = globalcontext_get_module(glb, guarded_name_ix);
+        guarded_code = guarded_mod ? (uintptr_t) guarded_mod->native_code : 0;
+    }
+
     context_destroy(ctx);
     nif_collection_destroy_all(glb);
     port_driver_destroy_all(glb);
     globalcontext_destroy(glb);
     spi_flash_munmap(part_handle);
 
-    TEST_ASSERT(ret_value == OK_ATOM);
+    TEST_ASSERT_TRUE_MESSAGE(ret_value == OK_ATOM, "execution failed: test_jit_runtime:start/0 did not return ok");
+    TEST_ASSERT_TRUE_MESSAGE(esp_ptr_executable((const void *) guarded_code),
+        "address not executable: the one of the module that was compiled on the device");
 }
 #endif // CONFIG_IDF_TARGET_ESP32
 #endif // AVM_NO_JIT

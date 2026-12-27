@@ -342,7 +342,7 @@ void sys_free_platform(GlobalContext *glb)
     free(platform);
 }
 
-#if !defined(CONFIG_IDF_TARGET_ARCH_RISCV) && !defined(AVM_NO_JIT)
+#if defined(ESP32_SYS_SEPARATE_INSTRUCTION_MMAP) && !defined(AVM_NO_JIT)
 struct xtensa_part_mapping {
     uintptr_t dbus_base;
     uintptr_t ibus_base;
@@ -378,8 +378,8 @@ const void *esp32_sys_mmap_partition(const char *partition_name, spi_flash_mmap_
     ESP_LOGI(TAG, "Loaded BEAM partition %s at address 0x%"PRIx32" (size=%"PRIu32" bytes)",
         partition_name, partition->address, partition->size);
 
-#ifndef CONFIG_IDF_TARGET_ARCH_RISCV
-    // On Xtensa, flash DROM is not executable. Map each AVM partition via the
+#ifdef ESP32_SYS_SEPARATE_INSTRUCTION_MMAP
+    // On these chips, flash DROM is not executable. Map each AVM partition via the
     // instruction bus (IBUS) as well so that AOT native code chunks can be
     // executed directly from flash. Handles are kept alive for the VM lifetime.
     // We store (dbus_base, ibus_base, size) so sys_map_native_code can convert
@@ -412,7 +412,7 @@ const void *esp32_sys_mmap_partition(const char *partition_name, spi_flash_mmap_
         }
     }
 #endif // AVM_NO_JIT
-#endif // CONFIG_IDF_TARGET_ARCH_RISCV
+#endif // ESP32_SYS_SEPARATE_INSTRUCTION_MMAP
 
     return mapped_memory;
 }
@@ -938,12 +938,13 @@ ModuleNativeEntryPoint sys_map_native_code(const uint8_t *code, size_t code_size
 {
     uintptr_t addr = (uintptr_t) code;
 
-#if defined(CONFIG_IDF_TARGET_ARCH_RISCV)
+#ifndef ESP32_SYS_SEPARATE_INSTRUCTION_MMAP
     UNUSED(code_size);
-    // On RISC-V ESP32 targets, native code in flash needs to be accessed
-    // through the instruction cache (IROM) not data cache (DROM)
-#if defined(CONFIG_IDF_TARGET_ESP32C3) || defined(CONFIG_IDF_TARGET_ESP32C2)
-    // ESP32-C3 and C2 have separate DROM and IROM regions
+    // Native code in flash needs to be accessed through the instruction cache
+    // (IROM) not data cache (DROM)
+#if defined(CONFIG_IDF_TARGET_ESP32C3) || defined(CONFIG_IDF_TARGET_ESP32C2) || defined(CONFIG_IDF_TARGET_ESP32S3)
+    // ESP32-C3, C2 and S3 have separate DROM and IROM regions, and the same
+    // offset in both is the same flash
     if (addr >= SOC_DROM_LOW && addr < SOC_DROM_HIGH) {
         // Convert from data cache address to instruction cache address
         addr = addr - SOC_DROM_LOW + SOC_IROM_LOW;
@@ -951,7 +952,7 @@ ModuleNativeEntryPoint sys_map_native_code(const uint8_t *code, size_t code_size
 #endif
     // ESP32-C6, H2, and P4 have unified DROM/IROM, no conversion needed
 #else
-    // On Xtensa, DROM (0x3F4xxxxx) is not executable. Convert to the IBUS
+    // DROM (0x3F4xxxxx on ESP32) is not executable. Convert to the IBUS
     // address by finding the partition whose DBUS window contains addr and
     // computing the offset into its IBUS window. This is more reliable than
     // spi_flash_phys2cache which fails on LX6 even after a successful IBUS mmap.
