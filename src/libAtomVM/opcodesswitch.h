@@ -6584,10 +6584,16 @@ schedule_in:
                     // (header + def pointer + values).
                     size_t heap_need = num_fields + 2;
 
-                    if (UNLIKELY(memory_ensure_free_with_roots(ctx, heap_need,
-                            MINI(MAX_REG, (int) live), x_regs, MEMORY_CAN_SHRINK)
-                                != MEMORY_GC_OK)) {
-                        RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+                    // OTP 30 can reserve the heap of the record and of the terms
+                    // built after it with a single test_heap that precedes this
+                    // instruction. Like ERTS, only GC if there is not enough free
+                    // memory: any other GC would discard that reservation.
+                    if (context_avail_free_memory(ctx) < heap_need) {
+                        if (UNLIKELY(memory_ensure_free_with_roots(ctx, heap_need,
+                                MINI(MAX_REG, (int) live), x_regs, MEMORY_CAN_SHRINK)
+                                    != MEMORY_GC_OK)) {
+                            RAISE_ERROR(OUT_OF_MEMORY_ATOM);
+                        }
                     }
 
                     // src may have been a register reference; re-read post-GC.

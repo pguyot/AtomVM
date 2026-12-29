@@ -1678,6 +1678,12 @@ static void jit_try_case(Context *ctx)
 static bool jit_memory_ensure_free_with_roots(Context *ctx, JITState *jit_state, int sz, int live, int flags)
 {
     TRACE("jit_memory_ensure_free_with_roots: sz=%d live=%d flags=%d\n", sz, live, flags);
+    if (flags == JIT_MEMORY_GC_IF_NEEDED) {
+        if (context_avail_free_memory(ctx) >= (size_t) sz) {
+            return true;
+        }
+        flags = MEMORY_CAN_SHRINK;
+    }
     if (UNLIKELY(memory_ensure_free_with_roots(ctx, sz, live, ctx->x, flags) != MEMORY_GC_OK)) {
         set_error(ctx, jit_state, 0, OUT_OF_MEMORY_ATOM);
         return false;

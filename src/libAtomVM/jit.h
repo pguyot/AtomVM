@@ -279,6 +279,11 @@ enum TrapAndLoadResult
 
 #define JIT_FORMAT_VERSION 1
 
+// Additional value for the flags parameter of memory_ensure_free_with_roots, next
+// to the values of enum MemoryAllocMode: do nothing if there is enough free
+// memory, otherwise behave like MEMORY_CAN_SHRINK.
+#define JIT_MEMORY_GC_IF_NEEDED 4
+
 #define JIT_VARIANT_PIC 1
 #define JIT_VARIANT_FLOAT32 2
 #define JIT_VARIANT_THUMB2 4

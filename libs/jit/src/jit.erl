@@ -4883,7 +4883,12 @@ put_record_resolved(Fail, Rest2, #{index := RecIdx, fields := FieldAtoms}, MMod,
 
     {MSt3, TrimReg} = MMod:call_primitive(MSt2, ?PRIM_TRIM_LIVE_REGS, [ctx, Live]),
     MSt4 = MMod:free_native_registers(MSt3, [TrimReg]),
-    {MSt5, NewSrc} = memory_ensure_free_with_extra_root(Src, Live, HeapNeed, MMod, MSt4),
+    %% OTP 30 can reserve the heap of the record and of the terms built after it
+    %% with a single test_heap that precedes this instruction: do not GC if there
+    %% is enough free memory, as it would discard that reservation.
+    {MSt5, NewSrc} = memory_ensure_free_with_extra_root(
+        Src, Live, HeapNeed, ?MEMORY_GC_IF_NEEDED, MMod, MSt4
+    ),
     {MSt6, KVReg} =
         if
             NumPairs > 0 ->
@@ -5144,7 +5149,9 @@ put_record_generic(Fail, Rest1, MMod, MSt0, State0) ->
     MSt6 = MMod:add(MSt4, ArityReg, 2),
     {MSt7, TrimReg} = MMod:call_primitive(MSt6, ?PRIM_TRIM_LIVE_REGS, [ctx, Live]),
     MSt8 = MMod:free_native_registers(MSt7, [TrimReg]),
-    {MSt8a, NewSrc} = memory_ensure_free_with_extra_root(Src, Live, {free, ArityReg}, MMod, MSt8),
+    {MSt8a, NewSrc} = memory_ensure_free_with_extra_root(
+        Src, Live, {free, ArityReg}, ?MEMORY_GC_IF_NEEDED, MMod, MSt8
+    ),
     {MSt9, NewId, _} = decode_compact_term(Rest1, MMod, MSt8a, State0),
     {MSt10, KVReg} =
         if
@@ -5225,13 +5232,20 @@ bif_faillabel_test(0, MMod, MSt0, {free, ResultReg}, {free, Dest}) ->
     MSt2 = MMod:move_to_vm_register(MSt1, ResultReg, Dest),
     MMod:free_native_registers(MSt2, [ResultReg, Dest]).
 
-memory_ensure_free_with_extra_root({x_reg, N} = ExtraRoot, Live, Size, MMod, MSt0) when N < Live ->
+memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, MMod, MSt0) ->
+    memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, ?MEMORY_CAN_SHRINK, MMod, MSt0).
+
+memory_ensure_free_with_extra_root({x_reg, N} = ExtraRoot, Live, Size, Flags, MMod, MSt0) when
+    N < Live
+->
     {MSt1, MemoryEnsureFreeReg} = MMod:call_primitive(MSt0, ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS, [
-        ctx, jit_state, Size, Live, ?MEMORY_CAN_SHRINK
+        ctx, jit_state, Size, Live, Flags
     ]),
     MSt2 = handle_error_if({'(bool)', {free, MemoryEnsureFreeReg}, '==', false}, MMod, MSt1),
     {MSt2, ExtraRoot};
-memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, MMod, MSt0) when is_atom(ExtraRoot) ->
+memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, Flags, MMod, MSt0) when
+    is_atom(ExtraRoot)
+->
     ExtraRootXReg =
         if
             Live < ?MAX_REG ->
@@ -5242,17 +5256,21 @@ memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, MMod, MSt0) when is_at
     MSt1 = MMod:move_to_vm_register(MSt0, ExtraRoot, ExtraRootXReg),
     MSt2 = MMod:free_native_registers(MSt1, [ExtraRoot]),
     {MSt3, MemoryEnsureFreeReg} = MMod:call_primitive(MSt2, ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS, [
-        ctx, jit_state, Size, Live + 1, ?MEMORY_CAN_SHRINK
+        ctx, jit_state, Size, Live + 1, Flags
     ]),
     MSt4 = handle_error_if({'(bool)', {free, MemoryEnsureFreeReg}, '==', false}, MMod, MSt3),
     MMod:move_to_native_register(MSt4, ExtraRootXReg);
-memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, MMod, MSt0) when is_integer(ExtraRoot) ->
+memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, Flags, MMod, MSt0) when
+    is_integer(ExtraRoot)
+->
     {MSt1, MemoryEnsureFreeReg} = MMod:call_primitive(MSt0, ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS, [
-        ctx, jit_state, Size, Live, ?MEMORY_CAN_SHRINK
+        ctx, jit_state, Size, Live, Flags
     ]),
     MSt2 = handle_error_if({'(bool)', {free, MemoryEnsureFreeReg}, '==', false}, MMod, MSt1),
     {MSt2, ExtraRoot};
-memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, MMod, MSt0) when is_tuple(ExtraRoot) ->
+memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, Flags, MMod, MSt0) when
+    is_tuple(ExtraRoot)
+->
     ExtraRootXReg =
         if
             Live < ?MAX_REG ->
@@ -5262,7 +5280,7 @@ memory_ensure_free_with_extra_root(ExtraRoot, Live, Size, MMod, MSt0) when is_tu
         end,
     MSt1 = MMod:move_to_vm_register(MSt0, ExtraRoot, ExtraRootXReg),
     {MSt2, MemoryEnsureFreeReg} = MMod:call_primitive(MSt1, ?PRIM_MEMORY_ENSURE_FREE_WITH_ROOTS, [
-        ctx, jit_state, Size, Live + 1, ?MEMORY_CAN_SHRINK
+        ctx, jit_state, Size, Live + 1, Flags
     ]),
     MSt3 = handle_error_if({'(bool)', {free, MemoryEnsureFreeReg}, '==', false}, MMod, MSt2),
     MSt4 = MMod:move_to_vm_register(MSt3, ExtraRootXReg, ExtraRoot),

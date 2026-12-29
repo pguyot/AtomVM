@@ -34,6 +34,7 @@ start() ->
     ok = test_badfield(),
     ok = test_fail_label(),
     ok = test_tracked_type_other_name(),
+    ok = test_reserved_heap(),
     0.
 
 id(X) -> X.
@@ -144,3 +145,75 @@ test_tracked_type_other_name() ->
     ok.
 
 wrong_name(X) when is_record(X, other) -> X#pair.a.
+
+%% A single test_heap, before the record is created or updated, also reserves
+%% the heap of the terms built afterwards: a GC in between must not discard it.
+test_reserved_heap() ->
+    ok = check_reserved_heap(200),
+    lists_foreach(
+        fun(Growth) ->
+            {Pid, Ref} = spawn_opt(
+                fun() -> ok = check_reserved_heap(200) end,
+                [monitor, {atomvm_heap_growth, Growth}]
+            ),
+            normal =
+                receive
+                    {'DOWN', Ref, process, Pid, Reason} -> Reason
+                end
+        end,
+        case erlang:system_info(machine) of
+            "BEAM" -> [];
+            _ -> [bounded_free, minimum, fibonacci]
+        end
+    ),
+    ok.
+
+lists_foreach(_Fun, []) ->
+    ok;
+lists_foreach(Fun, [H | T]) ->
+    Fun(H),
+    lists_foreach(Fun, T).
+
+check_reserved_heap(0) ->
+    ok;
+check_reserved_heap(N) ->
+    %% Kept on the stack, which an overflow of the heap overwrites first
+    Y1 = id({N, y1}),
+    Y2 = id([N, y2]),
+    {#pair{a = N, b = Y1}, T1, [N, Y2]} = create_then_put(N, Y1, Y2),
+    ok = check_big_tuple(T1, N),
+    {#pair{a = N, b = Y2}, T2, [N, Y1]} = update_then_put(id(#pair{a = N, b = Y1}), N, Y2, Y1),
+    ok = check_big_tuple(T2, N),
+    %% Boxed integers can be allocated in a heap fragment
+    Big = id(16#123456789ABCDEF0) + N,
+    {#pair{a = Big, b = Y1}, T3, [Big, Y2]} = create_then_put(Big, Y1, Y2),
+    ok = check_big_tuple(T3, Big),
+    {N, y1} = Y1,
+    [N, y2] = Y2,
+    check_reserved_heap(N - 1).
+
+create_then_put(N, B, C) ->
+    R = #pair{a = N, b = B},
+    {R,
+        {N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N,
+            N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N,
+            N},
+        [N, C]}.
+
+update_then_put(#pair{} = R0, N, B, C) ->
+    R = R0#pair{b = B},
+    {R,
+        {N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N,
+            N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N,
+            N},
+        [N, C]}.
+
+check_big_tuple(T, N) ->
+    64 = tuple_size(T),
+    check_big_tuple(T, N, 64).
+
+check_big_tuple(_T, _N, 0) ->
+    ok;
+check_big_tuple(T, N, I) ->
+    N = element(I, T),
+    check_big_tuple(T, N, I - 1).
